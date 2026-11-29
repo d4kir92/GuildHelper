@@ -251,10 +251,19 @@ end
 function Backdrop:SetShown()
 end
 
+Theme.designCache = {}
 function GuildHelper:GetDesign()
+    local cache = Theme.designCache
+    local now = GetTime()
+    if cache.time == now then return cache.value end
     local value = GuildHelper:GetConfig("DESIGN", Theme.DEFAULT)
-    if Theme.DESIGNS[value] == nil then return Theme.DEFAULT end
-    if Theme.DESIGNS[value].daylight and not Theme:GetDaylightAPI() then return Theme.DEFAULT end
+    if Theme.DESIGNS[value] == nil then
+        value = Theme.DEFAULT
+    elseif Theme.DESIGNS[value].daylight and not Theme:GetDaylightAPI() then
+        value = Theme.DEFAULT
+    end
+
+    cache.time, cache.value = now, value
 
     return value
 end
@@ -263,6 +272,7 @@ function GuildHelper:SetDesign(value)
     if Theme.DESIGNS[value] == nil then value = Theme.DEFAULT end
     local wasKind = Theme:GetBuildKind()
     GuildHelper:SetConfig("DESIGN", value)
+    Theme.designCache.time = nil
     if wasKind ~= Theme:GetBuildKind() and GuildHelper.Window.frame then
         GuildHelper.Window:Rebuild()
     else

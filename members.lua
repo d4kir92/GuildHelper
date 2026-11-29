@@ -544,9 +544,16 @@ function Members:ApplyFilter()
 
     local key = self.sortKey
     local asc = self.sortAsc
+    local values = self.sortValues or {}
+    self.sortValues = values
+    wipe(values)
+    for _, member in ipairs(self.view) do
+        values[member] = self:GetSortValue(member, key)
+    end
+
     table.sort(self.view, function(a, b)
-        local va = self:GetSortValue(a, key)
-        local vb = self:GetSortValue(b, key)
+        local va = values[a]
+        local vb = values[b]
         if va == vb then return a.key < b.key end
         if asc then return va < vb end
 

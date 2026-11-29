@@ -15,7 +15,18 @@ Sync.pump:SetScript("OnUpdate", function(_, elapsed) Sync:Pump(elapsed) end)
 Sync.GUILDTABLES = {"MEMBERDATA", "FEEDBACK", "ORDERS", "EVENTS", "GROUPS", "BRIDGE", "BRIDGEDATA", "MAINS", "ONLINEHISTORY", "ACCOUNTCHARS"}
 Sync.CHARTABLES = {"FEEDBACKUNREAD", "GROUPSVIEWED", "BANK"}
 Sync.migrated = {}
+Sync.guildKeyCache = {}
 function Sync:GetGuildKey()
+    local cache = self.guildKeyCache
+    local now = GetTime()
+    if cache.time == now then return cache.key end
+    local key = self:ReadGuildKey()
+    cache.time, cache.key = now, key
+
+    return key
+end
+
+function Sync:ReadGuildKey()
     if not IsInGuild() then return nil end
     local guild = GetGuildInfo("player")
     if guild == nil then return nil end
