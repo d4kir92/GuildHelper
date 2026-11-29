@@ -33,6 +33,8 @@
 ## IconTexture: 135026
 
 libs\D4Lib\D4Lib.xml
+shared\InstanceMap\instance_pos.lua
+shared\InstanceMap\instance_pos_data.lua
 
 locale\enUS.lua
 locale\deDE.lua
@@ -70,6 +72,7 @@ mail.lua
 requests.lua
 requestpage.lua
 map.lua
+instancepos.lua
 invite.lua
 settings.lua
 events.lua

@@ -242,6 +242,16 @@ Settings.MAPOPTIONS = {
     }
 }
 
+if GuildHelper.ApplyInstanceGroupPos then
+    tinsert(Settings.MAPOPTIONS, {
+        key = "INSTANCEGROUPPOS",
+        default = true,
+        label = "LID_INSTANCEGROUPPOS",
+        desc = "LID_INSTANCEGROUPPOSDESC",
+        added = "2026-11-29"
+    })
+end
+
 Settings.INVITEOPTIONS = {
     {
         key = "GUILDINVITELINKS",
@@ -316,6 +326,7 @@ function Settings:ToggleMapOption(option)
         end
         if GuildHelper.GuildMap and not option.invite and not option.display then
             GuildHelper:SetSharedSetting(option.key, self:GetMapOption(option.key))
+            if option.key == "INSTANCEGROUPPOS" then GuildHelper:ApplyInstanceGroupPos() end
             GuildHelper.GuildMap.Refresh()
         end
     end

@@ -1,6 +1,8 @@
 package-as: GuildHelper
 
 ignore:
+  - shared
+  - instancepos.lua
   - GuildHelper_Camelot.toc
   - GuildHelper_Mists.toc
   - GuildHelper_Cata.toc

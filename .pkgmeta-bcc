@@ -1,6 +1,9 @@
 package-as: GuildHelper
 
 ignore:
+  - shared/InstanceMap/instance_map.lua
+  - shared/InstanceMap/player_circle.blp
+  - shared/InstanceMap/player_pointer.blp
   - GuildHelper.toc
   - GuildHelper_Camelot.toc
   - GuildHelper_Mists.toc
