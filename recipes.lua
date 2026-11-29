@@ -365,10 +365,17 @@ function Recipes:CaptureModern()
     if not key or key <= 0 then return end
     local ids = Trade.GetAllRecipeIDs()
     if not ids or #ids == 0 then return end
+    local last = self.modernScan
+    local now = GetTime()
+    if last and last.key == key and last.count == #ids and now - last.time < 60 then return end
+    self.modernScan = {key = key, count = #ids, time = now}
     local recipes = {}
     for _, id in ipairs(ids) do
         local info = Trade.GetRecipeInfo(id)
-        if not info then return end
+        if not info then
+            self.modernScan = nil
+            return
+        end
         if info.learned then
             self.names[id] = info.name
             recipes[id] = true
@@ -698,7 +705,12 @@ Register("CRAFT_UPDATE")
 Register("TRADE_SKILL_CLOSE")
 Register("CRAFT_CLOSE")
 Register("GET_ITEM_INFO_RECEIVED")
+Register("NEW_RECIPE_LEARNED")
 events:SetScript("OnEvent", function(_, event, itemID, success)
+    if event == "NEW_RECIPE_LEARNED" then
+        Recipes.modernScan = nil
+        return
+    end
     if event == "GET_ITEM_INFO_RECEIVED" then
         local keys = Recipes.bindingRequests[itemID]
         local requested = Recipes.itemRequests[itemID]

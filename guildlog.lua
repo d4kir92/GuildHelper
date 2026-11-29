@@ -506,25 +506,32 @@ function Log:ScanRoster()
     local now = self:Now()
     local exact = self.live
     local baseline = next(store.roster) ~= nil
-    local seen, complete = {}, true
+    self.scanSeen = self.scanSeen or {}
+    local seen, complete = self.scanSeen, true
+    wipe(seen)
     for index = 1, total do
         local name, rankName, rankIndex, level, _, _, _, _, _, _, classFile = GetGuildRosterInfo(index)
         local key = GuildHelper:CanAccessValues(name, rankName, rankIndex, level) and Groups:Name(name)
         if key and type(level) == "number" and level > 0 and type(rankIndex) == "number" then
             seen[key] = true
             local previous = store.roster[key]
-            local extra = {class = classFile}
             if previous then
-                for milestone = previous.level + 1, level do
-                    if milestones[milestone] then self:Add("level", name, milestone, now, exact, extra) end
+                if previous.level < level then
+                    for milestone = previous.level + 1, level do
+                        if milestones[milestone] then self:Add("level", name, milestone, now, exact, {class = classFile}) end
+                    end
                 end
                 if previous.rank ~= rankIndex and rankName then
                     self:Add(rankIndex < previous.rank and "promote" or "demote", name, now, now, exact, {class = classFile, rank = rankName})
                 end
-            elseif baseline then
-                self:Add("join", name, now, now, exact, extra)
+                previous.level = level
+                previous.rank = rankIndex
+                previous.class = classFile
+                previous.display = name
+            else
+                if baseline then self:Add("join", name, now, now, exact, {class = classFile}) end
+                store.roster[key] = {level = level, rank = rankIndex, class = classFile, display = name}
             end
-            store.roster[key] = {level = level, rank = rankIndex, class = classFile, display = name}
         else
             complete = false
         end

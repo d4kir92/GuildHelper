@@ -51,10 +51,35 @@ Groups.ROW = 66
 Groups.roleOrder = {TANK = 1, HEALER = 2, DAMAGER = 3, NONE = 4}
 Groups.WEEKDAYS = {"WEEKDAY_SUNDAY", "WEEKDAY_MONDAY", "WEEKDAY_TUESDAY", "WEEKDAY_WEDNESDAY", "WEEKDAY_THURSDAY", "WEEKDAY_FRIDAY", "WEEKDAY_SATURDAY"}
 function Groups:Name(name)
-    if type(name) ~= "string" or name == "" or #name > 96 or name:find("[~|%c#]") then return nil end
-    if not name:find("-", 1, true) then name = name .. "-" .. (GetRealmName() or ""):gsub("%s", "") end
+    if type(name) ~= "string" or name == "" or not GuildHelper:CanAccessValue(name) then return nil end
+    local cache = self.nameCache
+    if cache == nil then
+        cache = {}
+        self.nameCache = cache
+        self.nameCacheSize = 0
+    end
+    local cached = cache[name]
+    if cached ~= nil then return cached or nil end
+    local result = false
+    local realmKnown = true
+    if #name <= 96 and not name:find("[~|%c#]") then
+        local full = name
+        if not full:find("-", 1, true) then
+            local realm = GetRealmName() or ""
+            realmKnown = realm ~= ""
+            full = full .. "-" .. realm:gsub("%s", "")
+        end
+        result = strlower(full:gsub("%s", ""))
+    end
+    if not realmKnown then return result or nil end
+    if self.nameCacheSize >= 4000 then
+        wipe(cache)
+        self.nameCacheSize = 0
+    end
+    cache[name] = result
+    self.nameCacheSize = self.nameCacheSize + 1
 
-    return strlower(name:gsub("%s", ""))
+    return result or nil
 end
 
 function Groups:Self()
