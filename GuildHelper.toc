@@ -54,6 +54,7 @@ locale\ruRU.lua
 locale\zhCN.lua
 locale\zhTW.lua
 
+profiler.lua
 theme.lua
 core.lua
 window.lua

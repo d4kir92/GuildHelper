@@ -145,11 +145,7 @@ function D4:CreateGuildMap(options)
     end
 
     function Guild.IsSecret(...)
-        for i = 1, select("#", ...) do
-            if D4:IsSecret(select(i, ...)) then return true end
-        end
-
-        return false
+        return D4:AnySecret(...)
     end
 
     function Guild.GetConfig(key, default)
@@ -1296,9 +1292,9 @@ function D4:CreateGuildMap(options)
     Guild.frame:RegisterEvent("GROUP_ROSTER_UPDATE")
     Guild.frame:RegisterEvent("GUILD_ROSTER_UPDATE")
     Guild.frame:RegisterEvent("CHAT_MSG_ADDON")
-    Guild.frame:SetScript("OnEvent", Guild.OnEvent)
+    Guild.frame:SetScript("OnEvent", D4.ProfileEvent ~= nil and D4.ProfileEvent("guildmap OnEvent", Guild.OnEvent) or Guild.OnEvent)
     Guild.updater = CreateFrame("Frame", nil, WorldMapFrame)
-    Guild.updater:SetScript("OnUpdate", Guild.OnUpdate)
+    Guild.updater:SetScript("OnUpdate", D4.Profile ~= nil and D4.Profile("guildmap OnUpdate", Guild.OnUpdate) or Guild.OnUpdate)
     WorldMapFrame:HookScript("OnShow", function()
         if not Guild.IsActive() then return end
         Guild.dirty = true
