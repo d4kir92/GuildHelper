@@ -583,9 +583,11 @@ function D4:CreateInstanceMap(provider)
     local Refresh = nil
     local posArrow = nil
     local groupLayer = nil
+    local group = {}
     local function HidePosArrow()
         if D4.HideInstancePosArrow ~= nil then D4:HideInstancePosArrow(posArrow, "D4InstanceMap") end
         if D4.HideInstanceGroupPins ~= nil then D4:HideInstanceGroupPins(groupLayer) end
+        if group.list ~= nil then group.list:Hide() end
     end
 
     local function UpdatePosArrow(info)
@@ -614,6 +616,8 @@ function D4:CreateInstanceMap(provider)
                 D4:HideInstanceGroupPins(groupLayer)
             end
         end
+
+        if group.Tick ~= nil then group.Tick() end
     end
 
     local function ApplyView()
@@ -637,6 +641,80 @@ function D4:CreateInstanceMap(provider)
         view.drag = nil
     end
 
+    group.FindPoint = function(member)
+        if D4.FindInstanceMemberPoint == nil then return nil end
+        return D4:FindInstanceMemberPoint(posArrow, groupLayer, member)
+    end
+
+    group.IsFollowing = function(member)
+        return group.follow ~= nil and D4:IsSameInstanceMember(group.follow, member)
+    end
+
+    group.CenterOnPoint = function(ax, ay)
+        if overlay == nil or ax == nil or ay == nil then return end
+        local width, height = overlay.art:GetWidth() or 0, overlay.art:GetHeight() or 0
+        if width <= 0 or height <= 0 then return end
+        local maxX = max(0, (width - (overlay:GetWidth() or 0)) / 2)
+        local maxY = max(0, (height - (overlay:GetHeight() or 0)) / 2)
+        local x = min(maxX, max(-maxX, width / 2 - ax))
+        local y = min(maxY, max(-maxY, -height / 2 - ay))
+        if math.abs(x - view.x) < 0.5 and math.abs(y - view.y) < 0.5 then return end
+        view.x = x
+        view.y = y
+        group.centering = true
+        ApplyView()
+        group.centering = nil
+    end
+
+    group.ZoomIn = function()
+        if view.zoom > 1 then return end
+        view.zoom = min(VIEW_MAX_ZOOM, 2)
+        group.centering = true
+        ApplyView()
+        group.centering = nil
+    end
+
+    group.SetFollowing = function(member)
+        group.follow = member and {
+            ["isPlayer"] = member.isPlayer,
+            ["name"] = member.name,
+        } or nil
+        if member == nil then return end
+        group.ZoomIn()
+        group.CenterOnPoint(group.FindPoint(group.follow))
+    end
+
+    group.CenterOn = function(member)
+        if member == nil then return end
+        group.follow = nil
+        if group.FindPoint(member) == nil then return end
+        group.ZoomIn()
+        group.CenterOnPoint(group.FindPoint(member))
+    end
+
+    group.GetFollowOffset = function()
+        if group.follow == nil or overlay == nil then return nil end
+        local ax, ay = group.FindPoint(group.follow)
+        if ax == nil then return nil end
+        local width, height = overlay.art:GetWidth() or 0, overlay.art:GetHeight() or 0
+        return view.x - width / 2 + ax, view.y + height / 2 + ay
+    end
+
+    group.Tick = function()
+        if overlay == nil or group.centering then return end
+        if group.follow ~= nil and view.drag == nil then group.CenterOnPoint(group.FindPoint(group.follow)) end
+        if D4.CreateInstanceGroupList == nil or (provider.isGroupListEnabled ~= nil and not provider.isGroupListEnabled()) then return end
+        if group.list == nil then
+            group.list = D4:CreateInstanceGroupList(overlay, overlay:GetFrameLevel() + OVERLAY_ARROW_OFFSET + 20, {
+                ["findPoint"] = group.FindPoint,
+                ["isFollowing"] = group.IsFollowing,
+                ["setFollowing"] = group.SetFollowing,
+                ["centerOn"] = group.CenterOn,
+            })
+        end
+        group.list:Update(false)
+    end
+
     local function GetCursorOffset()
         local scale = overlay:GetEffectiveScale()
         local centerX, centerY = overlay:GetCenter()
@@ -653,7 +731,8 @@ function D4:CreateInstanceMap(provider)
 
         local zoom = min(VIEW_MAX_ZOOM, max(1, view.zoom * VIEW_WHEEL_FACTOR ^ delta))
         if zoom == view.zoom then return end
-        local dx, dy = GetCursorOffset()
+        local dx, dy = group.GetFollowOffset()
+        if dx == nil then dx, dy = GetCursorOffset() end
         if dx ~= nil then
             local factor = zoom / view.zoom
             view.x = dx - (dx - view.x) * factor
@@ -681,6 +760,12 @@ function D4:CreateInstanceMap(provider)
 
         local dx, dy = GetCursorOffset()
         if dx == nil then return end
+        if group.follow ~= nil then
+            if math.abs(dx - drag[1]) <= 3 and math.abs(dy - drag[2]) <= 3 then return end
+            group.follow = nil
+            if group.list ~= nil then group.list:Update(true) end
+        end
+
         view.x = drag[3] + dx - drag[1]
         view.y = drag[4] + dy - drag[2]
         ApplyView()
@@ -691,10 +776,66 @@ function D4:CreateInstanceMap(provider)
         return cache[instanceMapID] or nil
     end
 
+    local wingCache = {}
+    local function LevelGroup(level)
+        return level.inst or level.instance
+    end
+
+    local function FilterWing(levels, instanceMapID)
+        if levels == nil or #levels < 2 then return levels end
+        local first = LevelGroup(levels[1])
+        local multi = false
+        for i = 2, #levels do
+            if LevelGroup(levels[i]) ~= first then
+                multi = true
+                break
+            end
+        end
+
+        if not multi then return levels end
+        local cached = wingCache[instanceMapID]
+        local playerMapID = GetPlayerMapID()
+        local wing = nil
+        if playerMapID ~= nil then
+            local target = tostring(playerMapID)
+            for _, level in ipairs(levels) do
+                if tostring(level.key) == target then
+                    wing = LevelGroup(level)
+                    break
+                end
+            end
+        end
+
+        if wing == nil and D4.IsInstancePositionInArt ~= nil then
+            for _, level in ipairs(levels) do
+                if D4:IsInstancePositionInArt(level.file, 0.02) then
+                    wing = LevelGroup(level)
+                    break
+                end
+            end
+        end
+
+        if wing == nil then return cached ~= nil and cached.levels or levels end
+        if cached ~= nil and cached.group == wing and cached.source == levels then return cached.levels end
+        local out = {}
+        for _, level in ipairs(levels) do
+            if LevelGroup(level) == wing then tinsert(out, level) end
+        end
+
+        if cached ~= nil and cached.group ~= wing then selected[instanceMapID] = nil end
+        wingCache[instanceMapID] = {
+            ["group"] = wing,
+            ["source"] = levels,
+            ["levels"] = out,
+        }
+
+        return out
+    end
+
     local function GetInstanceArt()
         if provider.isDisabled ~= nil and provider.isDisabled() then return nil end
         local _, _, _, _, _, _, _, instanceMapID = GetInstanceInfo()
-        return GetLevels(instanceMapID), instanceMapID
+        return FilterWing(GetLevels(instanceMapID), instanceMapID), instanceMapID
     end
 
     local function GetLabel(levels, level)

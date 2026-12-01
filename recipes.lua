@@ -1,7 +1,7 @@
 local _, GuildHelper = ...
 local Sync = GuildHelper.Sync
 local Trade = C_TradeSkillUI
-local Recipes = {pending = {}, sent = {}, names = {}, itemRequests = {}, bindingRequests = {}, icons = {}, outputs = {}, materialSearch = {}, verifiedTokenPrefix = "0"}
+local Recipes = {pending = {}, sent = {}, names = {}, itemRequests = {}, bindingRequests = {}, icons = {}, outputs = {}, materialSearch = {}, shareable = {}, lowerNames = {}, verifiedTokenPrefix = "0"}
 GuildHelper.Recipes = Recipes
 Recipes.SERVICES = {[0] = 633, [1] = 3012}
 Recipes.SERVICEBYSKILL = {[633] = 0, [3012] = 1}
@@ -23,6 +23,14 @@ function Recipes:Name(id)
     return name or tostring(id)
 end
 
+function Recipes:LowerName(id)
+    local cached = self.lowerNames[id]
+    if cached then return cached end
+    local lower = strlower(self:Name(id))
+    if self.names[id] then self.lowerNames[id] = lower end
+    return lower
+end
+
 function Recipes:Output(id)
     if self:GetServiceSkill(id) then return nil end
     local outputs = GHTAB and GHTAB.RECIPEOUTPUTS
@@ -42,8 +50,13 @@ function Recipes:Output(id)
 end
 
 function Recipes:CanShare(id, key)
+    local known = self.shareable[id]
+    if known ~= nil then return known end
     local item = self:Output(id)
-    if item == 0 then return true end
+    if item == 0 then
+        self.shareable[id] = true
+        return true
+    end
     if not item then return end
     local getInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
     if not getInfo then return end
@@ -54,7 +67,9 @@ function Recipes:CanShare(id, key)
         return
     end
     local onAcquire = Enum and Enum.ItemBind and Enum.ItemBind.OnAcquire or 1
-    return binding ~= onAcquire
+    local shareable = binding ~= onAcquire
+    self.shareable[id] = shareable
+    return shareable
 end
 
 function Recipes:CanSee(data, key, id)

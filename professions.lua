@@ -233,14 +233,14 @@ function Professions:Update()
                     if not page.filter or page.filter == key then
                         local known = data and data.recipes and data.recipes[tostring(key)]
                         if known then captured = true else missing = true end
-                        if query ~= "" or page.focusName then
-                            for id, materials in pairs(known or {}) do
-                                local recipe = Recipes:Name(id)
-                                local nameMatches = strlower(recipe):find(query, 1, true) ~= nil
-                                if (byMaterial or nameMatches) and (own or Recipes:CanSee(data, tostring(key), id)) then
+                        if known and (query ~= "" or page.focusName) then
+                            local recipeKey = tostring(key)
+                            for id, materials in pairs(known) do
+                                local nameMatches = query == "" or Recipes:LowerName(id):find(query, 1, true) ~= nil
+                                if (byMaterial or nameMatches) and (own or Recipes:CanSee(data, recipeKey, id)) then
                                     local result = recipes[id]
                                     if not result then
-                                        result = {key = id, recipe = recipe, id = id, crafters = {}, members = {}}
+                                        result = {key = id, recipe = Recipes:Name(id), id = id, crafters = {}, members = {}}
                                         recipes[id] = result
                                     end
                                     if not result.matched and (nameMatches or Recipes:MatchesMaterials(id, materials, query)) then
@@ -743,10 +743,19 @@ end
 
 Window:SetPageBuilder("professions", function(page) Professions:Build(page) end)
 Window:OnRebuild(function() Professions.page = nil end)
-Sync:OnUpdate(function() Professions:Update() end)
+function Professions:QueueUpdate()
+    if self.updateQueued or not self.page or not self.page:IsVisible() then return end
+    self.updateQueued = true
+    C_Timer.After(0.2, function()
+        self.updateQueued = nil
+        self:Update()
+    end)
+end
+
+Sync:OnUpdate(function() Professions:QueueUpdate() end)
 Recipes.onProgress = function() Professions:UpdateRequestNotice() end
 Recipes.onItemLoaded = function()
-    Professions:Update()
+    Professions:QueueUpdate()
     local orders = GuildHelper.Orders
     if orders and orders.page and orders.page:IsVisible() then orders:Refresh() end
 end
