@@ -95,7 +95,7 @@ function Professions:ShowRows(panel, entries, onClick, selected, splits)
                 row.value = Theme:Text(row, 13, "text")
                 row.value:SetJustifyH("RIGHT")
             end
-            row.value:SetPoint("RIGHT", -8, lift)
+            row.value:SetPoint("RIGHT", -8, 0)
             row.value:SetText(entry.value)
             row.text:SetPoint("RIGHT", row.value, "LEFT", -8, 0)
         else
@@ -243,7 +243,6 @@ function Professions:Update()
             local status = member.online and GuildHelper:Trans("LID_ONLINE") or (FRIENDS_LIST_OFFLINE or PLAYER_OFFLINE or "")
             local zone = member.zone and member.zone ~= "" and ("  -  " .. member.zone) or ""
             local nameLabel = Members:NameWithTwitch(member)
-            local label = nameLabel .. "  |cffaaaaaa" .. status .. zone .. "|r"
             if byRecipe then
                 if member.remote then seen = {} end
                 for key, skill in pairs(seen) do
@@ -279,7 +278,7 @@ function Professions:Update()
                     end
                 end
             elseif strlower(member.name):find(query, 1, true) or strlower(member.short):find(query, 1, true) then
-                tinsert(results, {key = member.name, label = label, member = member, skills = skills, seen = seen, rank = highestRank})
+                tinsert(results, {key = member.name, label = nameLabel, sub = status .. zone, member = member, skills = skills, seen = seen, rank = highestRank})
             end
         end
     end
