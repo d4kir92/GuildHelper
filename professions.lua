@@ -194,6 +194,47 @@ function Professions:ShowRows(panel, entries, onClick, selected, splits)
     panel.scroll:SetVerticalScroll(min(panel.scroll:GetVerticalScroll(), panel.scroll:GetVerticalScrollRange()))
 end
 
+Professions.EMPTYSKILLS = {skills = {}, seen = {}, keys = {}, highestRank = 0}
+
+function Professions:GetSkillIcon(id)
+    self.skillIcons = self.skillIcons or {}
+    local icon = id and self.skillIcons[id]
+    if icon then return icon end
+    local spell = self.skillSpells[id]
+    local getTexture = C_Spell and C_Spell.GetSpellTexture or GetSpellTexture
+    icon = spell and getTexture and getTexture(spell)
+    icon = icon or Sync.classProfessions[id] or "Interface\\Icons\\Trade_BlackSmithing"
+    if id then self.skillIcons[id] = icon end
+    return icon
+end
+
+function Professions:GetSkillSet(professions, uncached)
+    if not professions then return self.EMPTYSKILLS end
+    local cache = self.skillCache
+    if not cache then
+        cache = setmetatable({}, {__mode = "k"})
+        self.skillCache = cache
+    end
+    local set = not uncached and cache[professions]
+    if set then return set end
+    set = {skills = {}, seen = {}, keys = {}, highestRank = 0}
+    local seen = set.seen
+    for _, skill in ipairs(professions) do
+        local id = Sync:GetProfessionID(skill[1], skill[4])
+        local key = id or skill[1]
+        local name = Sync:GetProfessionName(id, skill[1])
+        local icon = self:GetSkillIcon(id)
+        if not seen[key] then tinsert(set.keys, {key = key, name = name, icon = icon}) end
+        local rank, cap = skill[2] or 0, skill[3] or 0
+        local entry = {label = name, key = key, icon = icon, rank = rank, cap = cap, value = format("%d/%d", rank, cap)}
+        if not seen[key] or rank > seen[key].rank then seen[key] = entry end
+        set.highestRank = max(set.highestRank, rank)
+        tinsert(set.skills, entry)
+    end
+    if not uncached then cache[professions] = set end
+    return set
+end
+
 function Professions:Update()
     local page = self.page
     if not page or not page:IsVisible() then return end
@@ -281,28 +322,22 @@ function Professions:Update()
     end
     for _, member in ipairs(roster) do
         local data = Members:GetData(member)
-        local skills, seen = {}, {}
-        local highestRank = 0
         local own = Members:IsSelf(member)
-        local professions = data and data.professions
-        if own then professions = Sync:GetOwnProfessions() end
-        for _, skill in ipairs(professions or {}) do
-            local id = Sync:GetProfessionID(skill[1], skill[4])
-            local key = id or skill[1]
-            local name = Sync:GetProfessionName(id, skill[1])
-            if not counts[key] then
-                local spell = self.skillSpells[id]
-                local getTexture = C_Spell and C_Spell.GetSpellTexture or GetSpellTexture
-                local icon = spell and getTexture and getTexture(spell)
-                counts[key] = {key = key, name = name, count = 0, icon = icon or Sync.classProfessions[id] or "Interface\\Icons\\Trade_BlackSmithing"}
-                tinsert(filters, counts[key])
+        local set
+        if own then
+            set = self:GetSkillSet(Sync:GetOwnProfessions(), true)
+        else
+            set = self:GetSkillSet(data and data.professions)
+        end
+        local skills, seen, highestRank = set.skills, set.seen, set.highestRank
+        for _, info in ipairs(set.keys) do
+            local filter = counts[info.key]
+            if not filter then
+                filter = {key = info.key, name = info.name, count = 0, icon = info.icon}
+                counts[info.key] = filter
+                tinsert(filters, filter)
             end
-            if not seen[key] then counts[key].count = counts[key].count + 1 end
-            local rank, cap = skill[2] or 0, skill[3] or 0
-            local entry = {label = name, key = key, icon = counts[key].icon, rank = rank, cap = cap, value = format("%d/%d", rank, cap)}
-            if not seen[key] or rank > seen[key].rank then seen[key] = entry end
-            highestRank = max(highestRank, rank)
-            tinsert(skills, entry)
+            filter.count = filter.count + 1
         end
         if #skills > 0 and (not page.online:GetChecked() or member.online) then
             local status = member.online and GuildHelper:Trans("LID_ONLINE") or (FRIENDS_LIST_OFFLINE or PLAYER_OFFLINE or "")
@@ -856,7 +891,7 @@ function Professions:Build(content)
 end
 
 Window:SetPageBuilder("professions", function(page) Professions:Build(page) end)
-Window:OnRebuild(function() Professions.page = nil end)
+Window:OnRebuild(function() Professions.page, Professions.skillCache = nil, nil end)
 function Professions:QueueUpdate(rescan)
     if not self.page or not self.page:IsVisible() then return end
     if rescan then
