@@ -43,8 +43,12 @@ function Bank:GetRosterCache()
     local total = GetNumGuildMembers() or 0
     local guild = GuildHelper.Sync:GetGuildKey()
     local realm = GetRealmName and GetRealmName() or ""
+    local now = GetTime()
     local cache = self.rosterCache
-    if cache and cache.total == total and cache.guild == guild and cache.realm == realm then return cache.members end
+    if cache and cache.total == total and cache.guild == guild and cache.realm == realm then
+        if not self.rosterDirty or now - (cache.time or 0) < 15 then return cache.members end
+    end
+    self.rosterDirty = nil
     local members = {}
     local Groups = GuildHelper.Groups
     local names = Groups.nameCacheRealm == realm and Groups.nameCache or nil
@@ -61,7 +65,7 @@ function Bank:GetRosterCache()
             end
         end
     end
-    self.rosterCache = {total = total, guild = guild, realm = realm, members = members}
+    self.rosterCache = {total = total, guild = guild, realm = realm, time = now, members = members}
     return members
 end
 
@@ -680,8 +684,10 @@ Bank.events:SetScript("OnEvent", function(_, event, kind)
         Bank:TabCount()
         Bank.queryNext = Bank.queryNext or 1
         Bank.queryAt = GetTime() + 1
-    elseif event == "PLAYER_GUILD_UPDATE" or event == "GUILD_ROSTER_UPDATE" then
+    elseif event == "PLAYER_GUILD_UPDATE" then
         Bank.rosterCache = nil
+    elseif event == "GUILD_ROSTER_UPDATE" then
+        Bank.rosterDirty = true
     elseif event == "PLAYER_LOGIN" then
         if GuildHelper:GetConfig("BANKDEBUG", false) == true then C_Timer.After(5, function() Bank:SetDebug(true) end) end
         C_Timer.After(random(12, 20), function() Bank:Request() end)

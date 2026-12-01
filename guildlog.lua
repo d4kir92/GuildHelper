@@ -1041,15 +1041,12 @@ Log.events:SetScript("OnEvent", function(_, event, arg1, arg2, _, _, arg5)
         Log:OnAchievement(arg1)
     elseif event == "CHAT_MSG_GUILD_ACHIEVEMENT" then
         Log:OnGuildAchievement(arg1, arg2)
-    else
-        Log.fullNameCache = nil
-        if not Log.scanQueued then
-            Log.scanQueued = true
-            C_Timer.After(Log.SCANDELAY, function()
-                Log.scanQueued = nil
-                Log:ScanRoster()
-            end)
-        end
+    elseif not Log.scanQueued then
+        Log.scanQueued = true
+        C_Timer.After(Log.SCANDELAY, function()
+            Log.scanQueued = nil
+            Log:ScanRoster()
+        end)
     end
 end)
 hooksecurefunc(Sync, "Store", function(_, shortName, _, professions, own) Log:CheckProfessions(shortName, professions, own) end)
