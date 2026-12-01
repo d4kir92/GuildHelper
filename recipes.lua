@@ -1,7 +1,7 @@
 local _, GuildHelper = ...
 local Sync = GuildHelper.Sync
 local Trade = C_TradeSkillUI
-local Recipes = {pending = {}, sent = {}, names = {}, itemRequests = {}, bindingRequests = {}, icons = {}, outputs = {}, materialSearch = {}, shareable = {}, lowerNames = {}, verifiedTokenPrefix = "0"}
+local Recipes = {pending = {}, sent = {}, names = {}, itemNames = {}, itemRequests = {}, bindingRequests = {}, icons = {}, outputs = {}, outputLinks = {}, requirements = {}, materialSearch = {}, shareable = {}, lowerNames = {}, itemInfoGen = 0, verifiedTokenPrefix = "0"}
 GuildHelper.Recipes = Recipes
 Recipes.SERVICES = {[0] = 633, [1] = 3012}
 Recipes.SERVICEBYSKILL = {[633] = 0, [3012] = 1}
@@ -35,7 +35,8 @@ function Recipes:Output(id)
     if self:GetServiceSkill(id) then return nil end
     local outputs = GHTAB and GHTAB.RECIPEOUTPUTS
     if outputs and outputs[id] ~= nil then return outputs[id] end
-    if self.outputs[id] ~= nil then return self.outputs[id] end
+    local cached = self.outputs[id]
+    if cached ~= nil then return cached or nil end
     if Trade and Trade.GetRecipeSchematic then
         local ok, schematic = pcall(Trade.GetRecipeSchematic, id, false)
         if ok and schematic then
@@ -43,9 +44,10 @@ function Recipes:Output(id)
             if output == 0 then output = nil end
             local itemType = Enum and Enum.TradeskillRecipeType and Enum.TradeskillRecipeType.Item or 1
             if not output and schematic.recipeType ~= itemType then output = 0 end
-            self.outputs[id] = output
+            self.outputs[id] = output or false
             return output
         end
+        self.outputs[id] = false
     end
 end
 
@@ -510,10 +512,16 @@ function Recipes:QueueItemRefresh(keys)
 end
 
 function Recipes:ItemName(id)
+    local cached = self.itemNames[id]
+    if cached then return cached, true end
     local getInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
     local name = getInfo and getInfo(id)
-    if not name then self.itemRequests[id] = true end
-    return name or ("#" .. id), name ~= nil
+    if name then
+        self.itemNames[id] = name
+        return name, true
+    end
+    self.itemRequests[id] = true
+    return "#" .. id, false
 end
 
 function Recipes:OutputDisplay(id)
@@ -526,6 +534,8 @@ function Recipes:OutputDisplay(id)
 end
 
 function Recipes:OutputLink(id)
+    local cached = self.outputLinks[id]
+    if cached ~= nil then return cached or nil end
     local item = self:Output(id)
     local link
     if Trade and Trade.GetRecipeOutputItemData then
@@ -533,7 +543,12 @@ function Recipes:OutputLink(id)
         local hyperlink = ok and output and output.hyperlink
         if hyperlink and hyperlink:find("|Hitem:", 1, true) then link = hyperlink end
     end
-    return link or (item and item > 0 and ("item:" .. item))
+    if link then
+        self.outputLinks[id] = link
+        return link
+    end
+    if item and item > 0 then return "item:" .. item end
+    if self.outputs[id] == false or item == 0 then self.outputLinks[id] = false end
 end
 
 function Recipes.ShowTooltip(owner)
@@ -591,6 +606,30 @@ function Recipes.LinkClick(owner)
     return insert(link) and true or false
 end
 
+function Recipes.HideTooltip(frame)
+    if GameTooltip:IsOwned(frame) then GameTooltip:Hide() end
+end
+
+function Recipes:RefreshTooltip(owner)
+    owner.ghTooltipAt = GetTime()
+    if owner.ghTooltipPending then return end
+    owner.ghTooltipPending = true
+    local function fire(delay)
+        C_Timer.After(delay, function()
+            local remaining = 0.12 - (GetTime() - (owner.ghTooltipAt or 0))
+            if remaining > 0.005 then
+                fire(remaining)
+                return
+            end
+            owner.ghTooltipPending = nil
+            if owner:IsVisible() and owner:IsMouseOver() and (owner.ghTooltipRecipe or owner.ghTooltipMaterial) then
+                Recipes.ShowTooltip(owner)
+            end
+        end)
+    end
+    fire(0.12)
+end
+
 function Recipes:SetTooltip(owner, recipe, material)
     if owner.ghTooltipRecipe == recipe and owner.ghTooltipMaterial == material then return end
     owner.ghTooltipRecipe, owner.ghTooltipMaterial = recipe, material
@@ -598,26 +637,30 @@ function Recipes:SetTooltip(owner, recipe, material)
         owner.ghTooltipBound = true
         if owner:GetObjectType() ~= "Button" then owner:HookScript("OnMouseUp", Recipes.LinkClick) end
         owner:HookScript("OnEnter", Recipes.ShowTooltip)
-        local function hideTooltip(frame)
-            if GameTooltip:IsOwned(frame) then GameTooltip:Hide() end
-        end
-        owner:HookScript("OnLeave", hideTooltip)
-        owner:HookScript("OnHide", hideTooltip)
+        owner:HookScript("OnLeave", Recipes.HideTooltip)
+        owner:HookScript("OnHide", Recipes.HideTooltip)
         if not GameTooltip.supportsItemComparison then owner.UpdateTooltip = Recipes.ShowTooltip end
     end
     if GameTooltip:IsOwned(owner) then
         GameTooltip:Hide()
-        Recipes.ShowTooltip(owner)
+        if recipe or material then self:RefreshTooltip(owner) end
+    elseif owner.ghTooltipPending then
+        owner.ghTooltipAt = GetTime()
     end
 end
 
 function Recipes:Requirements(id, materials)
+    if materials ~= true and (type(materials) ~= "string" or materials == "-") then return end
+    local cached = self.requirements[id]
+    if cached and cached.materials == materials then return cached.list or nil end
     local requirements = {}
     if materials == true then
         if not Trade or not Trade.GetRecipeSchematic then return end
         local ok, schematic = pcall(Trade.GetRecipeSchematic, id, false)
-        if not ok then return end
-        if not schematic or not schematic.reagentSlotSchematics then return end
+        if not ok or not schematic or not schematic.reagentSlotSchematics then
+            self.requirements[id] = {materials = materials, list = false}
+            return
+        end
         for _, slot in ipairs(schematic.reagentSlotSchematics) do
             if slot.required and not slot.hiddenInCraftingForm then
                 local options = {}
@@ -628,17 +671,19 @@ function Recipes:Requirements(id, materials)
                         tinsert(options, -reagent.currencyID)
                     end
                 end
-                if #options == 0 then return end
+                if #options == 0 then
+                    self.requirements[id] = {materials = materials, list = false}
+                    return
+                end
                 tinsert(requirements, {quantity = slot.quantityRequired, options = options})
             end
         end
-    elseif type(materials) == "string" and materials ~= "-" then
+    else
         for item, quantity in materials:gmatch("(%d+)%.(%d+)") do
             tinsert(requirements, {quantity = tonumber(quantity), options = {tonumber(item)}})
         end
-    else
-        return
     end
+    self.requirements[id] = {materials = materials, list = requirements}
     return requirements
 end
 
@@ -677,9 +722,14 @@ end
 
 function Recipes:MatchesMaterials(id, materials, query)
     local cached = self.materialSearch[id]
-    if cached and cached.materials == materials then return cached.text:find(query, 1, true) ~= nil end
+    if cached and cached.materials == materials and (cached.complete or cached.gen == self.itemInfoGen) then
+        return cached.text:find(query, 1, true) ~= nil
+    end
     local requirements = self:Requirements(id, materials)
-    if not requirements then return false end
+    if not requirements then
+        self.materialSearch[id] = {materials = materials, text = "", complete = true}
+        return false
+    end
     local terms, complete = {}, true
     for _, requirement in ipairs(requirements) do
         local names, _, loaded = self:MaterialNames(requirement)
@@ -687,7 +737,7 @@ function Recipes:MatchesMaterials(id, materials, query)
         tinsert(terms, table.concat(names, "\n"))
     end
     local text = strlower(table.concat(terms, "\n"))
-    if complete then self.materialSearch[id] = {materials = materials, text = text} end
+    self.materialSearch[id] = {materials = materials, text = text, complete = complete, gen = self.itemInfoGen}
     return text:find(query, 1, true) ~= nil
 end
 
@@ -730,7 +780,10 @@ events:SetScript("OnEvent", function(_, event, itemID, success)
         local keys = Recipes.bindingRequests[itemID]
         local requested = Recipes.itemRequests[itemID]
         Recipes.bindingRequests[itemID], Recipes.itemRequests[itemID] = nil, nil
-        if success and (keys or requested) then Recipes:QueueItemRefresh(keys) end
+        if success then
+            Recipes.itemInfoGen = Recipes.itemInfoGen + 1
+            if keys or requested then Recipes:QueueItemRefresh(keys) end
+        end
         return
     end
     if event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then

@@ -324,7 +324,11 @@ function Sync:GroupProfessions(entries, getID)
     return crafting, splits
 end
 
-function Sync:GetOwnProfessions()
+function Sync:GetOwnProfessions(force)
+    local now = GetTime()
+    if not force and self.ownProfCache and self.ownProfTime and now - self.ownProfTime < 2 then
+        return self.ownProfCache
+    end
     local list, seen = {}, {}
     local professionAPI = GetProfessions and GetProfessionInfo
     if professionAPI then
@@ -398,12 +402,13 @@ function Sync:GetOwnProfessions()
         end
     end
 
+    self.ownProfCache, self.ownProfTime = list, now
     return list
 end
 
 function Sync:BuildInfo()
     local parts = {"I", tostring(self:GetOwnItemLevel() or 0)}
-    for _, prof in ipairs(self:GetOwnProfessions()) do
+    for _, prof in ipairs(self:GetOwnProfessions(true)) do
         tinsert(parts, format("%s;%d;%d;%s", prof[1], prof[2], prof[3], tostring(prof[4] or "")))
     end
 
@@ -814,11 +819,14 @@ function Sync:Init()
                 Sync.guildKeyCache.time = nil
                 Sync.lastAccount = nil
             end
-            if event == "SKILL_LINES_CHANGED" and GuildHelper.Recipes then
-                local name = Sync:GetOwnName()
-                local entry = name and Sync:GetData(name)
-                if entry and entry.recipes and next(entry.recipes) and GuildHelper.Recipes:Prune(entry, Sync:GetOwnProfessions(), true) then
-                    Sync:Notify()
+            if event == "SKILL_LINES_CHANGED" then
+                Sync.ownProfCache, Sync.ownProfTime = nil, nil
+                if GuildHelper.Recipes then
+                    local name = Sync:GetOwnName()
+                    local entry = name and Sync:GetData(name)
+                    if entry and entry.recipes and next(entry.recipes) and GuildHelper.Recipes:Prune(entry, Sync:GetOwnProfessions(true), true) then
+                        Sync:Notify()
+                    end
                 end
             end
             Sync:ScheduleInfo(5)
