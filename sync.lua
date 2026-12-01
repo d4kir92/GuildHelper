@@ -253,13 +253,19 @@ end
 
 function Sync:GetProfessionID(name, id)
     if id and id > 0 then return id end
-    for skillLineID, names in pairs(self.professionNames) do
-        if name == names.enUS or name == names.deDE then return skillLineID end
+    if not name or name == "" then return nil end
+    local byName = self.professionIDByName
+    if not byName then
+        byName = {}
+        for skillLineID, names in pairs(self.professionNames) do
+            if names.enUS and not byName[names.enUS] then byName[names.enUS] = skillLineID end
+            if names.deDE and not byName[names.deDE] then byName[names.deDE] = skillLineID end
+            local localized = self:GetProfessionName(skillLineID)
+            if localized and not byName[localized] then byName[localized] = skillLineID end
+        end
+        self.professionIDByName = byName
     end
-
-    for skillLineID in pairs(self.professionNames) do
-        if name == self:GetProfessionName(skillLineID) then return skillLineID end
-    end
+    return byName[name]
 end
 
 function Sync.SortPrimaryProfessions(a, b)
@@ -326,7 +332,7 @@ end
 
 function Sync:GetOwnProfessions(force)
     local now = GetTime()
-    if not force and self.ownProfCache and self.ownProfTime and now - self.ownProfTime < 2 then
+    if not force and self.ownProfCache and self.ownProfTime and now - self.ownProfTime < 10 then
         return self.ownProfCache
     end
     local list, seen = {}, {}

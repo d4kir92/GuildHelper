@@ -31,24 +31,53 @@ function Recipes:LowerName(id)
     return lower
 end
 
+function Recipes:LoadSchematic(id)
+    if not Trade or not Trade.GetRecipeSchematic then return end
+    local ok, schematic = pcall(Trade.GetRecipeSchematic, id, false)
+    if not ok or not schematic then
+        self.outputs[id] = false
+        self.requirements[id] = {materials = true, list = false}
+        return
+    end
+    local output = schematic.outputItemID
+    if output == 0 then output = nil end
+    local itemType = Enum and Enum.TradeskillRecipeType and Enum.TradeskillRecipeType.Item or 1
+    if not output and schematic.recipeType ~= itemType then output = 0 end
+    self.outputs[id] = output or false
+    local slots = schematic.reagentSlotSchematics
+    if not slots then
+        self.requirements[id] = {materials = true, list = false}
+        return
+    end
+    local requirements = {}
+    for _, slot in ipairs(slots) do
+        if slot.required and not slot.hiddenInCraftingForm then
+            local options = {}
+            for _, reagent in ipairs(slot.reagents) do
+                if reagent.itemID then
+                    tinsert(options, reagent.itemID)
+                elseif reagent.currencyID then
+                    tinsert(options, -reagent.currencyID)
+                end
+            end
+            if #options == 0 then
+                self.requirements[id] = {materials = true, list = false}
+                return
+            end
+            tinsert(requirements, {quantity = slot.quantityRequired, options = options})
+        end
+    end
+    self.requirements[id] = {materials = true, list = requirements}
+end
+
 function Recipes:Output(id)
     if self:GetServiceSkill(id) then return nil end
     local outputs = GHTAB and GHTAB.RECIPEOUTPUTS
     if outputs and outputs[id] ~= nil then return outputs[id] end
     local cached = self.outputs[id]
     if cached ~= nil then return cached or nil end
-    if Trade and Trade.GetRecipeSchematic then
-        local ok, schematic = pcall(Trade.GetRecipeSchematic, id, false)
-        if ok and schematic then
-            local output = schematic.outputItemID
-            if output == 0 then output = nil end
-            local itemType = Enum and Enum.TradeskillRecipeType and Enum.TradeskillRecipeType.Item or 1
-            if not output and schematic.recipeType ~= itemType then output = 0 end
-            self.outputs[id] = output or false
-            return output
-        end
-        self.outputs[id] = false
-    end
+    self:LoadSchematic(id)
+    return self.outputs[id] or nil
 end
 
 function Recipes:CanShare(id, key)
@@ -653,35 +682,14 @@ function Recipes:Requirements(id, materials)
     if materials ~= true and (type(materials) ~= "string" or materials == "-") then return end
     local cached = self.requirements[id]
     if cached and cached.materials == materials then return cached.list or nil end
-    local requirements = {}
     if materials == true then
-        if not Trade or not Trade.GetRecipeSchematic then return end
-        local ok, schematic = pcall(Trade.GetRecipeSchematic, id, false)
-        if not ok or not schematic or not schematic.reagentSlotSchematics then
-            self.requirements[id] = {materials = materials, list = false}
-            return
-        end
-        for _, slot in ipairs(schematic.reagentSlotSchematics) do
-            if slot.required and not slot.hiddenInCraftingForm then
-                local options = {}
-                for _, reagent in ipairs(slot.reagents) do
-                    if reagent.itemID then
-                        tinsert(options, reagent.itemID)
-                    elseif reagent.currencyID then
-                        tinsert(options, -reagent.currencyID)
-                    end
-                end
-                if #options == 0 then
-                    self.requirements[id] = {materials = materials, list = false}
-                    return
-                end
-                tinsert(requirements, {quantity = slot.quantityRequired, options = options})
-            end
-        end
-    else
-        for item, quantity in materials:gmatch("(%d+)%.(%d+)") do
-            tinsert(requirements, {quantity = tonumber(quantity), options = {tonumber(item)}})
-        end
+        self:LoadSchematic(id)
+        cached = self.requirements[id]
+        return cached and cached.list or nil
+    end
+    local requirements = {}
+    for item, quantity in materials:gmatch("(%d+)%.(%d+)") do
+        tinsert(requirements, {quantity = tonumber(quantity), options = {tonumber(item)}})
     end
     self.requirements[id] = {materials = materials, list = requirements}
     return requirements

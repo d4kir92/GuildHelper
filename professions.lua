@@ -330,13 +330,19 @@ function Professions:GetSkillSet(professions, uncached)
         local icon = self:GetSkillIcon(id)
         if not seen[key] then tinsert(set.keys, {key = key, name = name, icon = icon}) end
         local rank, cap = skill[2] or 0, skill[3] or 0
-        local entry = {label = name, key = key, icon = icon, rank = rank, cap = cap, value = format("%d/%d", rank, cap)}
+        local entry = {label = name, key = key, strKey = tostring(key), icon = icon, rank = rank, cap = cap, value = format("%d/%d", rank, cap)}
         if not seen[key] or rank > seen[key].rank then seen[key] = entry end
         set.highestRank = max(set.highestRank, rank)
         tinsert(set.skills, entry)
     end
     if not uncached then cache[professions] = set end
     return set
+end
+
+function Professions.ByMember(a, b)
+    if a.rank ~= b.rank then return a.rank > b.rank end
+    if a.member.online ~= b.member.online then return a.member.online end
+    return a.key < b.key
 end
 
 function Professions:BuildSelectedCrafters(selected, recipeContexts, filter)
@@ -349,8 +355,8 @@ function Professions:BuildSelectedCrafters(selected, recipeContexts, filter)
         local bestSkill, bestMaterials
         for key, skill in pairs(ctx.seen) do
             if not filter or filter == key then
-                local recipeKey = tostring(key)
-                local known = data and data.recipes and data.recipes[recipeKey]
+                local recipeKey = skill.strKey
+                local known = data.recipes[recipeKey]
                 local materials = known and known[id]
                 if materials ~= nil and (ctx.own or share == true or (share ~= false and Recipes:CanSee(data, recipeKey, id))) and (not bestSkill or skill.rank > bestSkill.rank) then
                     bestSkill, bestMaterials = skill, materials
@@ -365,6 +371,115 @@ function Professions:BuildSelectedCrafters(selected, recipeContexts, filter)
             tinsert(selected.crafters, crafter)
         end
     end
+    table.sort(selected.crafters, self.ByMember)
+end
+
+function Professions:AddLateCrafters(lateResults, recipeContexts, filter)
+    local shareable = Recipes.shareable
+    for _, result in ipairs(lateResults) do
+        local id = result.id
+        local share = shareable[id]
+        for i = 1, result.firstCtx - 1 do
+            local ctx = recipeContexts[i]
+            local data = ctx.data
+            local member = ctx.member
+            for key, skill in pairs(ctx.seen) do
+                if not filter or filter == key then
+                    local recipeKey = skill.strKey
+                    local known = data.recipes[recipeKey]
+                    local materials = known and known[id]
+                    if materials ~= nil and (ctx.own or share == true or (share ~= false and Recipes:CanSee(data, recipeKey, id))) then
+                        if materials ~= "-" then result.materials = materials end
+                        if result.last ~= member.name then
+                            result.last = member.name
+                            result.count = result.count + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function Professions:UpdateSelection(keepCrafters, skipResultsRefresh)
+    local page = self.page
+    if not page or not page:IsVisible() then return end
+    local state = page.state
+    if not state then return self:Update() end
+    local results, recipeContexts, byRecipe, filter = state.results, state.recipeContexts, state.byRecipe, state.filter
+    local selected
+    for _, result in ipairs(results) do
+        if result.key == page.selected then
+            selected = result
+            break
+        end
+    end
+    if not byRecipe then selected = selected or results[1] end
+    if byRecipe and selected and (not keepCrafters or not selected.crafters) then
+        self:BuildSelectedCrafters(selected, recipeContexts, filter)
+    end
+    page.selected = selected and selected.key
+    local crafter = selected and selected.members and selected.members[page.selectedCrafter]
+    page.selectedCrafter = crafter and crafter.key
+    page.member = crafter and crafter.member or selected and selected.member
+    self:UpdateRequestNotice()
+    page.whisper:SetEnabled(page.member ~= nil and not Members:IsSelf(page.member))
+    self:UpdateWhisperAlt(page)
+    if not skipResultsRefresh and page.results.virtual and page.results.virtual.selected ~= page.selected then
+        page.results.virtual.selected = page.selected
+        self:RenderVisibleRows(page.results)
+    end
+    local details = {}
+    local recipe = selected and selected.id
+    local panel = page.details
+    panel.recipeHeader:SetShown(recipe ~= nil)
+    Recipes:SetTooltip(panel.recipeOutput, recipe)
+    page.crafters:SetShown(recipe ~= nil)
+    panel.scroll:SetPoint("TOPLEFT", 8, recipe and -(108 + page.craftersHeight) or -8)
+    panel.scroll:SetShown(byRecipe and true or false)
+    page.browser:SetShown(not byRecipe)
+    if byRecipe then page.recipeSearch:ClearFocus() end
+    page.order:Show()
+    self:ResizeDetails(page, page:GetWidth())
+    page.byMaterial:SetShown(byRecipe and true or false)
+    panel:SetPoint("BOTTOMRIGHT", page.order, "TOPRIGHT", 0, 8)
+    page.orderRecipe, page.orderRequirements = recipe, nil
+    if recipe then
+        local name, icon = Recipes:OutputDisplay(recipe)
+        panel.recipeTitle:SetText(name)
+        panel.recipeIcon:SetTexture(icon)
+        local learnedAt = Recipes:LearnedAt(recipe)
+        panel.recipeSkill:SetText(learnedAt and format(GuildHelper:Trans("LID_RECIPELEARNEDAT"), learnedAt) or "")
+        if keepCrafters and page.crafters.virtual and page.crafters.virtual.entries == selected.crafters then
+            page.crafters.virtual.selected = page.selectedCrafter
+            self:RenderVisibleRows(page.crafters)
+        else
+            self:ShowRows(page.crafters, selected.crafters, function(key)
+                page.selectedCrafter = key
+                self:UpdateSelection(true)
+                Recipes:RequestPlayer(page.member)
+            end, page.selectedCrafter)
+        end
+        details, page.orderRequirements = Recipes:Materials(recipe, crafter and crafter.materials or selected.materials)
+        if not details then
+            details = {{label = GuildHelper:Trans("LID_NODATA")}}
+        elseif #details == 0 then
+            details = {{label = GuildHelper:Trans("LID_RECIPE_NOMATERIALS")}}
+        end
+    end
+    if not byRecipe then self:ShowPlayerRecipes(page, selected) end
+    local service = not byRecipe and filter and Recipes.SERVICEBYSKILL[filter]
+    if service then page.orderRecipe, page.orderRequirements = service, {} end
+    local canOrder = page.member and not Members:IsSelf(page.member) and page.orderRequirements ~= nil
+        and Recipes:CanOrder(Members:GetData(page.member), page.orderRecipe)
+    page.order:SetEnabled(canOrder)
+    if page.order.native then
+        page.order:SetAlpha(canOrder and 1 or 0.55)
+    else
+        Theme:SetKey(page.order.fill, canOrder and "accent" or "control")
+        Theme:SetKey(page.order.text, canOrder and "accentText" or "muted")
+    end
+    self:ShowRows(page.details, details)
 end
 
 function Professions:Update()
@@ -375,62 +490,70 @@ function Professions:Update()
     local byRecipe = page.byRecipe:GetChecked()
     local byMaterial = byRecipe and page.byMaterial:GetChecked()
     local missing, captured = false, false
-    local materialMiss, materialHit, nameHits, recipeContexts = {}, {}, {}, {}
-    local shareable = Recipes.shareable
-    local function addCrafters(ctx, only)
+    local materialMiss, materialHit, nameHits, recipeContexts, lateResults = {}, {}, {}, {}, {}
+    local shareable, lowerNames, materialSearch, itemInfoGen = Recipes.shareable, Recipes.lowerNames, Recipes.materialSearch, Recipes.itemInfoGen
+    local function addCrafters(ctx, ctxIndex)
         local data = ctx.data
         local member = ctx.member
-        for key in pairs(ctx.seen) do
+        for key, skill in pairs(ctx.seen) do
             if not page.filter or page.filter == key then
-                local recipeKey = tostring(key)
-                local known = data and data.recipes and data.recipes[recipeKey]
-                if not only then
-                    if known then captured = true else missing = true end
-                end
+                local recipeKey = skill.strKey
+                local known = data.recipes[recipeKey]
+                if known then captured = true else missing = true end
                 if known and (query ~= "" or page.focusName) then
                     for id, materials in pairs(known) do
-                        if not only or only[id] then
-                            local nameMatches = nameHits[id]
-                            if nameMatches == nil then
-                                nameMatches = query == "" or Recipes:LowerName(id):find(query, 1, true) ~= nil
-                                nameHits[id] = nameMatches
+                        local nameMatches = nameHits[id]
+                        if nameMatches == nil then
+                            if query == "" then
+                                nameMatches = true
+                            else
+                                local lower = lowerNames[id]
+                                nameMatches = (lower or Recipes:LowerName(id)):find(query, 1, true) ~= nil
                             end
-                            local result = recipes[id]
-                            local matched = nameMatches or result ~= nil and result.matched
-                            if not matched and byMaterial then
-                                if materialHit[id] == materials then
+                            nameHits[id] = nameMatches
+                        end
+                        local result = recipes[id]
+                        local matched = nameMatches or result ~= nil and result.matched
+                        if not matched and byMaterial then
+                            if materialHit[id] == materials then
+                                matched = true
+                            elseif materialMiss[id] ~= materials then
+                                local cachedMat = materialSearch[id]
+                                local hit
+                                if cachedMat and cachedMat.materials == materials and (cachedMat.complete or cachedMat.gen == itemInfoGen) then
+                                    hit = cachedMat.text:find(query, 1, true) ~= nil
+                                else
+                                    hit = Recipes:MatchesMaterials(id, materials, query)
+                                end
+                                if hit then
                                     matched = true
-                                elseif materialMiss[id] ~= materials then
-                                    if Recipes:MatchesMaterials(id, materials, query) then
-                                        matched = true
-                                        materialHit[id] = materials
-                                    else
-                                        materialMiss[id] = materials
-                                    end
+                                    materialHit[id] = materials
+                                else
+                                    materialMiss[id] = materials
                                 end
                             end
-                            local share = shareable[id]
-                            if matched and not ctx.own and share ~= true and (share == false or not Recipes:CanSee(data, recipeKey, id)) then
-                                matched = false
-                            elseif not matched and byMaterial and not only and (not result or result.last ~= member.name) then
-                                ctx.skipped = ctx.skipped or {}
-                                ctx.skipped[id] = true
+                        end
+                        local share = shareable[id]
+                        if matched and not ctx.own and share ~= true and (share == false or not Recipes:CanSee(data, recipeKey, id)) then
+                            matched = false
+                        end
+                        if matched then
+                            if not result then
+                                result = {key = id, recipe = Recipes:Name(id), id = id, count = 0}
+                                recipes[id] = result
                             end
-                            if matched then
-                                if ctx.skipped then ctx.skipped[id] = nil end
-                                if not result then
-                                    result = {key = id, recipe = Recipes:Name(id), id = id, count = 0}
-                                    recipes[id] = result
+                            if not result.matched then
+                                result.matched = true
+                                tinsert(results, result)
+                                if not nameMatches and ctxIndex > 1 then
+                                    result.firstCtx = ctxIndex
+                                    tinsert(lateResults, result)
                                 end
-                                if not result.matched then
-                                    result.matched = true
-                                    tinsert(results, result)
-                                end
-                                if materials ~= "-" then result.materials = materials end
-                                if result.last ~= member.name then
-                                    result.last = member.name
-                                    result.count = result.count + 1
-                                end
+                            end
+                            if materials ~= "-" then result.materials = materials end
+                            if result.last ~= member.name then
+                                result.last = member.name
+                                result.count = result.count + 1
                             end
                         end
                     end
@@ -476,8 +599,9 @@ function Professions:Update()
                 if not member.remote then
                     if data and data.recipes then
                         local ctx = {member = member, data = data, own = own, seen = seen}
-                        addCrafters(ctx)
-                        tinsert(recipeContexts, ctx)
+                        local ctxIndex = #recipeContexts + 1
+                        recipeContexts[ctxIndex] = ctx
+                        addCrafters(ctx, ctxIndex)
                     elseif not page.filter or seen[page.filter] then
                         missing = true
                     end
@@ -494,21 +618,8 @@ function Professions:Update()
         page.filter = false
         return self:Update()
     end
-    if byMaterial then
-        for _, ctx in ipairs(recipeContexts) do
-            local ctxSkipped = ctx.skipped
-            if ctxSkipped then
-                local late
-                for id in pairs(ctxSkipped) do
-                    local result = recipes[id]
-                    if result and result.matched then
-                        late = late or {}
-                        late[id] = true
-                    end
-                end
-                if late then addCrafters(ctx, late) end
-            end
-        end
+    if #lateResults > 0 then
+        self:AddLateCrafters(lateResults, recipeContexts, page.filter)
     end
     table.sort(filters, function(a, b) return a.name < b.name end)
     for _, filter in ipairs(filters) do filter.label = format("%s  (%d)", filter.name, filter.count) end
@@ -516,18 +627,13 @@ function Professions:Update()
     filters, filterSplits = Sync:GroupProfessions(filters, function(entry) return entry.key end)
     tinsert(filters, 1, {key = false, label = GuildHelper:Trans("LID_FBALL")})
     for index, split in ipairs(filterSplits) do filterSplits[index] = split + 1 end
-    local function byMember(a, b)
-        if a.rank ~= b.rank then return a.rank > b.rank end
-        if a.member.online ~= b.member.online then return a.member.online end
-        return a.key < b.key
-    end
     if byRecipe then
         table.sort(results, function(a, b)
             if a.recipe ~= b.recipe then return a.recipe < b.recipe end
             return a.key < b.key
         end)
     else
-        table.sort(results, byMember)
+        table.sort(results, self.ByMember)
     end
     local total = #results
     for index = total, 101, -1 do results[index] = nil end
@@ -538,16 +644,14 @@ function Professions:Update()
     end
     local selected
     for _, result in ipairs(results) do
-        if result.key == page.selected then selected = result end
+        if result.key == page.selected then
+            selected = result
+            break
+        end
     end
     if not byRecipe then selected = selected or results[1] end
-    if byRecipe and selected then
-        self:BuildSelectedCrafters(selected, recipeContexts, page.filter)
-    end
     page.selected = selected and selected.key
-    local crafter = selected and selected.members and selected.members[page.selectedCrafter]
-    page.selectedCrafter = crafter and crafter.key
-    page.member = crafter and crafter.member or selected and selected.member
+    page.state = {results = results, recipeContexts = recipeContexts, byRecipe = byRecipe, filter = page.filter}
     page.empty:SetText(GuildHelper:Trans(byRecipe and (query == "" and not page.focusName and "LID_RECIPESEARCH" or "LID_RECIPENOMATCH") or "LID_NODATA"))
     page.empty:SetShown(#results == 0)
     local notice = byRecipe and (missing or not captured) and GuildHelper:Trans("LID_RECIPEDATAMISSING") or ""
@@ -556,9 +660,6 @@ function Professions:Update()
         notice = notice ~= "" and notice .. "  (" .. count .. ")" or count
     end
     page.baseNotice = notice
-    self:UpdateRequestNotice()
-    page.whisper:SetEnabled(page.member ~= nil and not Members:IsSelf(page.member))
-    self:UpdateWhisperAlt(page)
     self:ShowRows(page.filters, filters, function(key)
         page.filter = key
         if page.results then page.results.scroll:SetVerticalScroll(0) end
@@ -571,56 +672,10 @@ function Professions:Update()
         end
         page.selected = key
         page.details.scroll:SetVerticalScroll(0)
-        self:Update()
+        self:UpdateSelection()
         if not byRecipe then Recipes:RequestPlayer(page.member) end
     end, page.selected)
-    local details = {}
-    local recipe = selected and selected.id
-    local panel = page.details
-    panel.recipeHeader:SetShown(recipe ~= nil)
-    Recipes:SetTooltip(panel.recipeOutput, recipe)
-    page.crafters:SetShown(recipe ~= nil)
-    panel.scroll:SetPoint("TOPLEFT", 8, recipe and -(108 + page.craftersHeight) or -8)
-    panel.scroll:SetShown(byRecipe and true or false)
-    page.browser:SetShown(not byRecipe)
-    if byRecipe then page.recipeSearch:ClearFocus() end
-    page.order:Show()
-    self:ResizeDetails(page, page:GetWidth())
-    page.byMaterial:SetShown(byRecipe and true or false)
-    panel:SetPoint("BOTTOMRIGHT", page.order, "TOPRIGHT", 0, 8)
-    page.orderRecipe, page.orderRequirements = recipe, nil
-    if recipe then
-        local name, icon = Recipes:OutputDisplay(recipe)
-        panel.recipeTitle:SetText(name)
-        panel.recipeIcon:SetTexture(icon)
-        local learnedAt = Recipes:LearnedAt(recipe)
-        panel.recipeSkill:SetText(learnedAt and format(GuildHelper:Trans("LID_RECIPELEARNEDAT"), learnedAt) or "")
-        table.sort(selected.crafters, byMember)
-        self:ShowRows(page.crafters, selected.crafters, function(key)
-            page.selectedCrafter = key
-            self:Update()
-            Recipes:RequestPlayer(page.member)
-        end, page.selectedCrafter)
-        details, page.orderRequirements = Recipes:Materials(recipe, crafter and crafter.materials or selected.materials)
-        if not details then
-            details = {{label = GuildHelper:Trans("LID_NODATA")}}
-        elseif #details == 0 then
-            details = {{label = GuildHelper:Trans("LID_RECIPE_NOMATERIALS")}}
-        end
-    end
-    if not byRecipe then self:ShowPlayerRecipes(page, selected) end
-    local service = not byRecipe and page.filter and Recipes.SERVICEBYSKILL[page.filter]
-    if service then page.orderRecipe, page.orderRequirements = service, {} end
-    local canOrder = page.member and not Members:IsSelf(page.member) and page.orderRequirements ~= nil
-        and Recipes:CanOrder(Members:GetData(page.member), page.orderRecipe)
-    page.order:SetEnabled(canOrder)
-    if page.order.native then
-        page.order:SetAlpha(canOrder and 1 or 0.55)
-    else
-        Theme:SetKey(page.order.fill, canOrder and "accent" or "control")
-        Theme:SetKey(page.order.text, canOrder and "accentText" or "muted")
-    end
-    self:ShowRows(page.details, details)
+    self:UpdateSelection(false, true)
 end
 
 function Professions:UpdateRequestNotice()
@@ -726,7 +781,7 @@ function Professions:ShowPlayerRecipes(page, selected)
     page.skill = skillKey
     self:ShowRows(page.skills, skills, function(key)
         page.skill, page.playerRecipe = key, nil
-        self:Update()
+        self:UpdateSelection()
     end, skillKey, splits)
     page.rank:SetShown(skill ~= nil)
     if skill then
@@ -767,7 +822,7 @@ function Professions:ShowPlayerRecipes(page, selected)
     self:ShowRows(page.playerRecipes, entries, function(value)
         page.playerRecipe = value
         page.reagents.scroll:SetVerticalScroll(0)
-        self:Update()
+        self:UpdateSelection()
     end, recipeKey)
     page.recipeEmpty:SetShown(#entries == 0)
     page.recipeEmpty:SetText(GuildHelper:Trans(hasRecipes and "LID_RECIPENOMATCH" or "LID_NODATA"))
@@ -916,9 +971,14 @@ function Professions:Build(content)
         recipePlaceholder:SetShown(box:GetText() == "")
         page.playerRecipes.scroll:SetVerticalScroll(0)
         if userInput then
-            self:QueueUpdate()
+            if page.recipeSearchPending then return end
+            page.recipeSearchPending = true
+            C_Timer.After(0.15, function()
+                page.recipeSearchPending = nil
+                self:UpdateSelection()
+            end)
         else
-            self:Update()
+            self:UpdateSelection()
         end
     end)
     local header = CreateFrame("Frame", nil, page.details)
