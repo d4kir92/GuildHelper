@@ -39,15 +39,37 @@ function Bank:Store()
     return GHTABPC.BANK[key]
 end
 
+function Bank:GetRosterCache()
+    local total = GetNumGuildMembers() or 0
+    local guild = GuildHelper.Sync:GetGuildKey()
+    local realm = GetRealmName and GetRealmName() or ""
+    local cache = self.rosterCache
+    if cache and cache.total == total and cache.guild == guild and cache.realm == realm then return cache.members end
+    local members = {}
+    local Groups = GuildHelper.Groups
+    local names = Groups.nameCache
+    for index = 1, total do
+        local member, _, rank, _, _, _, _, _, online = GetGuildRosterInfo(index)
+        if member and (not GuildHelper:AnySecret(member, rank) or GuildHelper:CanAccessValues(member, rank)) then
+            local memberKey = names and names[member]
+            if memberKey == nil then
+                memberKey = Groups:Name(member)
+                names = Groups.nameCache
+            end
+            if memberKey and not members[memberKey] then
+                members[memberKey] = {rank, member, online}
+            end
+        end
+    end
+    self.rosterCache = {total = total, guild = guild, realm = realm, members = members}
+    return members
+end
+
 function Bank:Member(name)
     local key = GuildHelper.Groups:Name(name)
     if not key then return nil end
-    for index = 1, GetNumGuildMembers() do
-        local member, _, rank, _, _, _, _, _, online = GetGuildRosterInfo(index)
-        if member and GuildHelper:CanAccessValues(member, rank) and GuildHelper.Groups:Name(member) == key then
-            return rank, member, online
-        end
-    end
+    local entry = self:GetRosterCache()[key]
+    if entry then return entry[1], entry[2], entry[3] end
 end
 
 function Bank:TrustedVersion(name)
@@ -658,6 +680,8 @@ Bank.events:SetScript("OnEvent", function(_, event, kind)
         Bank:TabCount()
         Bank.queryNext = Bank.queryNext or 1
         Bank.queryAt = GetTime() + 1
+    elseif event == "PLAYER_GUILD_UPDATE" or event == "GUILD_ROSTER_UPDATE" then
+        Bank.rosterCache = nil
     elseif event == "PLAYER_LOGIN" then
         if GuildHelper:GetConfig("BANKDEBUG", false) == true then C_Timer.After(5, function() Bank:SetDebug(true) end) end
         C_Timer.After(random(12, 20), function() Bank:Request() end)

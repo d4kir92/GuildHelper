@@ -495,7 +495,7 @@ function Dashboard:Build(content)
 end
 
 function Dashboard:Refresh()
-    Members:Scan()
+    Members:ScanIfNeeded()
     self:Update()
 end
 
@@ -523,8 +523,9 @@ function Dashboard:UpdateStats()
     if not GuildHelper:IsForever() and GetMaxLevelForPlayerExpansion then
         maxLevel = GetMaxLevelForPlayerExpansion() or maxLevel
     end
+    local store = GuildHelper.Sync:GetStore()
     for _, member in ipairs(Members.list) do
-        local data = Members:GetData(member)
+        local data = Members:GetData(member, store)
         if data then users = users + 1 end
         if member.level == maxLevel and data and data.ilvl then
             maxSum = maxSum + data.ilvl
@@ -584,25 +585,29 @@ end
 function Dashboard:UpdateProfessions()
     local counts, best, order, names = {}, {}, {}, {}
     local sync = GuildHelper.Sync
+    local store = sync:GetStore()
     for _, member in ipairs(Members.list) do
-        local data = Members:GetData(member)
-        local seen = {}
-        for _, prof in ipairs(data and data.professions or {}) do
-            local id = sync:GetProfessionID(prof[1], prof[4])
-            local key = id or prof[1]
-            if counts[key] == nil then
-                counts[key] = 0
-                best[key] = 0
-                names[key] = sync:GetProfessionName(id, prof[1])
-                tinsert(order, key)
-            end
+        local data = Members:GetData(member, store)
+        local profs = data and data.professions
+        if profs then
+            local seen = {}
+            for _, prof in ipairs(profs) do
+                local id = sync:GetProfessionID(prof[1], prof[4])
+                local key = id or prof[1]
+                if counts[key] == nil then
+                    counts[key] = 0
+                    best[key] = 0
+                    names[key] = sync:GetProfessionName(id, prof[1])
+                    tinsert(order, key)
+                end
 
-            if not seen[key] then
-                seen[key] = true
-                counts[key] = counts[key] + 1
-            end
+                if not seen[key] then
+                    seen[key] = true
+                    counts[key] = counts[key] + 1
+                end
 
-            best[key] = max(best[key], prof[2] or 0)
+                best[key] = max(best[key], prof[2] or 0)
+            end
         end
     end
 
@@ -875,10 +880,19 @@ function Dashboard:Update()
     self:UpdateMOTD()
     self:UpdateNews()
     self:UpdateStats()
-    GuildHelper.History:UpdateChart()
-    self:UpdateZones()
-    self:UpdateProfessions()
+    self:UpdateActiveTab()
     self:UpdateChat()
+end
+
+function Dashboard:UpdateActiveTab()
+    local tab = self:GetTab()
+    if tab == "history" then
+        GuildHelper.History:UpdateChart()
+    elseif tab == "zones" then
+        self:UpdateZones()
+    elseif tab == "professions" then
+        self:UpdateProfessions()
+    end
 end
 
 function Dashboard:Reset()
@@ -909,8 +923,9 @@ end
 function Dashboard:SelectTab(key)
     GHTABPC = GHTABPC or {}
     GHTABPC.DASHBOARDTAB = key
-    self:ApplyTab(IsInGuild())
-    if key == "history" then GuildHelper.History:UpdateChart() end
+    local inGuild = IsInGuild()
+    self:ApplyTab(inGuild)
+    if inGuild then self:UpdateActiveTab() end
 end
 
 function Dashboard:ApplyTab(inGuild)

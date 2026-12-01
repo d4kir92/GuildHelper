@@ -1931,7 +1931,7 @@ function Groups:Build(content)
     self.empty:SetWordWrap(true)
     self.rows = {}
     content.OnPageShow = function()
-        Members:Scan()
+        Members:ScanIfNeeded()
         Members:RequestRoster()
         self:Request()
         self:SyncNote()
@@ -2382,7 +2382,7 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
         Groups:CheckQuestListing(arg1)
     elseif event == "GUILD_ROSTER_UPDATE" then
         if Groups.content and Groups.content:IsVisible() then
-            GuildHelper.Members:Scan()
+            GuildHelper.Members:ScanIfNeeded()
             Groups:Refresh()
         end
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" or event == "ROLE_CHANGED_INFORM" then

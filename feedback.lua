@@ -1461,7 +1461,7 @@ function Feedback:Build(content)
     self:BuildForm(self.side)
     self:BuildDetail(self.side)
     content.OnPageShow = function()
-        Members:Scan()
+        Members:ScanIfNeeded()
         Members:RequestRoster()
         self:Request()
         self:Refresh()
@@ -1738,7 +1738,7 @@ Feedback.events:SetScript("OnEvent", function(_, event, prefix, message, channel
 
     if event == "GUILD_ROSTER_UPDATE" then
         if Feedback.content and Feedback.content:IsVisible() then
-            GuildHelper.Members:Scan()
+            GuildHelper.Members:ScanIfNeeded()
             Feedback:Refresh()
         end
         return
@@ -1759,5 +1759,3 @@ Feedback.events:SetScript("OnEvent", function(_, event, prefix, message, channel
     Feedback:CheckGuild()
     Feedback:Refresh()
 end)
-
-Feedback.events:SetScript("OnUpdate", function(_, elapsed) Feedback:Pump(elapsed) end)

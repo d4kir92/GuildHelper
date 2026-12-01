@@ -525,7 +525,7 @@ function Events:Build(content)
     self:BuildDetail(panel)
     self:LoadDraft()
     content.OnPageShow = function()
-        Members:Scan()
+        Members:ScanIfNeeded()
         self:Refresh()
         self:Request()
     end
@@ -560,9 +560,13 @@ invites:SetScript("OnUpdate", function(_, elapsed)
     local bucket = Events:Get(detail.event)
     if bucket and Events:InviteOpen(bucket.event) ~= detail.inviteOpen then Events:RefreshDetail() end
 end)
-roster:SetScript("OnEvent", function()
+roster:SetScript("OnEvent", function(_, event)
     if Events.content and Events.content:IsVisible() and IsInGuild() then
-        Members:Scan()
+        if event == "GUILD_ROSTER_UPDATE" then
+            Members:ScanIfNeeded()
+        else
+            Members:Scan()
+        end
         Events:Refresh()
     end
 end)

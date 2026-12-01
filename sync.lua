@@ -11,7 +11,8 @@ Sync.MAXTRIES = 20
 Sync.tokens = Sync.BURST
 Sync.queue = {}
 Sync.pump = CreateFrame("Frame")
-Sync.pump:SetScript("OnUpdate", function(_, elapsed) Sync:Pump(elapsed) end)
+Sync.pumpHandler = function(_, elapsed) Sync:Pump(elapsed) end
+Sync.pumpActive = false
 Sync.GUILDTABLES = {"MEMBERDATA", "FEEDBACK", "ORDERS", "EVENTS", "GROUPS", "BRIDGE", "BRIDGEDATA", "MAINS", "ONLINEHISTORY", "ACCOUNTCHARS"}
 Sync.CHARTABLES = {"FEEDBACKUNREAD", "GROUPSVIEWED", "BANK"}
 Sync.migrated = {}
@@ -105,7 +106,13 @@ function Sync:MigrateGuildKey(old, new)
 end
 
 function Sync:GetStore()
-    local key = self:GetGuildKey()
+    local cache = self.guildKeyCache
+    local key
+    if cache.time == GetTime() then
+        key = cache.key
+    else
+        key = self:GetGuildKey()
+    end
     if key == nil then return nil end
     GHTAB = GHTAB or {}
     GHTAB.MEMBERDATA = GHTAB.MEMBERDATA or {}
@@ -523,15 +530,32 @@ function Sync:Transmit(message, prefix, target)
     return true
 end
 
+function Sync:SetPumpActive(active)
+    if self.pumpActive == active then return end
+    self.pumpActive = active
+    self.pump:SetScript("OnUpdate", active and self.pumpHandler or nil)
+end
+
 function Sync:Pump(elapsed)
+    local now = GetTime()
+    if elapsed == 0 and not self.pumpActive and self.lastPump then
+        elapsed = max(0, now - self.lastPump)
+    end
+    self.lastPump = now
     self.tokens = min(self.BURST, self.tokens + elapsed)
-    if #self.queue == 0 then return end
+    if #self.queue == 0 then
+        self:SetPumpActive(false)
+        return
+    end
     if not IsInGuild() then
         for index = #self.queue, 1, -1 do
             if self.queue[index].target == nil then tremove(self.queue, index) end
         end
 
-        if #self.queue == 0 then return end
+        if #self.queue == 0 then
+            self:SetPumpActive(false)
+            return
+        end
     end
 
     while self.tokens >= 1 and #self.queue > 0 do
@@ -544,6 +568,7 @@ function Sync:Pump(elapsed)
             item.tries = item.tries + 1
             if item.tries >= self.MAXTRIES then tremove(self.queue, 1) end
             self.tokens = 0
+            self:SetPumpActive(#self.queue > 0)
 
             return
         else
@@ -551,6 +576,7 @@ function Sync:Pump(elapsed)
             self.tokens = self.tokens - 1
         end
     end
+    self:SetPumpActive(#self.queue > 0)
 end
 
 function Sync:SendAvatar()

@@ -263,7 +263,7 @@ function GuildHelper:GetDesign()
         value = Theme.DEFAULT
     end
 
-    cache.time, cache.value = now, value
+    cache.time, cache.value, cache.table = now, value, Theme.DESIGNS[value] or Theme.DESIGNS[Theme.DEFAULT]
 
     return value
 end
@@ -273,6 +273,7 @@ function GuildHelper:SetDesign(value)
     local wasKind = Theme:GetBuildKind()
     GuildHelper:SetConfig("DESIGN", value)
     Theme.designCache.time = nil
+    Theme.designCache.table = nil
     if wasKind ~= Theme:GetBuildKind() and GuildHelper.Window.frame then
         GuildHelper.Window:Rebuild()
     else
@@ -355,15 +356,18 @@ function Theme:NativePanel(frame, fillKey, borderKey)
 end
 
 function Theme:GetDesignTable()
+    local cache = self.designCache
+    if cache.time == GetTime() and cache.table then return cache.table end
     return self.DESIGNS[GuildHelper:GetDesign()] or self.DESIGNS[self.DEFAULT]
 end
 
 function Theme:GetColor(key)
-    if self:GetDesignTable().daylight then
+    local design = self:GetDesignTable()
+    if design.daylight then
         local r, g, b, a = self:GetDaylightColor(key)
         if r then return r, g, b, a end
     end
-    local color = self:GetDesignTable().colors[key] or self.DESIGNS[self.DEFAULT].colors[key]
+    local color = design.colors[key] or self.DESIGNS[self.DEFAULT].colors[key]
     if color == nil then return 1, 1, 1, 1 end
 
     return color[1], color[2], color[3], color[4]
@@ -378,6 +382,10 @@ function Theme:GetClassColor(classFile)
     local color = classFile and RAID_CLASS_COLORS and RAID_CLASS_COLORS[classFile]
     if not color or not GuildHelper:GetConfig("STRONGCLASSCOLORS", false) then return color end
 
+    self.strongClassColors = self.strongClassColors or {}
+    local cached = self.strongClassColors[classFile]
+    if cached and cached.sr == color.r and cached.sg == color.g and cached.sb == color.b then return cached end
+
     local high = max(color.r, color.g, color.b)
     local low = min(color.r, color.g, color.b)
     if high == low then return color end
@@ -385,11 +393,16 @@ function Theme:GetClassColor(classFile)
     local peak = high + (1 - high) * 0.30
     local range = min(peak, (high - low) * 1.75)
     local scale = range / (high - low)
-    return {
+    cached = {
         r = peak - (high - color.r) * scale,
         g = peak - (high - color.g) * scale,
-        b = peak - (high - color.b) * scale
+        b = peak - (high - color.b) * scale,
+        sr = color.r,
+        sg = color.g,
+        sb = color.b,
     }
+    self.strongClassColors[classFile] = cached
+    return cached
 end
 
 function Theme:GetHex(key)
@@ -400,11 +413,13 @@ end
 
 function Theme:GetFont()
     local lang = GuildHelper:GetLanguage()
-    local font = self:GetDesignTable().font
-    local api = self:GetDesignTable().daylight and self:GetDaylightAPI()
+    local design = self:GetDesignTable()
+    local font = design.font
+    local api = design.daylight and self:GetDaylightAPI()
     if api and api.Font then font = api.Font() or font end
-    if font and self.WESTERN[lang] and self.WESTERN[GetLocale()] then return font end
-    if lang ~= GetLocale() and self.LANGFONTS[lang] then return self.LANGFONTS[lang] end
+    local clientLocale = GetLocale()
+    if font and self.WESTERN[lang] and self.WESTERN[clientLocale] then return font end
+    if lang ~= clientLocale and self.LANGFONTS[lang] then return self.LANGFONTS[lang] end
 
     return STANDARD_TEXT_FONT
 end

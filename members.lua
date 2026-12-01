@@ -184,21 +184,24 @@ function Members:FindMainInNote(member, note, byName)
     return nil
 end
 
-function Members:GetData(member)
+function Members:GetData(member, store)
     if member == nil then return nil end
     if member.remote then return member.data end
+    store = store or GuildHelper.Sync:GetStore()
+    if store == nil then return nil end
+    if member.key ~= nil then return store[member.key] end
 
     return GuildHelper.Sync:GetData(member.short)
 end
 
-function Members:GetDeclaredMain(member, byName, byFirstName)
+function Members:GetDeclaredMain(member, byName, byFirstName, store)
     if self:IsSelf(member) and GuildHelper.Specs:IsMain() then return member end
-    local data = self:GetData(member)
+    local data = self:GetData(member, store)
     local main = data and data.main
     if main == nil and byFirstName then
         local firstName = member.key:match("^%S+")
         if firstName and byFirstName[firstName] == member then
-            local legacy = GuildHelper.Sync:GetData(firstName)
+            local legacy = store and store[GuildHelper.Sync:GetKey(firstName)] or GuildHelper.Sync:GetData(firstName)
             main = legacy and legacy.main
         end
     end
@@ -209,7 +212,7 @@ function Members:GetDeclaredMain(member, byName, byFirstName)
     return byName[key]
 end
 
-function Members:GetAccountGroups(byName)
+function Members:GetAccountGroups(byName, store)
     local parent = {}
     local function find(member)
         while parent[member] and parent[member] ~= member do member = parent[member] end
@@ -217,15 +220,19 @@ function Members:GetAccountGroups(byName)
         return member
     end
 
+    store = store or GuildHelper.Sync:GetStore()
     for _, member in ipairs(self.list) do
-        local data = self:GetData(member)
-        for _, name in ipairs(data and data.account or {}) do
-            local other = byName[GuildHelper.Sync:GetKey(name)]
-            if other and other ~= member then
-                parent[member] = parent[member] or member
-                parent[other] = parent[other] or other
-                local a, b = find(member), find(other)
-                if a ~= b then parent[b] = a end
+        local data = self:GetData(member, store)
+        local account = data and data.account
+        if account then
+            for _, name in ipairs(account) do
+                local other = byName[GuildHelper.Sync:GetKey(name)]
+                if other and other ~= member then
+                    parent[member] = parent[member] or member
+                    parent[other] = parent[other] or other
+                    local a, b = find(member), find(other)
+                    if a ~= b then parent[b] = a end
+                end
             end
         end
     end
@@ -240,8 +247,12 @@ function Members:GetAccountGroups(byName)
     return groups
 end
 
-function Members:LinkAccounts(byName)
-    for _, group in pairs(self:GetAccountGroups(byName)) do
+function Members.SortByKey(a, b)
+    return a.key < b.key
+end
+
+function Members:LinkAccounts(byName, store)
+    for _, group in pairs(self:GetAccountGroups(byName, store)) do
         local main
         for _, member in ipairs(group) do
             if member.declaredMain then main = member end
@@ -257,7 +268,7 @@ function Members:LinkAccounts(byName)
             end
         end
 
-        table.sort(group, function(a, b) return a.key < b.key end)
+        table.sort(group, self.SortByKey)
         for _, member in ipairs(group) do
             if main then
                 member.main = member ~= main and main or nil
@@ -271,6 +282,7 @@ end
 function Members:LinkMains()
     local byName = {}
     local byFirstName
+    local store = GuildHelper.Sync:GetStore()
     if GuildHelper:IsForever() then
         byFirstName = {}
         if #self.list == GetNumGuildMembers() then
@@ -295,7 +307,7 @@ function Members:LinkMains()
     end
 
     for _, member in ipairs(self.list) do
-        local declared = self:GetDeclaredMain(member, byName, byFirstName)
+        local declared = self:GetDeclaredMain(member, byName, byFirstName, store)
         if declared then
             declared.declaredMain = true
             member.main = declared ~= member and declared or nil
@@ -304,7 +316,7 @@ function Members:LinkMains()
         end
     end
 
-    self:LinkAccounts(byName)
+    self:LinkAccounts(byName, store)
 
     for _, member in ipairs(self.list) do
         local main = member.main
@@ -323,7 +335,7 @@ function Members:LinkMains()
     end
 
     for _, member in ipairs(self.list) do
-        if member.alts then table.sort(member.alts, function(a, b) return a.key < b.key end) end
+        if member.alts then table.sort(member.alts, self.SortByKey) end
     end
 end
 
@@ -331,16 +343,22 @@ function Members:GetGuildClubRoster()
     local roster = {}
     if not C_Club or not C_Club.GetGuildClubId or not C_Club.GetClubMembers or not C_Club.GetMemberInfo then return roster end
     local ok, clubID = pcall(C_Club.GetGuildClubId)
-    if not ok or not GuildHelper:CanAccessValues(clubID) or not clubID then return roster end
+    if not ok or not clubID or not GuildHelper:CanAccessValue(clubID) then return roster end
     local loaded, ids = pcall(C_Club.GetClubMembers, clubID)
-    if not loaded or not GuildHelper:CanAccessValues(ids) or type(ids) ~= "table" then return roster end
+    if not loaded or not ids or not GuildHelper:CanAccessValue(ids) or type(ids) ~= "table" then return roster end
 
     for _, id in ipairs(ids) do
-        if GuildHelper:CanAccessValues(id) then
+        if not GuildHelper:AnySecret(id) or GuildHelper:CanAccessValue(id) then
             local found, info = pcall(C_Club.GetMemberInfo, clubID, id)
-            if found and GuildHelper:CanAccessValues(info) and info then
-                if GuildHelper:CanAccessValues(info.guid) and info.guid then roster[info.guid] = info end
-                if GuildHelper:CanAccessValues(info.name) and type(info.name) == "string" then roster[info.name] = info end
+            if found and info and (not GuildHelper:AnySecret(info) or GuildHelper:CanAccessValue(info)) then
+                local guid, name = info.guid, info.name
+                if not GuildHelper:AnySecret(guid, name) then
+                    if guid then roster[guid] = info end
+                    if type(name) == "string" then roster[name] = info end
+                else
+                    if guid and GuildHelper:CanAccessValue(guid) then roster[guid] = info end
+                    if name and GuildHelper:CanAccessValue(name) and type(name) == "string" then roster[name] = info end
+                end
             end
         end
     end
@@ -348,6 +366,7 @@ function Members:GetGuildClubRoster()
 end
 
 Members.CLUBROSTERTTL = 60
+Members.rosterDirty = true
 
 function Members:GetCachedClubRoster(total)
     local guild = GuildHelper.Sync:GetGuildKey()
@@ -365,14 +384,35 @@ function Members:ScanRemote()
     self.remote = GuildHelper.Bridge and GuildHelper.Bridge:GetRemoteMembers() or {}
 end
 
+function Members:UpdateSearch()
+    for _, member in ipairs(self.list) do
+        local mainName = member.main and member.main.short or ""
+        member.search = strlower(table.concat({member.short, member.note, member.officerNote, member.zone, member.rank, member.className, mainName}, "\n"))
+    end
+end
+
 function Members:Scan()
     wipe(self.list)
     self.nameIndex = nil
     self.numOnline = 0
+    self.rosterDirty = false
+    self.mainsDirty = false
     self:ScanRemote()
-    if not IsInGuild() then return end
+    local guild = GuildHelper.Sync:GetGuildKey()
+    self.scannedGuild = guild
+    if not IsInGuild() then
+        self.scannedTotal = 0
+        return
+    end
     local total = GetNumGuildMembers() or 0
+    self.scannedTotal = total
     local clubRoster = self:GetCachedClubRoster(total)
+    local playerGUID = UnitGUID and UnitGUID("player")
+    local ownKey
+    if not playerGUID then
+        local ownName = GuildHelper.Sync:GetOwnName()
+        ownKey = ownName and GuildHelper.Sync:GetKey(ownName)
+    end
     for index = 1, total do
         local name, rankName, rankIndex, level, className, zone, note, officerNote, online, _, classFile, _, _, _, _, _, guid = GetGuildRosterInfo(index)
         if name then
@@ -395,13 +435,22 @@ function Members:Scan()
             }
 
             local clubInfo
-            if GuildHelper:CanAccessValues(guid) and guid then
+            if guid and (not GuildHelper:AnySecret(guid) or GuildHelper:CanAccessValue(guid)) then
                 clubInfo = clubRoster[guid] or clubRoster[name]
             else
                 clubInfo = clubRoster[name]
-                if clubInfo and GuildHelper:CanAccessValues(clubInfo.guid) then member.guid = clubInfo.guid end
+                if clubInfo and clubInfo.guid and (not GuildHelper:AnySecret(clubInfo.guid) or GuildHelper:CanAccessValue(clubInfo.guid)) then member.guid = clubInfo.guid end
             end
-            if clubInfo and GuildHelper:CanAccessValues(clubInfo.race) then member.guildRaceID = clubInfo.race end
+            if clubInfo and clubInfo.race and (not GuildHelper:AnySecret(clubInfo.race) or GuildHelper:CanAccessValue(clubInfo.race)) then member.guildRaceID = clubInfo.race end
+            if playerGUID and member.guid then
+                member.isSelf = member.guid == playerGUID
+            else
+                if ownKey == nil then
+                    local ownName = GuildHelper.Sync:GetOwnName()
+                    ownKey = ownName and GuildHelper.Sync:GetKey(ownName) or false
+                end
+                member.isSelf = ownKey and member.key == ownKey or false
+            end
             member.lastOnline = self:GetLastOnlineHours(index, member.online)
             if member.online then self.numOnline = self.numOnline + 1 end
             tinsert(self.list, member)
@@ -409,10 +458,29 @@ function Members:Scan()
     end
 
     self:LinkMains()
-    for _, member in ipairs(self.list) do
-        local mainName = member.main and member.main.short or ""
-        member.search = strlower(table.concat({member.short, member.note, member.officerNote, member.zone, member.rank, member.className, mainName}, "\n"))
+    self:UpdateSearch()
+end
+
+function Members:ScanIfNeeded()
+    local inGuild = IsInGuild()
+    local guild = GuildHelper.Sync:GetGuildKey()
+    local total = inGuild and (GetNumGuildMembers() or 0) or 0
+    local needsScan = self.scannedGuild ~= guild or self.scannedTotal ~= total or (inGuild and total > 0 and #self.list == 0)
+    if not needsScan and self.rosterDirty then
+        needsScan = self:RosterChanged()
+        self.rosterDirty = false
     end
+    if needsScan then
+        self:Scan()
+        return true
+    end
+    self:ScanRemote()
+    if self.mainsDirty then
+        self.mainsDirty = false
+        self:LinkMains()
+        self:UpdateSearch()
+    end
+    return false
 end
 
 function Members:RosterChanged()
@@ -614,7 +682,7 @@ function Members:ApplyFilter()
 end
 
 function Members:Refresh()
-    self:Scan()
+    self:ScanIfNeeded()
     self:ApplyFilter()
 end
 
@@ -1747,7 +1815,10 @@ function Members:CreateAvatar(parent, size, fontSize)
     avatar.crown = avatar:CreateTexture(nil, "OVERLAY")
     avatar.crown:SetSize(crownSize, crownSize)
     avatar.crown:SetPoint("BOTTOM", avatar, "TOP", 0, size == 22 and -4 or -6)
-    if avatar.crown.SetAtlas and C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(crownAtlas) then
+    if self.hasCrownAtlas == nil then
+        self.hasCrownAtlas = C_Texture ~= nil and C_Texture.GetAtlasInfo ~= nil and C_Texture.GetAtlasInfo(crownAtlas) ~= nil
+    end
+    if avatar.crown.SetAtlas and self.hasCrownAtlas then
         avatar.crown:SetAtlas(crownAtlas)
     else
         avatar.crown:SetTexture("Interface\\GroupFrame\\UI-Group-LeaderIcon")
@@ -1810,27 +1881,35 @@ end
 function Members:GetRaceAvatar(member, data)
     local race, sex
     if member.guildRaceID and C_CreatureInfo and C_CreatureInfo.GetRaceInfo then
-        local ok, info = pcall(C_CreatureInfo.GetRaceInfo, member.guildRaceID)
-        if ok and GuildHelper:CanAccessValues(info) and info and GuildHelper:CanAccessValues(info.clientFileString) then
-            race = info.clientFileString
+        self.raceInfoCache = self.raceInfoCache or {}
+        local cachedRace = self.raceInfoCache[member.guildRaceID]
+        if cachedRace == nil then
+            local ok, info = pcall(C_CreatureInfo.GetRaceInfo, member.guildRaceID)
+            if ok and info and GuildHelper:CanAccessValue(info) and info.clientFileString and GuildHelper:CanAccessValue(info.clientFileString) then
+                cachedRace = info.clientFileString
+            else
+                cachedRace = false
+            end
+            self.raceInfoCache[member.guildRaceID] = cachedRace
         end
+        if cachedRace then race = cachedRace end
     end
 
-    local guid = GuildHelper:CanAccessValues(member.guid) and member.guid
+    local guid = member.guid and (not GuildHelper:AnySecret(member.guid) or GuildHelper:CanAccessValue(member.guid)) and member.guid
     local unit
     if self:IsSelf(member) then
         unit = "player"
     elseif guid and UnitTokenFromGUID then
         unit = UnitTokenFromGUID(guid)
     end
-    if GuildHelper:CanAccessValues(unit) and unit then
+    if unit and (not GuildHelper:AnySecret(unit) or GuildHelper:CanAccessValue(unit)) then
         local _, unitRace = UnitRace(unit)
-        if GuildHelper:CanAccessValues(unitRace) and unitRace and unitRace ~= "" then race = unitRace end
+        if unitRace and (not GuildHelper:AnySecret(unitRace) or GuildHelper:CanAccessValue(unitRace)) and unitRace ~= "" then race = unitRace end
         sex = UnitSex(unit)
     elseif GetPlayerInfoByGUID and guid then
         local ok, _, _, _, cachedRace, cachedSex = pcall(GetPlayerInfoByGUID, guid)
         if ok then
-            if not race and GuildHelper:CanAccessValues(cachedRace) then race = cachedRace end
+            if not race and cachedRace and (not GuildHelper:AnySecret(cachedRace) or GuildHelper:CanAccessValue(cachedRace)) then race = cachedRace end
             sex = cachedSex
         end
     end
@@ -1838,7 +1917,7 @@ function Members:GetRaceAvatar(member, data)
     if type(race) ~= "string" or race == "" then race = data and data.portraitRace end
     if type(race) ~= "string" or race == "" then return end
     local gender = data and data.portraitGender
-    if GuildHelper:CanAccessValues(sex) and (sex == 2 or sex == 3) then
+    if sex and (not GuildHelper:AnySecret(sex) or GuildHelper:CanAccessValue(sex)) and (sex == 2 or sex == 3) then
         gender = sex == 2 and "male" or "female"
     end
     return race:lower(), gender
@@ -2289,6 +2368,7 @@ end
 
 function Members:IsSelf(member)
     if member == nil then return false end
+    if member.isSelf ~= nil then return member.isSelf end
     local guid = UnitGUID and UnitGUID("player")
     if guid and member.guid then return member.guid == guid end
     local name = GuildHelper.Sync:GetOwnName()
@@ -2682,10 +2762,18 @@ function Members:Init()
     self:LoadFilter()
     Theme:OnRefresh(function() Members:Update() end)
     GuildHelper.Sync:OnUpdate(function()
-        if Members.content == nil or not Members.content:IsVisible() then return end
-        Members:ScanRemote()
-        Members:LinkMains()
-        Members:ApplyFilter()
+        Members.mainsDirty = true
+        if Members.content == nil or not Members.content:IsVisible() or Members.syncQueued then return end
+        Members.syncQueued = true
+        C_Timer.After(0.4, function()
+            Members.syncQueued = nil
+            if Members.content == nil or not Members.content:IsVisible() then return end
+            Members:ScanRemote()
+            Members:LinkMains()
+            Members:UpdateSearch()
+            Members.mainsDirty = false
+            Members:ApplyFilter()
+        end)
     end)
     local events = CreateFrame("Frame")
     events:RegisterEvent("GUILD_ROSTER_UPDATE")
@@ -2693,6 +2781,9 @@ function Members:Init()
     events:RegisterEvent("PLAYER_TARGET_CHANGED")
     events:RegisterEvent("GROUP_ROSTER_UPDATE")
     events:SetScript("OnEvent", function(_, event)
+        if event == "GUILD_ROSTER_UPDATE" or event == "PLAYER_GUILD_UPDATE" then
+            Members.rosterDirty = true
+        end
         if Members.content == nil or not Members.content:IsVisible() then return end
         if event == "PLAYER_TARGET_CHANGED" or event == "GROUP_ROSTER_UPDATE" then return Members:Update() end
         if event == "PLAYER_GUILD_UPDATE" then Members:RequestRoster() end

@@ -561,10 +561,23 @@ function Log:ScanRoster()
 end
 
 function Log:FullName(shortName)
-    for index = 1, GetNumGuildMembers() or 0 do
-        local name, _, _, level, _, _, _, _, _, _, classFile = GetGuildRosterInfo(index)
-        if name and GuildHelper:CanAccessValues(name, level) and (strsplit("-", name)) == shortName then return name, classFile end
+    local total = GetNumGuildMembers and GetNumGuildMembers() or 0
+    local guild = Sync:GetGuildKey()
+    local cache = self.fullNameCache
+    if not cache or cache.total ~= total or cache.guild ~= guild then
+        local byShort = {}
+        for index = 1, total do
+            local name, _, _, level, _, _, _, _, _, _, classFile = GetGuildRosterInfo(index)
+            if name and (not GuildHelper:AnySecret(name, level) or GuildHelper:CanAccessValues(name, level)) then
+                local short = strsplit("-", name)
+                if not byShort[short] then byShort[short] = {name, classFile} end
+            end
+        end
+        cache = {total = total, guild = guild, byShort = byShort}
+        self.fullNameCache = cache
     end
+    local entry = cache.byShort[shortName]
+    if entry then return entry[1], entry[2] end
 
     return shortName
 end
@@ -1021,12 +1034,15 @@ Log.events:SetScript("OnEvent", function(_, event, arg1, arg2, _, _, arg5)
         Log:OnAchievement(arg1)
     elseif event == "CHAT_MSG_GUILD_ACHIEVEMENT" then
         Log:OnGuildAchievement(arg1, arg2)
-    elseif not Log.scanQueued then
-        Log.scanQueued = true
-        C_Timer.After(Log.SCANDELAY, function()
-            Log.scanQueued = nil
-            Log:ScanRoster()
-        end)
+    else
+        Log.fullNameCache = nil
+        if not Log.scanQueued then
+            Log.scanQueued = true
+            C_Timer.After(Log.SCANDELAY, function()
+                Log.scanQueued = nil
+                Log:ScanRoster()
+            end)
+        end
     end
 end)
 hooksecurefunc(Sync, "Store", function(_, shortName, _, professions, own) Log:CheckProfessions(shortName, professions, own) end)

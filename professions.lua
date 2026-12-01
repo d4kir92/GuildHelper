@@ -28,11 +28,15 @@ function Professions:CreateList(parent, readOnly)
     end
     scroll:EnableMouseWheel(true)
     scroll:SetScript("OnMouseWheel", function(_, delta) setOffset(scroll:GetVerticalScroll() - delta * 36) end)
-    scroll:SetScript("OnVerticalScroll", updateThumb)
+    scroll:SetScript("OnVerticalScroll", function()
+        updateThumb()
+        if panel.virtual then Professions:RenderVisibleRows(panel) end
+    end)
     scroll:SetScript("OnScrollRangeChanged", function() setOffset(scroll:GetVerticalScroll()) end)
     scroll:SetScript("OnSizeChanged", function(_, width)
         body:SetWidth(max(1, width))
         updateThumb()
+        if panel.virtual then Professions:RenderVisibleRows(panel) end
     end)
     Theme:BindScrollDrag(thumb, function()
         return scroll:GetVerticalScroll(), scroll:GetVerticalScrollRange(), scroll:GetHeight() - 12 - thumb:GetHeight()
@@ -42,103 +46,236 @@ function Professions:CreateList(parent, readOnly)
     return panel
 end
 
-function Professions:ShowRows(panel, entries, onClick, selected, splits)
-    local step = panel.readOnly and 36 or 30
-    local width = panel.fitText and panel.body:GetWidth()
-    local offset = 0
-    panel.separators = panel.separators or {}
-    for _, separator in ipairs(panel.separators) do separator:Hide() end
-    local divider = 1
+function Professions:AcquireRow(panel, slot, step)
+    local row = panel.rows[slot]
+    if row then return row end
+    if panel.readOnly then
+        row = CreateFrame("Frame", nil, panel.body)
+        row.text = Theme:Text(row, 13, "text")
+        row.text:SetWordWrap(true)
+        if not panel.fitText then row.text:SetHeight(step - 2) end
+    else
+        row = Members:CreateButton(panel.body, "LID_FBALL")
+        row.text.ghTrans = nil
+        row.text:ClearAllPoints()
+        row.selection = Theme:Fill(row:CreateTexture(nil, "ARTWORK"), "accent")
+        row.selection:SetPoint("TOPLEFT", 1, -5)
+        row.selection:SetPoint("BOTTOMLEFT", 1, 5)
+        row.selection:SetWidth(3)
+        if not row.native then
+            row:SetScript("OnEnter", function(button) Theme:SetKey(button.fill, button.selected and "rowSelected" or "hover") end)
+            row:SetScript("OnLeave", function(button) Theme:SetKey(button.fill, button.selected and "rowSelected" or "control") end)
+        end
+        row:SetScript("OnClick", function(button)
+            if Recipes.LinkClick(button) then return end
+            if button.onClick then button.onClick(button.entryKey) end
+        end)
+    end
+    row:SetHeight(step - 2)
+    row.text:SetPoint("LEFT", 8, 0)
+    row.text:SetPoint("RIGHT", -8, 0)
+    row.text:SetJustifyH("LEFT")
+    panel.rows[slot] = row
+    return row
+end
 
-    for index, entry in ipairs(entries) do
-        local row = panel.rows[index]
-        if not row then
-            if panel.readOnly then
-                row = CreateFrame("Frame", nil, panel.body)
-                row.text = Theme:Text(row, 13, "text")
-                row.text:SetWordWrap(true)
-                if not panel.fitText then row.text:SetHeight(step - 2) end
-            else
-                row = Members:CreateButton(panel.body, "LID_FBALL")
-                row.text.ghTrans = nil
-                row.text:ClearAllPoints()
-                row.selection = Theme:Fill(row:CreateTexture(nil, "ARTWORK"), "accent")
-                row.selection:SetPoint("TOPLEFT", 1, -5)
-                row.selection:SetPoint("BOTTOMLEFT", 1, 5)
-                row.selection:SetWidth(3)
-                if not row.native then
-                    row:SetScript("OnEnter", function(button) Theme:SetKey(button.fill, button.selected and "rowSelected" or "hover") end)
-                    row:SetScript("OnLeave", function(button) Theme:SetKey(button.fill, button.selected and "rowSelected" or "control") end)
-                end
-            end
-            row:SetHeight(step - 2)
-            row.text:SetPoint("LEFT", 8, 0)
-            row.text:SetPoint("RIGHT", -8, 0)
-            row.text:SetJustifyH("LEFT")
-            panel.rows[index] = row
+function Professions:PopulateRow(panel, row, entry, offset, width, step, onClick, selected)
+    row.text:SetText(entry.label)
+    if not width then row.text:SetWordWrap(entry.sub == nil) end
+    local lift = entry.sub and 7 or 0
+    if entry.sub and not row.sub then
+        row.sub = Theme:Text(row, 11, "muted")
+        row.sub:SetJustifyH("LEFT")
+        row.sub:SetWordWrap(false)
+    end
+    if row.sub then
+        row.sub:SetText(entry.sub or "")
+        row.sub:SetShown(entry.sub ~= nil)
+    end
+    if not width then row:SetHeight(entry.sub and 38 or step - 2) end
+    if entry.value then
+        if not row.value then
+            row.value = Theme:Text(row, 13, "text")
+            row.value:SetJustifyH("RIGHT")
         end
-        row.text:SetText(entry.label)
-        if not width then row.text:SetWordWrap(entry.sub == nil) end
-        local lift = entry.sub and 7 or 0
-        if entry.sub and not row.sub then
-            row.sub = Theme:Text(row, 11, "muted")
-            row.sub:SetJustifyH("LEFT")
-            row.sub:SetWordWrap(false)
+        row.value:SetPoint("RIGHT", -8, 0)
+        row.value:SetText(entry.value)
+    end
+    if row.value then row.value:SetShown(entry.value ~= nil) end
+    local texture = entry.icon or (entry.material and Recipes:MaterialIcon(entry.material)) or (entry.id and Recipes:Icon(entry.id))
+    if entry.prefix then
+        if not row.prefix then
+            row.prefix = Theme:Text(row, 13, "text")
+            row.prefix:SetPoint("LEFT", 8, 0)
+            row.prefix:SetWidth(30)
+            row.prefix:SetJustifyH("RIGHT")
         end
-        if row.sub then
-            row.sub:SetText(entry.sub or "")
-            row.sub:SetShown(entry.sub ~= nil)
+        row.prefix:SetText(entry.prefix)
+    end
+    if row.prefix then row.prefix:SetShown(entry.prefix ~= nil) end
+    if texture then
+        if not row.icon then
+            row.icon = row:CreateTexture(nil, "ARTWORK")
+            row.icon:SetSize(20, 20)
         end
-        if not width then row:SetHeight(entry.sub and 38 or step - 2) end
+        row.icon:ClearAllPoints()
+        row.icon:SetPoint("LEFT", entry.prefix and 43 or 7, 0)
+        row.icon:SetTexture(texture)
+    end
+    if row.icon then row.icon:SetShown(texture ~= nil) end
+    local inset = entry.prefix and 70 or ((texture or entry.member) and 35 or 8)
+    local rowStep = entry.sub and 40 or step
+    if entry.sub then
+        row.sub:ClearAllPoints()
+        row.sub:SetPoint("LEFT", inset, -8)
+        row.sub:SetPoint("RIGHT", -8, -8)
+    end
+    row.text:ClearAllPoints()
+    if width then
+        row.text:SetPoint("LEFT", inset, 0)
+        row.text:SetWidth(max(1, width - inset - 8))
+        local height = max(texture and 20 or 16, ceil(row.text:GetStringHeight())) + 4
+        row:SetHeight(height)
+        rowStep = height + 2
+        offset = offset + (entry.gap or 0)
+    else
+        row.text:SetPoint("LEFT", inset, lift)
         if entry.value then
-            if not row.value then
-                row.value = Theme:Text(row, 13, "text")
-                row.value:SetJustifyH("RIGHT")
-            end
-            row.value:SetPoint("RIGHT", -8, 0)
-            row.value:SetText(entry.value)
             row.text:SetPoint("RIGHT", row.value, "LEFT", -8, 0)
         else
             row.text:SetPoint("RIGHT", -8, 0)
         end
-        if row.value then row.value:SetShown(entry.value ~= nil) end
-        local texture = entry.icon or (entry.material and Recipes:MaterialIcon(entry.material)) or (entry.id and Recipes:Icon(entry.id))
-        if entry.prefix then
-            if not row.prefix then
-                row.prefix = Theme:Text(row, 13, "text")
-                row.prefix:SetPoint("LEFT", 8, 0)
-                row.prefix:SetWidth(30)
-                row.prefix:SetJustifyH("RIGHT")
+    end
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", 0, -offset)
+    row:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", 0, -offset)
+    if not panel.readOnly then
+        if entry.member then
+            if not row.avatar then
+                row.avatar = Members:CreateAvatar(row, 22, 11)
+                row.avatar:SetPoint("LEFT", 7, 0)
             end
-            row.prefix:SetText(entry.prefix)
+            local r, g, b = Members:GetClassColor(entry.member)
+            Members:FillAvatar(row.avatar, entry.member, Members:GetData(entry.member), r, g, b)
         end
-        if row.prefix then row.prefix:SetShown(entry.prefix ~= nil) end
-        if texture then
-            if not row.icon then
-                row.icon = row:CreateTexture(nil, "ARTWORK")
-                row.icon:SetSize(20, 20)
-            end
-            row.icon:SetPoint("LEFT", entry.prefix and 43 or 7, 0)
-            row.icon:SetTexture(texture)
+        if row.avatar then row.avatar:SetShown(entry.member ~= nil) end
+        row.member = entry.member
+        if entry.member and not row.memberTip then
+            row.memberTip = true
+            row:HookScript("OnEnter", function(button)
+                if button.member then Members:ShowTooltip(button) end
+            end)
+            row:HookScript("OnLeave", function(button)
+                if button.member and GameTooltip:IsOwned(button) then GameTooltip:Hide() end
+            end)
         end
-        if row.icon then row.icon:SetShown(texture ~= nil) end
-        local inset = entry.prefix and 70 or ((texture or entry.member) and 35 or 8)
-        local rowStep = entry.sub and 40 or step
-        if entry.sub then
-            row.sub:SetPoint("LEFT", inset, -8)
-            row.sub:SetPoint("RIGHT", -8, -8)
+        row.entryKey = entry.key
+        row.onClick = onClick
+        row.selected = selected == entry.key
+        row.selection:SetShown(row.selected)
+        if not row.native then
+            Theme:SetKey(row.fill, row.selected and "rowSelected" or (row:IsMouseOver() and "hover" or "control"))
         end
-        if width then
-            row.text:ClearAllPoints()
-            row.text:SetPoint("LEFT", inset, 0)
-            row.text:SetWidth(max(1, width - inset - 8))
-            local height = max(texture and 20 or 16, ceil(row.text:GetStringHeight())) + 4
-            row:SetHeight(height)
-            rowStep = height + 2
-            offset = offset + (entry.gap or 0)
+    end
+    if panel.readOnly then row:EnableMouse(entry.material ~= nil) end
+    Recipes:SetTooltip(row, entry.id or entry.order and entry.order.recipe, entry.material)
+    row:Show()
+    return offset + rowStep
+end
+
+function Professions:RenderVisibleRows(panel)
+    local virtual = panel.virtual
+    if not virtual then return end
+    local entries, tops, bottoms, sepOffsets = virtual.entries, virtual.tops, virtual.bottoms, virtual.sepOffsets
+    local count = #entries
+    local scrollTop = panel.scroll:GetVerticalScroll() or 0
+    local viewHeight = panel.scroll:GetHeight() or 0
+    if viewHeight <= 0 then viewHeight = 600 end
+    local scrollBottom = scrollTop + viewHeight
+
+    local low, high, first = 1, count, count + 1
+    while low <= high do
+        local mid = floor((low + high) / 2)
+        if bottoms[mid] > scrollTop then
+            first = mid
+            high = mid - 1
         else
-            row.text:SetPoint("LEFT", inset, lift)
+            low = mid + 1
         end
+    end
+
+    local slot = 0
+    for index = first, count do
+        if tops[index] >= scrollBottom then break end
+        slot = slot + 1
+        local row = self:AcquireRow(panel, slot, virtual.step)
+        self:PopulateRow(panel, row, entries[index], tops[index], nil, virtual.step, virtual.onClick, virtual.selected)
+    end
+    for index = slot + 1, #panel.rows do
+        local row = panel.rows[index]
+        row.member = nil
+        row.entryKey = nil
+        row.onClick = nil
+        row:Hide()
+    end
+
+    panel.separators = panel.separators or {}
+    local sepSlot = 0
+    for _, sepY in ipairs(sepOffsets) do
+        if sepY >= scrollTop - 10 and sepY <= scrollBottom + 10 then
+            sepSlot = sepSlot + 1
+            local separator = panel.separators[sepSlot]
+            if not separator then
+                separator = Theme:Line(panel.body, "divider")
+                separator:SetHeight(1)
+                panel.separators[sepSlot] = separator
+            end
+            separator:ClearAllPoints()
+            separator:SetPoint("TOPLEFT", 4, -sepY)
+            separator:SetPoint("TOPRIGHT", -4, -sepY)
+            separator:Show()
+        end
+    end
+    for index = sepSlot + 1, #panel.separators do panel.separators[index]:Hide() end
+end
+
+function Professions:ShowRows(panel, entries, onClick, selected, splits)
+    local step = panel.readOnly and 36 or 30
+    local width = panel.fitText and panel.body:GetWidth()
+    panel.separators = panel.separators or {}
+    if not width then
+        local tops, bottoms, sepOffsets = {}, {}, {}
+        local offset, divider = 0, 1
+        for index, entry in ipairs(entries) do
+            if splits and index == splits[divider] then
+                sepOffsets[#sepOffsets + 1] = offset + 4
+                offset = offset + 10
+                divider = divider + 1
+            end
+            local rowStep = entry.sub and 40 or step
+            tops[index] = offset
+            bottoms[index] = offset + rowStep
+            offset = offset + rowStep
+        end
+        panel.virtual = {
+            entries = entries,
+            tops = tops,
+            bottoms = bottoms,
+            sepOffsets = sepOffsets,
+            onClick = onClick,
+            selected = selected,
+            step = step,
+        }
+        panel.body:SetHeight(max(1, offset))
+        panel.scroll:SetVerticalScroll(min(panel.scroll:GetVerticalScroll(), panel.scroll:GetVerticalScrollRange()))
+        self:RenderVisibleRows(panel)
+        return
+    end
+
+    panel.virtual = nil
+    for _, separator in ipairs(panel.separators) do separator:Hide() end
+    local offset, divider = 0, 1
+    for index, entry in ipairs(entries) do
         if splits and index == splits[divider] then
             local separator = panel.separators[divider]
             if not separator then
@@ -146,48 +283,15 @@ function Professions:ShowRows(panel, entries, onClick, selected, splits)
                 separator:SetHeight(1)
                 panel.separators[divider] = separator
             end
+            separator:ClearAllPoints()
             separator:SetPoint("TOPLEFT", 4, -offset - 4)
             separator:SetPoint("TOPRIGHT", -4, -offset - 4)
             separator:Show()
             offset = offset + 10
             divider = divider + 1
         end
-        row:SetPoint("TOPLEFT", 0, -offset)
-        row:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", 0, -offset)
-        offset = offset + rowStep
-        if not panel.readOnly then
-            if entry.member then
-                if not row.avatar then
-                    row.avatar = Members:CreateAvatar(row, 22, 11)
-                    row.avatar:SetPoint("LEFT", 7, 0)
-                end
-                local r, g, b = Members:GetClassColor(entry.member)
-                Members:FillAvatar(row.avatar, entry.member, Members:GetData(entry.member), r, g, b)
-            end
-            if row.avatar then row.avatar:SetShown(entry.member ~= nil) end
-            row.member = entry.member
-            if entry.member and not row.memberTip then
-                row.memberTip = true
-                row:HookScript("OnEnter", function(button)
-                    if button.member then Members:ShowTooltip(button) end
-                end)
-                row:HookScript("OnLeave", function(button)
-                    if button.member and GameTooltip:IsOwned(button) then GameTooltip:Hide() end
-                end)
-            end
-            row:SetScript("OnClick", function(button)
-                if Recipes.LinkClick(button) then return end
-                onClick(entry.key)
-            end)
-            row.selected = selected == entry.key
-            row.selection:SetShown(row.selected)
-            if not row.native then
-                Theme:SetKey(row.fill, row.selected and "rowSelected" or (row:IsMouseOver() and "hover" or "control"))
-            end
-        end
-        if panel.readOnly then row:EnableMouse(entry.material ~= nil) end
-        Recipes:SetTooltip(row, entry.id or entry.order and entry.order.recipe, entry.material)
-        row:Show()
+        local row = self:AcquireRow(panel, index, step)
+        offset = self:PopulateRow(panel, row, entry, offset, width, step, onClick, selected)
     end
     for index = #entries + 1, #panel.rows do panel.rows[index]:Hide() end
     panel.body:SetHeight(max(1, offset))
@@ -320,8 +424,9 @@ function Professions:Update()
             end
         end
     end
+    local store = Sync:GetStore()
     for _, member in ipairs(roster) do
-        local data = Members:GetData(member)
+        local data = Members:GetData(member, store)
         local own = Members:IsSelf(member)
         local set
         if own then
@@ -651,7 +756,7 @@ end
 
 function Professions:Refresh()
     if not self.page or not self.page:IsVisible() then return end
-    Members:Scan()
+    Members:ScanIfNeeded()
     self:Update()
 end
 

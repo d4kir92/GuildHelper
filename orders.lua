@@ -1018,7 +1018,7 @@ function Orders:Build(content)
         end)
     end)
     content.OnPageShow = function()
-        Members:Scan()
+        Members:ScanIfNeeded()
         Members:RequestRoster()
         self:Request()
         self:Refresh()
@@ -1047,7 +1047,7 @@ end
 events:SetScript("OnEvent", function(_, event)
     if event == "GUILD_ROSTER_UPDATE" then
         if Orders.page and Orders.page:IsVisible() then
-            Members:Scan()
+            Members:ScanIfNeeded()
             Orders:Refresh()
         end
         return
