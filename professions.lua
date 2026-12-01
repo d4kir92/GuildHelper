@@ -807,14 +807,22 @@ Window:SetPageBuilder("professions", function(page) Professions:Build(page) end)
 Window:OnRebuild(function() Professions.page = nil end)
 function Professions:QueueUpdate(rescan)
     if not self.page or not self.page:IsVisible() then return end
-    if rescan then self.rescanQueued = true end
+    if rescan then
+        self.rescanQueued = true
+    else
+        self.plainQueued = true
+    end
     if self.updateQueued then return end
     self.updateQueued = true
     C_Timer.After(rescan and 0.5 or 0.2, function()
-        local scan = self.rescanQueued
-        self.updateQueued, self.rescanQueued = nil, nil
+        local scan, plain = self.rescanQueued, self.plainQueued
+        self.updateQueued, self.rescanQueued, self.plainQueued = nil, nil, nil
         if not self.page or not self.page:IsVisible() then return end
-        if scan then Members:Scan() end
+        if scan and Members:RosterChanged() then
+            Members:Scan()
+        elseif not plain then
+            return
+        end
         self:Update()
     end)
 end

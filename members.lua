@@ -414,6 +414,22 @@ function Members:Scan()
     end
 end
 
+function Members:RosterChanged()
+    local list = self.list
+    if not IsInGuild() then return #list > 0 end
+    local count = 0
+    for index = 1, GetNumGuildMembers() or 0 do
+        local name, _, rankIndex, level, _, zone, note, officerNote, online = GetGuildRosterInfo(index)
+        if name then
+            count = count + 1
+            local member = list[count]
+            if not member or member.name ~= name or member.rankIndex ~= (rankIndex or 0) or member.level ~= (level or 0) or member.zone ~= (zone or "") or member.note ~= (note or "") or member.officerNote ~= (officerNote or "") or member.online ~= (online and true or false) then return true end
+        end
+    end
+
+    return count ~= #list
+end
+
 function Members:GetItemLevel(member)
     local data = self:GetData(member)
 
