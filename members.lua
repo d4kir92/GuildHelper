@@ -367,6 +367,7 @@ end
 
 function Members:Scan()
     wipe(self.list)
+    self.nameIndex = nil
     self.numOnline = 0
     self:ScanRemote()
     if not IsInGuild() then return end
@@ -463,21 +464,39 @@ function Members:ForeverSurnameAlias(name)
     end
 end
 
-function Members:FindByName(name)
+function Members:GetNameIndex()
+    if self.nameIndex then return self.nameIndex end
     local Groups = GuildHelper.Groups
-    local key = Groups:Name(name)
-    if not key then return end
-    local alias = self:ForeverSurnameAlias(name)
-    local match, ambiguous
+    local keys, aliases, stable = {}, {}, true
     for _, member in ipairs(self.list) do
         local memberKey = Groups:Name(member.name)
-        if memberKey == key then return member end
-        if alias and memberKey and self:ShortName(memberKey) == alias then
-            if match then ambiguous = true end
-            match = member
+        if memberKey then
+            if keys[memberKey] == nil then keys[memberKey] = member end
+            local short = self:ShortName(memberKey)
+            local previous = aliases[short]
+            if previous == nil then
+                aliases[short] = member
+            elseif previous ~= member then
+                aliases[short] = false
+            end
         end
+        if stable and type(member.name) == "string" and not member.name:find("-", 1, true) and (GetRealmName() or "") == "" then stable = false end
     end
-    if ambiguous then return nil, true end
+    local index = {keys = keys, aliases = aliases}
+    if stable then self.nameIndex = index end
+    return index
+end
+
+function Members:FindByName(name)
+    local key = GuildHelper.Groups:Name(name)
+    if not key then return end
+    local index = self:GetNameIndex()
+    local member = index.keys[key]
+    if member then return member end
+    local alias = self:ForeverSurnameAlias(name)
+    if not alias then return end
+    local match = index.aliases[alias]
+    if match == false then return nil, true end
     return match
 end
 

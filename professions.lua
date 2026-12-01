@@ -202,6 +202,59 @@ function Professions:Update()
     local byRecipe = page.byRecipe:GetChecked()
     local byMaterial = byRecipe and page.byMaterial:GetChecked()
     local missing, captured = false, false
+    local materialMiss, skipped, contexts = {}, {}, {}
+    local function addCrafters(ctx, only)
+        local data = ctx.data
+        for key, skill in pairs(ctx.seen) do
+            if not page.filter or page.filter == key then
+                local recipeKey = tostring(key)
+                local known = data and data.recipes and data.recipes[recipeKey]
+                if not only then
+                    if known then captured = true else missing = true end
+                end
+                if known and (query ~= "" or page.focusName) then
+                    for id, materials in pairs(known) do
+                        if not only or only[id] then
+                            local nameMatches = query == "" or Recipes:LowerName(id):find(query, 1, true) ~= nil
+                            if (byMaterial or nameMatches) and (ctx.own or Recipes:CanSee(data, recipeKey, id)) then
+                                local result = recipes[id]
+                                local matched = nameMatches or result ~= nil and result.matched
+                                if not matched and materialMiss[id] ~= materials then
+                                    if Recipes:MatchesMaterials(id, materials, query) then
+                                        matched = true
+                                    else
+                                        materialMiss[id] = materials
+                                    end
+                                end
+                                if matched then
+                                    if not result then
+                                        result = {key = id, recipe = Recipes:Name(id), id = id, crafters = {}, members = {}}
+                                        recipes[id] = result
+                                    end
+                                    if not result.matched then
+                                        result.matched = true
+                                        tinsert(results, result)
+                                    end
+                                    if materials ~= "-" then result.materials = materials end
+                                    local member = ctx.member
+                                    local crafter = result.members[member.name]
+                                    if not crafter then
+                                        crafter = {key = member.name, label = ctx.label, sub = ctx.sub, member = member, materials = materials, rank = skill.rank, value = skill.value}
+                                        result.members[member.name] = crafter
+                                        tinsert(result.crafters, crafter)
+                                    elseif skill.rank > crafter.rank then
+                                        crafter.rank, crafter.value, crafter.materials = skill.rank, skill.value, materials
+                                    end
+                                elseif not only then
+                                    skipped[id] = true
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
     Members:ScanRemote()
     local all = Members:GetAll()
     local roster = all
@@ -244,43 +297,26 @@ function Professions:Update()
             local zone = member.zone and member.zone ~= "" and ("  -  " .. member.zone) or ""
             local nameLabel = Members:NameWithTwitch(member)
             if byRecipe then
-                if member.remote then seen = {} end
-                for key, skill in pairs(seen) do
-                    if not page.filter or page.filter == key then
-                        local known = data and data.recipes and data.recipes[tostring(key)]
-                        if known then captured = true else missing = true end
-                        if known and (query ~= "" or page.focusName) then
-                            local recipeKey = tostring(key)
-                            for id, materials in pairs(known) do
-                                local nameMatches = query == "" or Recipes:LowerName(id):find(query, 1, true) ~= nil
-                                if (byMaterial or nameMatches) and (own or Recipes:CanSee(data, recipeKey, id)) then
-                                    local result = recipes[id]
-                                    if not result then
-                                        result = {key = id, recipe = Recipes:Name(id), id = id, crafters = {}, members = {}}
-                                        recipes[id] = result
-                                    end
-                                    if not result.matched and (nameMatches or Recipes:MatchesMaterials(id, materials, query)) then
-                                        result.matched = true
-                                        tinsert(results, result)
-                                    end
-                                    if materials ~= "-" then result.materials = materials end
-                                    local crafter = result.members[member.name]
-                                    if not crafter then
-                                        crafter = {key = member.name, label = nameLabel, sub = status .. zone, member = member, materials = materials, rank = skill.rank, value = skill.value}
-                                        result.members[member.name] = crafter
-                                        tinsert(result.crafters, crafter)
-                                    elseif skill.rank > crafter.rank then
-                                        crafter.rank, crafter.value, crafter.materials = skill.rank, skill.value, materials
-                                    end
-                                end
-                            end
-                        end
-                    end
+                if not member.remote then
+                    local ctx = {member = member, data = data, own = own, seen = seen, label = nameLabel, sub = status .. zone}
+                    addCrafters(ctx)
+                    if byMaterial then tinsert(contexts, ctx) end
                 end
             elseif strlower(member.name):find(query, 1, true) or strlower(member.short):find(query, 1, true) then
                 tinsert(results, {key = member.name, label = nameLabel, sub = status .. zone, member = member, skills = skills, seen = seen, rank = highestRank})
             end
         end
+    end
+    local late
+    for id in pairs(skipped) do
+        local result = recipes[id]
+        if result and result.matched then
+            late = late or {}
+            late[id] = true
+        end
+    end
+    if late then
+        for _, ctx in ipairs(contexts) do addCrafters(ctx, late) end
     end
     table.sort(filters, function(a, b) return a.name < b.name end)
     for _, filter in ipairs(filters) do filter.label = format("%s  (%d)", filter.name, filter.count) end
@@ -598,10 +634,14 @@ function Professions:Build(content)
     local inset = page.search:GetTextInsets()
     placeholder:SetPoint("LEFT", max(5, inset), 0)
     Theme:SetTrans(placeholder, "LID_SEARCHPLACEHOLDER")
-    page.search:SetScript("OnTextChanged", function(box)
+    page.search:SetScript("OnTextChanged", function(box, userInput)
         placeholder:SetShown(box:GetText() == "")
         if page.results then page.results.scroll:SetVerticalScroll(0) end
-        self:Update()
+        if userInput then
+            self:QueueUpdate()
+        else
+            self:Update()
+        end
     end)
     page.online = CreateFrame("CheckButton", nil, page, "UICheckButtonTemplate")
     page.online:SetPoint("LEFT", page.search, "RIGHT", 14, 0)
