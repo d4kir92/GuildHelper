@@ -805,11 +805,16 @@ end
 
 Window:SetPageBuilder("professions", function(page) Professions:Build(page) end)
 Window:OnRebuild(function() Professions.page = nil end)
-function Professions:QueueUpdate()
-    if self.updateQueued or not self.page or not self.page:IsVisible() then return end
+function Professions:QueueUpdate(rescan)
+    if not self.page or not self.page:IsVisible() then return end
+    if rescan then self.rescanQueued = true end
+    if self.updateQueued then return end
     self.updateQueued = true
-    C_Timer.After(0.2, function()
-        self.updateQueued = nil
+    C_Timer.After(rescan and 0.5 or 0.2, function()
+        local scan = self.rescanQueued
+        self.updateQueued, self.rescanQueued = nil, nil
+        if not self.page or not self.page:IsVisible() then return end
+        if scan then Members:Scan() end
         self:Update()
     end)
 end
@@ -824,4 +829,4 @@ end
 local events = CreateFrame("Frame")
 events:RegisterEvent("GUILD_ROSTER_UPDATE")
 events:RegisterEvent("PLAYER_GUILD_UPDATE")
-events:SetScript("OnEvent", function() Professions:Refresh() end)
+events:SetScript("OnEvent", function() Professions:QueueUpdate(true) end)

@@ -347,6 +347,20 @@ function Members:GetGuildClubRoster()
     return roster
 end
 
+Members.CLUBROSTERTTL = 60
+
+function Members:GetCachedClubRoster(total)
+    local guild = GuildHelper.Sync:GetGuildKey()
+    local now = GetTime()
+    local cache = self.clubRosterCache
+    if cache and cache.guild == guild and cache.total == total and now - cache.time < self.CLUBROSTERTTL and next(cache.roster) then return cache.roster end
+    cache = cache or {}
+    cache.roster, cache.guild, cache.total, cache.time = self:GetGuildClubRoster(), guild, total, now
+    self.clubRosterCache = cache
+
+    return cache.roster
+end
+
 function Members:ScanRemote()
     self.remote = GuildHelper.Bridge and GuildHelper.Bridge:GetRemoteMembers() or {}
 end
@@ -356,8 +370,8 @@ function Members:Scan()
     self.numOnline = 0
     self:ScanRemote()
     if not IsInGuild() then return end
-    local clubRoster = self:GetGuildClubRoster()
     local total = GetNumGuildMembers() or 0
+    local clubRoster = self:GetCachedClubRoster(total)
     for index = 1, total do
         local name, rankName, rankIndex, level, className, zone, note, officerNote, online, _, classFile, _, _, _, _, _, guid = GetGuildRosterInfo(index)
         if name then
