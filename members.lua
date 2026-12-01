@@ -1768,13 +1768,31 @@ Members.raceAtlasAliases = {
 
 function Members:GetRaceAtlas(race, gender)
     if not race or not C_Texture or not C_Texture.GetAtlasInfo then return end
-    for _, atlasRace in ipairs({race, self.raceAtlasAliases[race]}) do
-        local suffix = atlasRace .. "-" .. (gender or "male")
-        local atlas = "raceicon128-" .. suffix
-        if C_Texture.GetAtlasInfo(atlas) then return atlas end
-        atlas = "raceicon-" .. suffix
-        if C_Texture.GetAtlasInfo(atlas) then return atlas end
+    gender = gender or "male"
+    self.raceAtlasCache = self.raceAtlasCache or {}
+    local byGender = self.raceAtlasCache[race]
+    if not byGender then
+        byGender = {}
+        self.raceAtlasCache[race] = byGender
     end
+    local cached = byGender[gender]
+    if cached ~= nil then return cached or nil end
+    local found = false
+    for _, atlasRace in ipairs({race, self.raceAtlasAliases[race]}) do
+        local suffix = atlasRace .. "-" .. gender
+        local atlas = "raceicon128-" .. suffix
+        if C_Texture.GetAtlasInfo(atlas) then
+            found = atlas
+            break
+        end
+        atlas = "raceicon-" .. suffix
+        if C_Texture.GetAtlasInfo(atlas) then
+            found = atlas
+            break
+        end
+    end
+    byGender[gender] = found
+    return found or nil
 end
 
 function Members:RaceIconMarkup(member, size)

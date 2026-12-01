@@ -914,16 +914,19 @@ function Professions:QueueUpdate(rescan)
     end)
 end
 
-Sync:OnUpdate(function() Professions:QueueUpdate() end)
+function Professions:QueueDataUpdate(delay)
+    if self.dataQueued or not self.page or not self.page:IsVisible() then return end
+    self.dataQueued = true
+    C_Timer.After(delay, function()
+        self.dataQueued = nil
+        self:QueueUpdate()
+    end)
+end
+
+Sync:OnUpdate(function() Professions:QueueDataUpdate(1) end)
 Recipes.onProgress = function() Professions:UpdateRequestNotice() end
 Recipes.onItemLoaded = function()
-    if not Professions.itemQueued then
-        Professions.itemQueued = true
-        C_Timer.After(2, function()
-            Professions.itemQueued = nil
-            Professions:QueueUpdate()
-        end)
-    end
+    Professions:QueueDataUpdate(2)
     local orders = GuildHelper.Orders
     if orders and orders.page and orders.page:IsVisible() then orders:Refresh() end
 end
