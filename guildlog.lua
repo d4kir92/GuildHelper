@@ -741,7 +741,9 @@ function Log:UpdateRange()
     for box, value in pairs({[self.from] = from, [self.to] = to}) do
         if value == false then box:SetTextColor(1, 0.3, 0.3) else box:SetTextColor(Theme:GetColor("text")) end
     end
-    self.rangeFrom, self.rangeTo = from or nil, to or nil
+    local nextFrom, nextTo = from or nil, to or nil
+    if self.rangeFrom == nextFrom and self.rangeTo == nextTo then return end
+    self.rangeFrom, self.rangeTo = nextFrom, nextTo
     self:Refresh()
 end
 
@@ -917,6 +919,37 @@ function Log:EnableLinks(line)
     line:SetScript("OnHyperlinkLeave", function() GameTooltip:Hide() end)
 end
 
+function Log:RenderVisible()
+    local card = self.card
+    if not card or not card:IsVisible() then return end
+    local entries = self.visibleEntries or {}
+    local lineH = Dashboard.LINE
+    local scrollTop = card.scroll:GetVerticalScroll() or 0
+    local viewHeight = card.scroll:GetHeight() or 0
+    if viewHeight <= 0 then viewHeight = 500 end
+    local first = max(1, floor(scrollTop / lineH) + 1)
+    local last = min(#entries, ceil((scrollTop + viewHeight) / lineH) + 1)
+    local slot = 0
+    for index = first, last do
+        slot = slot + 1
+        local entry = entries[index]
+        local stamp = date("%d.%m.%Y %H:%M", entry.time)
+        Dashboard:SetLine(card, slot, self:FormatEntry(entry), entry.exact and stamp or ("~" .. stamp))
+        local line = card.lines[slot]
+        line:ClearAllPoints()
+        line:SetPoint("TOPLEFT", card.body, "TOPLEFT", 0, -(index - 1) * lineH)
+        line:SetPoint("TOPRIGHT", card.body, "TOPRIGHT", 0, -(index - 1) * lineH)
+        self:EnableLinks(line)
+        line.logEntry = entry
+    end
+    for index = slot + 1, #card.lines do
+        local line = card.lines[index]
+        line.member = nil
+        line.logEntry = nil
+        line:Hide()
+    end
+end
+
 function Log:Refresh()
     local card = self.card
     if not card or not card:IsVisible() then return end
@@ -924,13 +957,10 @@ function Log:Refresh()
         GuildHelper.Members:SetPillActive(pill, not self:IsHidden(key))
     end
     local entries = self:GetEntries()
-    for index, entry in ipairs(entries) do
-        local stamp = date("%d.%m.%Y %H:%M", entry.time)
-        Dashboard:SetLine(card, index, self:FormatEntry(entry), entry.exact and stamp or ("~" .. stamp))
-        self:EnableLinks(card.lines[index])
-        card.lines[index].logEntry = entry
-    end
-    Dashboard:FinishList(card, #entries)
+    self.visibleEntries = entries
+    card.body:SetHeight(max(1, #entries * Dashboard.LINE))
+    card.scroll:SetVerticalScroll(min(card.scroll:GetVerticalScroll(), card.scroll:GetVerticalScrollRange()))
+    self:RenderVisible()
     self.empty:SetShown(#entries == 0)
 end
 
@@ -967,6 +997,8 @@ function Log:Build(content)
     card:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", -Window.MARGIN, 16)
     Dashboard:CreateList(card)
     card.scrollPage = function() end
+    card.scroll:HookScript("OnVerticalScroll", function() self:RenderVisible() end)
+    card.scroll:HookScript("OnSizeChanged", function() self:RenderVisible() end)
     self.card = card
     self.empty = Theme:Text(card, 13, "muted")
     self.empty:SetPoint("TOPLEFT", card, "TOPLEFT", 16, -40)
