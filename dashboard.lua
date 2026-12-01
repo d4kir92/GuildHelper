@@ -721,6 +721,9 @@ function Dashboard:ResetChatHistory()
     self.chatInitialRequested = nil
     self.chatHistoryLimit = self.CHATLIMIT
     self.chatOldest = nil
+    self.chatHistoryCacheKey = nil
+    self.chatHistoryCacheLines = nil
+    self.chatDirty = true
 end
 
 function Dashboard:RequestChatHistory()
@@ -744,13 +747,27 @@ end
 function Dashboard:FormatChatLine(sender, text, classID, messageID)
     if not sender or sender == "" then return UNKNOWN .. ": " .. text end
     local name = sender:gsub("|", "||")
-    local classInfo = classID and C_CreatureInfo and C_CreatureInfo.GetClassInfo and C_CreatureInfo.GetClassInfo(classID)
-    local classFile = classInfo and classInfo.classFile
+    local classFile
+    if classID and C_CreatureInfo and C_CreatureInfo.GetClassInfo then
+        self.classFileCache = self.classFileCache or {}
+        local cached = self.classFileCache[classID]
+        if cached == nil then
+            local classInfo = C_CreatureInfo.GetClassInfo(classID)
+            cached = classInfo and classInfo.classFile or false
+            self.classFileCache[classID] = cached
+        end
+        if cached then classFile = cached end
+    end
     if not classFile then
-        for _, member in ipairs(Members.list) do
-            if member.name == sender or member.short == sender then
-                classFile = member.classFile
-                break
+        local member = Members:FindByName(sender)
+        if member then
+            classFile = member.classFile
+        else
+            for _, item in ipairs(Members.list) do
+                if item.name == sender or item.short == sender then
+                    classFile = item.classFile
+                    break
+                end
             end
         end
     end
@@ -797,10 +814,14 @@ function Dashboard:GetChatHistory()
     local ranges = C_Club.GetMessageRanges(clubID, streamID)
     if not GuildHelper:CanAccessValues(ranges) or not ranges then return end
     local range = ranges[#ranges]
-    local messages, oldest
+    local messages, oldest, cacheKey
     if range then
         local first, last = range.oldestMessageId, range.newestMessageId
         if last.epoch > first.epoch or (last.epoch == first.epoch and last.position >= first.position) then
+            cacheKey = format("%s:%s:%s:%s:%s:%s:%d", tostring(clubID), tostring(streamID), tostring(first.epoch), tostring(first.position), tostring(last.epoch), tostring(last.position), self.chatHistoryLimit)
+            if not self.chatDirty and self.chatHistoryCacheKey == cacheKey and self.chatHistoryCacheLines then
+                return self.chatHistoryCacheLines
+            end
             messages = C_Club.GetMessagesBefore(clubID, streamID, last, self.chatHistoryLimit)
             if not GuildHelper:CanAccessValues(messages) then return end
             oldest = first
@@ -822,11 +843,15 @@ function Dashboard:GetChatHistory()
                 author = C_Club.GetMemberInfo(clubID, author.memberId) or author
             end
 
-            if GuildHelper:CanAccessValues(author.name, author.classID, message.content) then
+            if not GuildHelper:AnySecret(author.name, author.classID, message.content) or GuildHelper:CanAccessValues(author.name, author.classID, message.content) then
                 tinsert(lines, self:FormatChatLine(author.name, message.content, author.classID, message.messageId))
             end
         end
     end
+
+    self.chatHistoryCacheKey = cacheKey
+    self.chatHistoryCacheLines = lines
+    self.chatDirty = nil
 
     return lines
 end
@@ -941,7 +966,10 @@ function Dashboard:ApplyTab(inGuild)
 end
 
 Window:OnRebuild(function() Dashboard:Reset() end)
-Theme:OnRefresh(function() Dashboard:Update() end)
+Theme:OnRefresh(function()
+    Dashboard.chatDirty = true
+    Dashboard:Update()
+end)
 Dashboard.events = CreateFrame("Frame")
 for _, event in ipairs({"PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "GUILD_ROSTER_UPDATE", "PLAYER_GUILD_UPDATE", "GUILD_MOTD", "CHAT_MSG_GUILD"}) do
     Dashboard.events:RegisterEvent(event)
@@ -965,12 +993,15 @@ Dashboard.events:SetScript("OnEvent", function(_, event, text, sender)
 
     if event == "CLUB_MESSAGE_ADDED" or event == "CLUB_MESSAGE_UPDATED" or event == "CLUB_MESSAGE_HISTORY_RECEIVED" then
         if GuildHelper:CanAccessValues(text, sender) and text == Dashboard.chatClubID and sender == Dashboard.chatStreamID then
+            Dashboard.chatDirty = true
             if event == "CLUB_MESSAGE_HISTORY_RECEIVED" then Dashboard.chatHistoryRequested = nil end
             if Dashboard:IsVisible() then Dashboard:UpdateChat() end
         end
 
         return
     end
+
+    if event == "UPDATE_CHAT_COLOR" then Dashboard.chatDirty = true end
 
     if event == "CHAT_MSG_GUILD" then
         if Dashboard:CheckGuild() and GuildHelper:CanAccessValues(text, sender) and text and sender then

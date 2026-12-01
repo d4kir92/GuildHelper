@@ -11,8 +11,8 @@ Sync.MAXTRIES = 20
 Sync.tokens = Sync.BURST
 Sync.queue = {}
 Sync.pump = CreateFrame("Frame")
-Sync.pumpHandler = function(_, elapsed) Sync:Pump(elapsed) end
-Sync.pumpActive = false
+Sync.pumpTimer = false
+Sync.EMPTYPROFS = {}
 Sync.GUILDTABLES = {"MEMBERDATA", "FEEDBACK", "ORDERS", "EVENTS", "GROUPS", "BRIDGE", "BRIDGEDATA", "MAINS", "ONLINEHISTORY", "ACCOUNTCHARS"}
 Sync.CHARTABLES = {"FEEDBACKUNREAD", "GROUPSVIEWED", "BANK"}
 Sync.migrated = {}
@@ -155,10 +155,20 @@ function Sync:OnUpdate(callback)
     tinsert(self.listeners, callback)
 end
 
-function Sync:Notify()
+function Sync:Notify(mainsChanged)
     for _, callback in ipairs(self.listeners) do
-        callback()
+        callback(mainsChanged)
     end
+end
+
+function Sync.SameList(a, b)
+    if a == b then return true end
+    if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
+    for index = 1, #a do
+        if a[index] ~= b[index] then return false end
+    end
+
+    return true
 end
 
 function Sync:GetOwnItemLevel()
@@ -210,23 +220,34 @@ Sync.primaryProfessionIcons = {
 }
 
 function Sync:GetProfessionName(id, fallback)
-    if id and C_TradeSkillUI then
+    if id then
+        self.professionNameCache = self.professionNameCache or {}
+        local cached = self.professionNameCache[id]
+        if cached ~= nil then return cached or fallback end
         local name
-        if C_TradeSkillUI.GetTradeSkillDisplayName then
-            name = C_TradeSkillUI.GetTradeSkillDisplayName(id)
+        if C_TradeSkillUI then
+            if C_TradeSkillUI.GetTradeSkillDisplayName then
+                name = C_TradeSkillUI.GetTradeSkillDisplayName(id)
+            end
+
+            if (not name or name == "") and C_TradeSkillUI.GetProfessionInfoBySkillLineID then
+                local info = C_TradeSkillUI.GetProfessionInfoBySkillLineID(id)
+                name = info and info.professionName
+            end
         end
 
-        if (not name or name == "") and C_TradeSkillUI.GetProfessionInfoBySkillLineID then
-            local info = C_TradeSkillUI.GetProfessionInfoBySkillLineID(id)
-            name = info and info.professionName
+        if not name or name == "" then
+            local names = self.professionNames[id]
+            name = names and names[GetLocale()]
         end
-
-        if name and name ~= "" then return name end
+        if name and name ~= "" then
+            self.professionNameCache[id] = name
+            return name
+        end
+        self.professionNameCache[id] = false
     end
 
-    local names = self.professionNames[id]
-
-    return names and names[GetLocale()] or fallback
+    return fallback
 end
 
 function Sync:GetProfessionID(name, id)
@@ -240,9 +261,23 @@ function Sync:GetProfessionID(name, id)
     end
 end
 
+function Sync.SortPrimaryProfessions(a, b)
+    return a.sortName < b.sortName
+end
+
 function Sync:GetPrimaryProfessions(data)
+    local source = data and data.professions
+    if not source then return self.EMPTYPROFS end
+    local cache = self.primaryProfCache
+    if not cache then
+        cache = setmetatable({}, {__mode = "k"})
+        self.primaryProfCache = cache
+    end
+    local cached = cache[source]
+    if cached then return cached end
+
     local professions, seen = {}, {}
-    for _, entry in ipairs(data and data.professions or {}) do
+    for _, entry in ipairs(source) do
         local id = self:GetProfessionID(entry[1], entry[4])
         local icon = self.primaryProfessionIcons[id]
         if icon and not seen[id] then
@@ -251,7 +286,8 @@ function Sync:GetPrimaryProfessions(data)
         end
     end
 
-    table.sort(professions, function(a, b) return a.sortName < b.sortName end)
+    table.sort(professions, self.SortPrimaryProfessions)
+    cache[source] = professions
 
     return professions
 end
@@ -419,11 +455,12 @@ function Sync:ParseSpecs(shortName, message)
         }
     end
 
+    local oldMain = entry.main
     entry.main = parts[2] or ""
     self:Trace("S", shortName, "Main:", entry.main ~= "" and entry.main or "(leer)")
     entry.specs = specs
     if parts[#GuildHelper.Specs.SLOTS + 3] ~= nil then entry.twitch = parts[#GuildHelper.Specs.SLOTS + 3] end
-    self:Notify()
+    self:Notify(entry.main ~= oldMain)
 end
 
 function Sync:SendSpecs()
@@ -530,32 +567,30 @@ function Sync:Transmit(message, prefix, target)
     return true
 end
 
-function Sync:SetPumpActive(active)
-    if self.pumpActive == active then return end
-    self.pumpActive = active
-    self.pump:SetScript("OnUpdate", active and self.pumpHandler or nil)
+function Sync:SchedulePump()
+    if #self.queue == 0 or self.pumpTimer then return end
+    self.pumpTimer = true
+    local delay = max(0.05, 1 - self.tokens)
+    C_Timer.After(delay, function()
+        Sync.pumpTimer = false
+        Sync:Pump(0)
+    end)
 end
 
 function Sync:Pump(elapsed)
     local now = GetTime()
-    if elapsed == 0 and not self.pumpActive and self.lastPump then
+    if (elapsed == nil or elapsed == 0) and self.lastPump then
         elapsed = max(0, now - self.lastPump)
     end
     self.lastPump = now
-    self.tokens = min(self.BURST, self.tokens + elapsed)
-    if #self.queue == 0 then
-        self:SetPumpActive(false)
-        return
-    end
+    self.tokens = min(self.BURST, self.tokens + (elapsed or 0))
+    if #self.queue == 0 then return end
     if not IsInGuild() then
         for index = #self.queue, 1, -1 do
             if self.queue[index].target == nil then tremove(self.queue, index) end
         end
 
-        if #self.queue == 0 then
-            self:SetPumpActive(false)
-            return
-        end
+        if #self.queue == 0 then return end
     end
 
     while self.tokens >= 1 and #self.queue > 0 do
@@ -568,7 +603,7 @@ function Sync:Pump(elapsed)
             item.tries = item.tries + 1
             if item.tries >= self.MAXTRIES then tremove(self.queue, 1) end
             self.tokens = 0
-            self:SetPumpActive(#self.queue > 0)
+            self:SchedulePump()
 
             return
         else
@@ -576,7 +611,7 @@ function Sync:Pump(elapsed)
             self.tokens = self.tokens - 1
         end
     end
-    self:SetPumpActive(#self.queue > 0)
+    self:SchedulePump()
 end
 
 function Sync:SendAvatar()
@@ -693,16 +728,19 @@ function Sync:OnMessage(message, channel, sender)
     elseif kind == "M" then
         local entry = self:GetEntry(shortName)
         if entry then
-            entry.main = strsub(message, 3)
+            local newMain = strsub(message, 3)
+            local changed = entry.main ~= newMain
+            entry.main = newMain
             self:Trace("M empfangen:", shortName, "Main:", entry.main ~= "" and entry.main or "(leer)")
-            self:Notify()
+            self:Notify(changed)
         end
     elseif kind == "A" then
         local names = strsub(message, 2, 2) == "~" and GuildHelper.Specs:ParseAccountNames(strsub(message, 3))
         local entry = names and self:GetEntry(shortName)
         if entry then
+            local changed = not self.SameList(entry.account, names)
             entry.account = names
-            self:Notify()
+            self:Notify(changed)
         end
     elseif kind == "R" then
         if #message > 36 then return end

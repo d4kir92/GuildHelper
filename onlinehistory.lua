@@ -354,7 +354,7 @@ function History:Changed()
     self.refreshPending = true
     C_Timer.After(1, function()
         History.refreshPending = false
-        if Dashboard:IsVisible() then History:UpdateChart() end
+        if Dashboard:IsVisible() and Dashboard:GetTab() == "history" then History:UpdateChart() end
     end)
 end
 
@@ -521,7 +521,7 @@ function History:CreateChart(parent)
 end
 
 function History:UpdateChart()
-    if not self.plot then return end
+    if not self.plot or not self.card or not self.card:IsVisible() then return end
     local range = self:GetRange()
     for key, pill in pairs(self.pills) do
         Members:SetPillText(pill, GuildHelper:Trans(self:GetRangeLabel(key)))

@@ -499,8 +499,8 @@ function Members:RosterChanged()
     return count ~= #list
 end
 
-function Members:GetItemLevel(member)
-    local data = self:GetData(member)
+function Members:GetItemLevel(member, data)
+    if data == nil then data = self:GetData(member) elseif data == false then data = nil end
 
     return data and data.ilvl
 end
@@ -516,9 +516,9 @@ function Members:Matches(member)
     return true
 end
 
-function Members:GetTwitchName(member)
+function Members:GetTwitchName(member, data)
     if self:IsSelf(member) then return GuildHelper.Specs:GetTwitch() end
-    local data = self:GetData(member)
+    if data == nil then data = self:GetData(member) elseif data == false then data = nil end
 
     return data and type(data.twitch) == "string" and data.twitch or ""
 end
@@ -569,9 +569,9 @@ function Members:FindByName(name)
     return match
 end
 
-function Members:GetAddonVersion(member)
+function Members:GetAddonVersion(member, data)
     if self:IsSelf(member) then return GuildHelper:GetVersion() end
-    local data = self:GetData(member)
+    if data == nil then data = self:GetData(member) elseif data == false then data = nil end
 
     return data and type(data.version) == "string" and data.version or nil
 end
@@ -1312,6 +1312,8 @@ function Members:MoveColumn(key, direction)
 end
 
 function Members:ColumnsChanged()
+    self.columnsVersion = (self.columnsVersion or 0) + 1
+    self.layoutSig = nil
     self:RenderColumnMenu()
     self:Update()
 end
@@ -1937,15 +1939,17 @@ function Members:FillAvatar(avatar, member, data, r, g, b)
     fallback.letter:SetTextColor(r, g, b)
 end
 
-function Members:FillRow(row, member)
+function Members:FillRow(row, member, store)
     row.member = member
     local r, g, b = self:GetClassColor(member)
-    local data = self:GetData(member)
+    local data = self:GetData(member, store)
+    local dataArg = data or false
+    local shown = self.COLUMNSHOWN
     self:FillAvatar(row.avatar, member, data, r, g, b)
     row.name:SetText(member.short)
     row.name:SetTextColor(r, g, b)
     local tag = ""
-    if not self.COLUMNSHOWN.isMain then
+    if not shown.isMain then
         if member.declaredMain then
             tag = GuildHelper:Trans("LID_MAIN")
         elseif member.main then
@@ -1956,34 +1960,44 @@ function Members:FillRow(row, member)
     row.tag:SetText(tag)
 
     self:FitName(row)
-    row.level:SetText(member.level)
-    local specs = data and data.specs or {}
-    row.isMain:SetText(self:GetMainLabel(member))
-    Theme:SetKey(row.isMain, member.declaredMain and "accent" or "muted")
-    row.mainSpec:SetText(GuildHelper.Specs:FormatIcons(specs[1]) or "–")
-    row.secondSpec:SetText(GuildHelper.Specs:FormatIcons(specs[2]) or "–")
-    local twitch = self:GetTwitchName(member)
-    row.twitch:SetText(twitch ~= "" and twitch or "–")
-    row.zone:SetText(member.zone)
-    local layerText, layerColor = GuildHelper.Layer:GetDisplay(member)
-    row.layer:SetText(layerText)
-    Theme:SetKey(row.layer, layerColor)
-    local version = self:GetAddonVersion(member)
-    row.version:SetText(version or "–")
-    Theme:SetKey(row.version, version and self:GetVersionColor(member, version) or "muted")
-    local professionIcons = {}
-    if self.COLUMNSHOWN.professions then
+    if shown.level then row.level:SetText(member.level) end
+    if shown.isMain then
+        row.isMain:SetText(self:GetMainLabel(member))
+        Theme:SetKey(row.isMain, member.declaredMain and "accent" or "muted")
+    end
+    local specs = data and data.specs
+    if shown.mainSpec then row.mainSpec:SetText((specs and GuildHelper.Specs:FormatIcons(specs[1])) or "–") end
+    if shown.secondSpec then row.secondSpec:SetText((specs and GuildHelper.Specs:FormatIcons(specs[2])) or "–") end
+    if shown.twitch then
+        local twitch = self:GetTwitchName(member, dataArg)
+        row.twitch:SetText(twitch ~= "" and twitch or "–")
+    end
+    if shown.zone then row.zone:SetText(member.zone) end
+    if shown.layer then
+        local layerText, layerColor = GuildHelper.Layer:GetDisplay(member)
+        row.layer:SetText(layerText)
+        Theme:SetKey(row.layer, layerColor)
+    end
+    if shown.version then
+        local version = self:GetAddonVersion(member, dataArg)
+        row.version:SetText(version or "–")
+        Theme:SetKey(row.version, version and self:GetVersionColor(member, version) or "muted")
+    end
+    if shown.professions then
         local professions = GuildHelper.Sync:GetPrimaryProfessions(data)
-        for index = 1, min(2, #professions) do
-            professionIcons[index] = GuildHelper.Specs:GetIconString(professions[index].icon, nil, 18)
+        local n = min(2, #professions)
+        if n == 0 then
+            row.professions:SetText("")
+        elseif n == 1 then
+            row.professions:SetText(GuildHelper.Specs:GetIconString(professions[1].icon, nil, 18))
+        else
+            row.professions:SetText(GuildHelper.Specs:GetIconString(professions[1].icon, nil, 18) .. GuildHelper.Specs:GetIconString(professions[2].icon, nil, 18))
         end
     end
-
-    row.professions:SetText(table.concat(professionIcons))
-    row.rank:SetText(member.rank)
-    row.ilvl:SetText(self:GetItemLevel(member) or "–")
-    row.note:SetText(member.note)
-    row.officer:SetText(member.officerNote)
+    if shown.rank then row.rank:SetText(member.rank) end
+    if shown.ilvl then row.ilvl:SetText(self:GetItemLevel(member, dataArg) or "–") end
+    if shown.note then row.note:SetText(member.note) end
+    if shown.officerNote then row.officer:SetText(member.officerNote) end
     row.badge:SetShown(member.online)
     row.seen:SetShown(not member.online)
     if member.online then
@@ -2003,8 +2017,11 @@ function Members:CreateTable(content)
     Theme:Panel(panel, "panel", "border", 9)
     panel:EnableMouseWheel(true)
     panel:SetScript("OnMouseWheel", function(_, delta)
-        Members.offset = Members.offset - delta * 3
-        Members:Update()
+        local maxOffset = max(0, #Members.view - Members.numVisible)
+        local nextOffset = min(max(Members.offset - delta * 3, 0), maxOffset)
+        if nextOffset == Members.offset then return end
+        Members.offset = nextOffset
+        Members:UpdateRows()
     end)
 
     self.panel = panel
@@ -2055,7 +2072,7 @@ function Members:CreateTable(content)
             local offset = floor(sel.startOffset + (sel.startY - y) / range * maxOffset + 0.5)
             if offset ~= Members.offset then
                 Members.offset = offset
-                Members:Update()
+                Members:UpdateRows()
             end
         end)
     end)
@@ -2076,8 +2093,12 @@ function Members:IsColumnShown(column)
     return column.key ~= "officerNote" or self:CanViewOfficerNote()
 end
 
-function Members:LayoutColumns()
+function Members:LayoutColumns(force)
     local panel = self.panel
+    local panelWidth = floor((panel:GetWidth() or 0) + 0.5)
+    local sig = format("%d:%d:%d:%d:%d", panelWidth, #self.rows, self:CanViewOfficerNote() and 1 or 0, self:ShowItemLevel() and 1 or 0, self.columnsVersion or 0)
+    if not force and self.layoutSig == sig then return end
+    self.layoutSig = sig
     local fixed, notes, reserved = 0, 0, 0
     local keepVisible = self:IsColumnEnabled("professions") and {professions = true, rank = true} or {}
     for _, column in ipairs(self.COLUMNS) do
@@ -2680,6 +2701,25 @@ function Members:UpdateDetail()
     detail.invite:SetEnabled(not isSelf and member.online)
 end
 
+function Members:UpdateRows()
+    if self.content == nil or self.panel == nil or not self.content:IsVisible() then return end
+    local maxOffset = max(0, #self.view - self.numVisible)
+    self.offset = min(max(self.offset, 0), maxOffset)
+    local store = GuildHelper.Sync:GetStore()
+    for i, row in ipairs(self.rows) do
+        local member = i <= self.numVisible and self.view[self.offset + i]
+        if member then
+            self:FillRow(row, member, store)
+            row:Show()
+        else
+            row.member = nil
+            row:Hide()
+        end
+    end
+
+    self:UpdateScrollBar()
+end
+
 function Members:Update()
     if self.content == nil or self.detail == nil or not self.content:IsVisible() then return end
     local inGuild = IsInGuild()
@@ -2698,22 +2738,9 @@ function Members:Update()
 
     if self:GetSelected() == nil then self.selectedKey = self.view[1] and self.view[1].key or nil end
     self:LayoutColumns()
-    local maxOffset = max(0, #self.view - self.numVisible)
-    self.offset = min(max(self.offset, 0), maxOffset)
-    for i, row in ipairs(self.rows) do
-        local member = i <= self.numVisible and self.view[self.offset + i]
-        if member then
-            self:FillRow(row, member)
-            row:Show()
-        else
-            row.member = nil
-            row:Hide()
-        end
-    end
-
+    self:UpdateRows()
     self.count:SetText(GuildHelper:Trans("LID_ONLINECOUNT", nil, Theme:GetHex("online") .. (self.numOnline or 0) .. "|r", #self.list))
     self:UpdateFilters()
-    self:UpdateScrollBar()
     self:UpdateDetail()
 end
 
@@ -2754,6 +2781,7 @@ function Members:Reset()
     self.guildPill = nil
     self.rows = {}
     self.numVisible = 0
+    self.layoutSig = nil
     self.filter.text = ""
 end
 
@@ -2761,17 +2789,19 @@ function Members:Init()
     Window:OnRebuild(function() Members:Reset() end)
     self:LoadFilter()
     Theme:OnRefresh(function() Members:Update() end)
-    GuildHelper.Sync:OnUpdate(function()
-        Members.mainsDirty = true
+    GuildHelper.Sync:OnUpdate(function(mainsChanged)
+        if mainsChanged then Members.mainsDirty = true end
         if Members.content == nil or not Members.content:IsVisible() or Members.syncQueued then return end
         Members.syncQueued = true
         C_Timer.After(0.4, function()
             Members.syncQueued = nil
             if Members.content == nil or not Members.content:IsVisible() then return end
             Members:ScanRemote()
-            Members:LinkMains()
-            Members:UpdateSearch()
-            Members.mainsDirty = false
+            if Members.mainsDirty then
+                Members:LinkMains()
+                Members:UpdateSearch()
+                Members.mainsDirty = false
+            end
             Members:ApplyFilter()
         end)
     end)

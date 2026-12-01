@@ -510,10 +510,15 @@ function Log:ScanRoster()
     local seen, complete = self.scanSeen, true
     wipe(seen)
     local names = Groups.nameCache
+    local byShort = {}
     for index = 1, total do
         local name, rankName, rankIndex, level, _, _, _, _, _, _, classFile = GetGuildRosterInfo(index)
         local key = false
         if not GuildHelper:AnySecret(name, rankName, rankIndex, level) or GuildHelper:CanAccessValues(name, rankName, rankIndex, level) then
+            if name then
+                local short = strsplit("-", name)
+                if not byShort[short] then byShort[short] = {name, classFile} end
+            end
             local cached = names and name ~= nil and names[name]
             if cached == nil then
                 key = Groups:Name(name)
@@ -546,6 +551,7 @@ function Log:ScanRoster()
             complete = false
         end
     end
+    self.fullNameCache = {total = total, guild = Sync:GetGuildKey(), byShort = byShort}
     local missing = {}
     for key in pairs(store.roster) do
         if not seen[key] then tinsert(missing, key) end
