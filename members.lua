@@ -465,9 +465,11 @@ function Members:ForeverSurnameAlias(name)
 end
 
 function Members:GetNameIndex()
-    if self.nameIndex then return self.nameIndex end
+    local realm = GetRealmName() or ""
+    local cached = self.nameIndex
+    if cached and cached.realm == realm then return cached end
     local Groups = GuildHelper.Groups
-    local keys, aliases, stable = {}, {}, true
+    local keys, aliases = {}, {}
     for _, member in ipairs(self.list) do
         local memberKey = Groups:Name(member.name)
         if memberKey then
@@ -480,10 +482,9 @@ function Members:GetNameIndex()
                 aliases[short] = false
             end
         end
-        if stable and type(member.name) == "string" and not member.name:find("-", 1, true) and (GetRealmName() or "") == "" then stable = false end
     end
-    local index = {keys = keys, aliases = aliases}
-    if stable then self.nameIndex = index end
+    local index = {keys = keys, aliases = aliases, realm = realm}
+    self.nameIndex = index
     return index
 end
 

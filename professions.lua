@@ -202,7 +202,8 @@ function Professions:Update()
     local byRecipe = page.byRecipe:GetChecked()
     local byMaterial = byRecipe and page.byMaterial:GetChecked()
     local missing, captured = false, false
-    local materialMiss, skipped, contexts = {}, {}, {}
+    local materialMiss, materialHit, nameHits, skipped, contexts = {}, {}, {}, {}, {}
+    local shareable = Recipes.shareable
     local function addCrafters(ctx, only)
         local data = ctx.data
         for key, skill in pairs(ctx.seen) do
@@ -215,38 +216,49 @@ function Professions:Update()
                 if known and (query ~= "" or page.focusName) then
                     for id, materials in pairs(known) do
                         if not only or only[id] then
-                            local nameMatches = query == "" or Recipes:LowerName(id):find(query, 1, true) ~= nil
-                            if (byMaterial or nameMatches) and (ctx.own or Recipes:CanSee(data, recipeKey, id)) then
-                                local result = recipes[id]
-                                local matched = nameMatches or result ~= nil and result.matched
-                                if not matched and materialMiss[id] ~= materials then
+                            local nameMatches = nameHits[id]
+                            if nameMatches == nil then
+                                nameMatches = query == "" or Recipes:LowerName(id):find(query, 1, true) ~= nil
+                                nameHits[id] = nameMatches
+                            end
+                            local result = recipes[id]
+                            local matched = nameMatches or result ~= nil and result.matched
+                            if not matched and byMaterial then
+                                if materialHit[id] == materials then
+                                    matched = true
+                                elseif materialMiss[id] ~= materials then
                                     if Recipes:MatchesMaterials(id, materials, query) then
                                         matched = true
+                                        materialHit[id] = materials
                                     else
                                         materialMiss[id] = materials
                                     end
                                 end
-                                if matched then
-                                    if not result then
-                                        result = {key = id, recipe = Recipes:Name(id), id = id, crafters = {}, members = {}}
-                                        recipes[id] = result
-                                    end
-                                    if not result.matched then
-                                        result.matched = true
-                                        tinsert(results, result)
-                                    end
-                                    if materials ~= "-" then result.materials = materials end
-                                    local member = ctx.member
-                                    local crafter = result.members[member.name]
-                                    if not crafter then
-                                        crafter = {key = member.name, label = ctx.label, sub = ctx.sub, member = member, materials = materials, rank = skill.rank, value = skill.value}
-                                        result.members[member.name] = crafter
-                                        tinsert(result.crafters, crafter)
-                                    elseif skill.rank > crafter.rank then
-                                        crafter.rank, crafter.value, crafter.materials = skill.rank, skill.value, materials
-                                    end
-                                elseif not only then
-                                    skipped[id] = true
+                            end
+                            local share = shareable[id]
+                            if matched and not ctx.own and share ~= true and (share == false or not Recipes:CanSee(data, recipeKey, id)) then
+                                matched = false
+                            elseif not matched and byMaterial and not only then
+                                skipped[id] = true
+                            end
+                            if matched then
+                                if not result then
+                                    result = {key = id, recipe = Recipes:Name(id), id = id, crafters = {}, members = {}}
+                                    recipes[id] = result
+                                end
+                                if not result.matched then
+                                    result.matched = true
+                                    tinsert(results, result)
+                                end
+                                if materials ~= "-" then result.materials = materials end
+                                local member = ctx.member
+                                local crafter = result.members[member.name]
+                                if not crafter then
+                                    crafter = {key = member.name, label = ctx.label, sub = ctx.sub, member = member, materials = materials, rank = skill.rank, value = skill.value}
+                                    result.members[member.name] = crafter
+                                    tinsert(result.crafters, crafter)
+                                elseif skill.rank > crafter.rank then
+                                    crafter.rank, crafter.value, crafter.materials = skill.rank, skill.value, materials
                                 end
                             end
                         end
@@ -870,7 +882,13 @@ end
 Sync:OnUpdate(function() Professions:QueueUpdate() end)
 Recipes.onProgress = function() Professions:UpdateRequestNotice() end
 Recipes.onItemLoaded = function()
-    Professions:QueueUpdate()
+    if not Professions.itemQueued then
+        Professions.itemQueued = true
+        C_Timer.After(2, function()
+            Professions.itemQueued = nil
+            Professions:QueueUpdate()
+        end)
+    end
     local orders = GuildHelper.Orders
     if orders and orders.page and orders.page:IsVisible() then orders:Refresh() end
 end
