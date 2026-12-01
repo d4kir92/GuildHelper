@@ -350,6 +350,7 @@ function History:OnMessage(message, sender)
 end
 
 function History:Changed()
+    self.dataVersion = (self.dataVersion or 0) + 1
     if self.refreshPending then return end
     self.refreshPending = true
     C_Timer.After(1, function()
@@ -523,6 +524,10 @@ end
 function History:UpdateChart()
     if not self.plot or not self.card or not self.card:IsVisible() then return end
     local range = self:GetRange()
+    local width, height = self.plot:GetWidth(), self.plot:GetHeight()
+    local sig = format("%s:%s:%d:%d:%d:%d:%s:%s", tostring(Sync:GetGuildKey()), range.key, floor(width + 0.5), floor(height + 0.5), floor(self:Now() / range.step), self.dataVersion or 0, GuildHelper:GetLanguage(), GuildHelper:GetDesign())
+    if self.chartSig == sig then return end
+    self.chartSig = sig
     for key, pill in pairs(self.pills) do
         Members:SetPillText(pill, GuildHelper:Trans(self:GetRangeLabel(key)))
         Members:SetPillActive(pill, key == range.key)
@@ -530,7 +535,6 @@ function History:UpdateChart()
 
     local store = self:GetStore()
     local values = store and self:Collect(store, range) or {}
-    local width, height = self.plot:GetWidth(), self.plot:GetHeight()
     local top = 0
     for _, value in ipairs(values) do
         top = max(top, value.online or 0)
@@ -578,7 +582,7 @@ function History:UpdateChart()
 end
 
 function History:ResetChart()
-    self.card, self.plot, self.pills, self.labels, self.maxLabel, self.zeroLabel, self.empty = nil, nil, nil, nil, nil, nil, nil
+    self.card, self.plot, self.pills, self.labels, self.maxLabel, self.zeroLabel, self.empty, self.chartSig = nil, nil, nil, nil, nil, nil, nil, nil
     self.buckets = {}
 end
 

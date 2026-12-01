@@ -394,6 +394,7 @@ end
 function Members:Scan()
     wipe(self.list)
     self.nameIndex = nil
+    self.selfMember = nil
     self.numOnline = 0
     self.rosterDirty = false
     self.mainsDirty = false
@@ -451,6 +452,7 @@ function Members:Scan()
                 end
                 member.isSelf = ownKey and member.key == ownKey or false
             end
+            if member.isSelf then self.selfMember = member end
             member.lastOnline = self:GetLastOnlineHours(index, member.online)
             if member.online then self.numOnline = self.numOnline + 1 end
             tinsert(self.list, member)
@@ -2468,8 +2470,12 @@ function Members:FindByKey(key)
 end
 
 function Members:GetSelf()
+    if self.selfMember ~= nil then return self.selfMember end
     for _, member in ipairs(self.list) do
-        if self:IsSelf(member) then return member end
+        if self:IsSelf(member) then
+            self.selfMember = member
+            return member
+        end
     end
 
     return nil

@@ -52,26 +52,28 @@ Groups.roleOrder = {TANK = 1, HEALER = 2, DAMAGER = 3, NONE = 4}
 Groups.WEEKDAYS = {"WEEKDAY_SUNDAY", "WEEKDAY_MONDAY", "WEEKDAY_TUESDAY", "WEEKDAY_WEDNESDAY", "WEEKDAY_THURSDAY", "WEEKDAY_FRIDAY", "WEEKDAY_SATURDAY"}
 function Groups:Name(name)
     if type(name) ~= "string" or name == "" or not GuildHelper:CanAccessValue(name) then return nil end
+    local realm = GetRealmName and GetRealmName() or ""
     local cache = self.nameCache
     if cache == nil then
         cache = {}
         self.nameCache = cache
         self.nameCacheSize = 0
+        self.nameCacheRealm = realm
+    elseif self.nameCacheRealm ~= realm then
+        wipe(cache)
+        self.nameCacheSize = 0
+        self.nameCacheRealm = realm
     end
     local cached = cache[name]
     if cached ~= nil then return cached or nil end
     local result = false
-    local realmKnown = true
     if #name <= 96 and not name:find("[~|%c#]") then
         local full = name
         if not full:find("-", 1, true) then
-            local realm = GetRealmName() or ""
-            realmKnown = realm ~= ""
             full = full .. "-" .. realm:gsub("%s", "")
         end
         result = strlower(full:gsub("%s", ""))
     end
-    if not realmKnown then return result or nil end
     if self.nameCacheSize >= 4000 then
         wipe(cache)
         self.nameCacheSize = 0
@@ -88,18 +90,39 @@ function Groups:Self()
     return self:Name(name and (name .. "-" .. ((realm and realm ~= "") and realm or GetRealmName() or "")) or UnitName("player"))
 end
 
+function Groups:GetSelfKeys()
+    local realm = GetRealmName and GetRealmName() or ""
+    local member = GuildHelper.Members and GuildHelper.Members.GetSelf and GuildHelper.Members:GetSelf()
+    local selfSender = self.selfSender
+    local hasRoster = (GetNumGuildMembers and GetNumGuildMembers() or 0) > 0
+    local cache = self.selfKeysCache
+    if cache and cache.realm == realm and cache.member == member and cache.selfSender == selfSender and cache.hasRoster == hasRoster then
+        return cache.keys
+    end
+    local keys = {}
+    local own = self:Self()
+    if own then keys[own] = true end
+    if selfSender then keys[selfSender] = true end
+    local characterKey = GuildHelper:GetPlayerCharacterKey()
+    local ck = characterKey and self:Name(characterKey)
+    if ck then keys[ck] = true end
+    local mk = member and self:Name(member.name)
+    if mk then keys[mk] = true end
+    local ownName = GuildHelper.Sync and GuildHelper.Sync:GetOwnName()
+    local ok = ownName and self:Name(ownName)
+    if ok then keys[ok] = true end
+    if own then
+        self.selfKeysCache = {realm = realm, member = member, selfSender = selfSender, hasRoster = hasRoster, keys = keys}
+    end
+
+    return keys
+end
+
 function Groups:IsSelfName(name)
     local key = self:Name(name)
     if not key then return false end
-    local own = self:Self()
-    if key == own or key == self.selfSender then return true end
-    local characterKey = GuildHelper:GetPlayerCharacterKey()
-    if key == self:Name(characterKey) then return true end
-    local member = GuildHelper.Members.GetSelf and GuildHelper.Members:GetSelf()
-    if member and key == self:Name(member.name) then return true end
 
-    local short = own and strsplit("-", own)
-    return short ~= nil and key:sub(1, #short) == short and key == self:Name(GuildHelper.Sync:GetOwnName())
+    return self:GetSelfKeys()[key] == true
 end
 
 function Groups:IsOwn(entry)
@@ -1948,7 +1971,6 @@ function Groups:Build(content)
     end
 
     self:SyncNote()
-    self:Refresh()
 end
 
 function Groups:ScrollPage(delta)

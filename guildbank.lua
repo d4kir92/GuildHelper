@@ -47,7 +47,7 @@ function Bank:GetRosterCache()
     if cache and cache.total == total and cache.guild == guild and cache.realm == realm then return cache.members end
     local members = {}
     local Groups = GuildHelper.Groups
-    local names = Groups.nameCache
+    local names = Groups.nameCacheRealm == realm and Groups.nameCache or nil
     for index = 1, total do
         local member, _, rank, _, _, _, _, _, online = GetGuildRosterInfo(index)
         if member and (not GuildHelper:AnySecret(member, rank) or GuildHelper:CanAccessValues(member, rank)) then

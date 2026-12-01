@@ -509,7 +509,8 @@ function Log:ScanRoster()
     self.scanSeen = self.scanSeen or {}
     local seen, complete = self.scanSeen, true
     wipe(seen)
-    local names = Groups.nameCache
+    local realm = GetRealmName and GetRealmName() or ""
+    local names = Groups.nameCacheRealm == realm and Groups.nameCache or nil
     local byShort = {}
     for index = 1, total do
         local name, rankName, rankIndex, level, _, _, _, _, _, _, classFile = GetGuildRosterInfo(index)

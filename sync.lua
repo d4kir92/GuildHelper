@@ -20,7 +20,7 @@ Sync.guildKeyCache = {}
 function Sync:GetGuildKey()
     local cache = self.guildKeyCache
     local now = GetTime()
-    if cache.time == now then return cache.key end
+    if cache.time == now or (cache.key ~= nil and cache.time ~= nil and now - cache.time < 2) then return cache.key end
     local key = self:ReadGuildKey()
     cache.time, cache.key = now, key
 
@@ -107,8 +107,9 @@ end
 
 function Sync:GetStore()
     local cache = self.guildKeyCache
+    local now = GetTime()
     local key
-    if cache.time == GetTime() then
+    if cache.time == now or (cache.key ~= nil and cache.time ~= nil and now - cache.time < 2) then
         key = cache.key
     else
         key = self:GetGuildKey()
@@ -802,13 +803,17 @@ function Sync:Init()
         if event == "CHAT_MSG_ADDON" then
             if prefix == Sync.PREFIX then Sync:OnMessage(message, channel, sender) end
         elseif event == "GUILD_ROSTER_UPDATE" then
+            Sync.guildKeyCache.time = nil
             if GuildHelper.Specs:MigrateMain() then Sync:SendSpecs() end
             if Sync.lastAccount == nil then
                 GuildHelper.Specs:RecordCharacter()
                 Sync:SendAccount()
             end
         else
-            if event == "PLAYER_GUILD_UPDATE" then Sync.lastAccount = nil end
+            if event == "PLAYER_GUILD_UPDATE" then
+                Sync.guildKeyCache.time = nil
+                Sync.lastAccount = nil
+            end
             if event == "SKILL_LINES_CHANGED" and GuildHelper.Recipes then
                 local name = Sync:GetOwnName()
                 local entry = name and Sync:GetData(name)

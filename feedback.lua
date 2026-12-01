@@ -1471,8 +1471,6 @@ function Feedback:Build(content)
         self:ClearFocus()
         self.confirm = nil
     end
-
-    self:Refresh()
 end
 
 function Feedback:GetRow(index)
