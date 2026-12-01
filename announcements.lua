@@ -215,7 +215,7 @@ end
 function Groups:BuildAnnouncementOptions(form)
     local Members = GuildHelper.Members
     self.chatLabel = self:Text(form, "LID_GROUPCHATLANG", 14, -119)
-    self.chatLanguage = Members:CreatePill(form, "")
+    self.chatLanguage = Members:CreateSelect(form, "")
     self.chatLanguage:SetScript("OnClick", function(button)
         local draft = self.draft[self.mode]
         Members:OpenMenu(button, self:GetChatLanguages(), draft.chatLanguage or GuildHelper:GetLanguage(), function(value)
@@ -224,7 +224,7 @@ function Groups:BuildAnnouncementOptions(form)
         end)
     end)
     self.chatRepeatLabel = self:Text(form, "LID_GROUPCHATREPEAT", 14, -153)
-    self.chatRepeat = Members:CreatePill(form, "")
+    self.chatRepeat = Members:CreateSelect(form, "")
     self.chatRepeat:SetPoint("TOPLEFT", form, "TOPLEFT", 150, -146)
     self.chatRepeatOff = GuildHelper.Theme:Text(form, 13, "muted")
     self.chatRepeatOff:SetPoint("TOPLEFT", self.chatRepeatLabel, "TOPLEFT", 136, 0)

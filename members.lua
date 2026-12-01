@@ -613,7 +613,73 @@ function Members:CreatePill(parent, label)
     return pill
 end
 
+function Members:CreateSelect(parent, label)
+    if not Theme:IsNative() or not (DoesTemplateExist and DoesTemplateExist("WowStyle1DropdownTemplate")) then return self:CreatePill(parent, label) end
+    local select = CreateFrame("DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
+    select.isSelect = true
+    local setScript = select.SetScript
+    select.SetScript = function(frame, script, handler)
+        if script == "OnClick" then
+            frame.menuHandler = handler
+
+            return
+        end
+
+        return setScript(frame, script, handler)
+    end
+
+    local openMenu = select.OpenMenu
+    select.OpenMenu = function(frame)
+        frame.menuOpening = true
+        openMenu(frame)
+        frame.menuOpening = nil
+    end
+
+    select:SetupMenu(function(owner, root)
+        if not owner.menuOpening or not owner.menuHandler then return end
+        Members.selectRoot = root
+        local ok, err = pcall(owner.menuHandler, owner)
+        Members.selectRoot = nil
+        if not ok then geterrorhandler()(err) end
+    end)
+
+    self:SetPillText(select, label)
+
+    return select
+end
+
+function Members:FillSelectMenu(root, options, current, onSelect)
+    local rows = 0
+    for _, option in ipairs(options) do
+        local label = option.label or ""
+        if option.texture then
+            local coords = option.texCoords or {0, 1, 0, 1}
+            label = format("|T%s:16:16:0:0:64:64:%d:%d:%d:%d|t %s", option.texture, coords[1] * 64, coords[2] * 64, coords[3] * 64, coords[4] * 64, label)
+        end
+
+        if option.color then label = format("|cff%02x%02x%02x%s|r", option.color.r * 255, option.color.g * 255, option.color.b * 255, label) end
+        if option.header then
+            root:CreateTitle(label)
+        else
+            local value = option.value
+            local radio = root:CreateRadio(label, function() return value == current end, function() onSelect(value) end)
+            if option.disabled then radio:SetEnabled(false) end
+        end
+
+        rows = rows + 1
+    end
+
+    if rows > self.MENUROWS and root.SetScrollMode then root:SetScrollMode(self.MENUROWS * 20) end
+end
+
 function Members:SetPillText(pill, label)
+    if pill.isSelect then
+        pill:OverrideText(label or "")
+        pill:SetWidth(floor(pill.Text:GetUnboundedStringWidth() + 44))
+
+        return
+    end
+
     pill.text:SetText(label or "")
     pill:SetWidth(floor(pill.text:GetStringWidth() + 32))
 end
@@ -644,6 +710,7 @@ function Members:SetPillCount(pill, label, count)
 end
 
 function Members:StylePill(pill)
+    if pill.isSelect then return end
     local active = pill.active
     if pill.countBadge then
         local accent = pill.native or active
@@ -819,6 +886,14 @@ function Members:FilterMenu(text)
 end
 
 function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchable)
+    local root = self.selectRoot
+    if root then
+        self.selectRoot = nil
+        self:FillSelectMenu(root, options, current, onSelect)
+
+        return
+    end
+
     local menu = self:GetMenu()
     if menu:IsShown() and menu.anchor == anchor then
         menu:Hide()
@@ -1334,7 +1409,7 @@ function Members:CreateFilters(content)
     filters:SetPoint("TOPLEFT", content, "TOPLEFT", Window.PADDING, -68)
     filters:SetSize(600, 28)
     self.filters = filters
-    self.classPill = self:CreatePill(filters)
+    self.classPill = self:CreateSelect(filters)
     self.classPill:SetPoint("LEFT", filters, "LEFT", 0, 0)
     self.classPill:SetScript("OnClick", function(sel)
         Members:OpenMenu(sel, Members:GetClassOptions(), Members.filter.class, function(value)
@@ -1344,7 +1419,7 @@ function Members:CreateFilters(content)
         end)
     end)
 
-    self.rankPill = self:CreatePill(filters)
+    self.rankPill = self:CreateSelect(filters)
     self.rankPill:SetPoint("LEFT", self.classPill, "RIGHT", 8, 0)
     self.rankPill:SetScript("OnClick", function(sel)
         Members:OpenMenu(sel, Members:GetRankOptions(), Members.filter.rank, function(value)

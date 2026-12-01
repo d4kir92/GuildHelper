@@ -78,12 +78,23 @@ function Professions:ShowRows(panel, entries, onClick, selected, splits)
             panel.rows[index] = row
         end
         row.text:SetText(entry.label)
+        local lift = entry.sub and 7 or 0
+        if entry.sub and not row.sub then
+            row.sub = Theme:Text(row, 11, "muted")
+            row.sub:SetJustifyH("LEFT")
+            row.sub:SetWordWrap(false)
+        end
+        if row.sub then
+            row.sub:SetText(entry.sub or "")
+            row.sub:SetShown(entry.sub ~= nil)
+        end
+        if not width then row:SetHeight(entry.sub and 38 or step - 2) end
         if entry.value then
             if not row.value then
                 row.value = Theme:Text(row, 13, "text")
-                row.value:SetPoint("RIGHT", -8, 0)
                 row.value:SetJustifyH("RIGHT")
             end
+            row.value:SetPoint("RIGHT", -8, lift)
             row.value:SetText(entry.value)
             row.text:SetPoint("RIGHT", row.value, "LEFT", -8, 0)
         else
@@ -111,7 +122,11 @@ function Professions:ShowRows(panel, entries, onClick, selected, splits)
         end
         if row.icon then row.icon:SetShown(texture ~= nil) end
         local inset = entry.prefix and 70 or ((texture or entry.member) and 35 or 8)
-        local rowStep = step
+        local rowStep = entry.sub and 40 or step
+        if entry.sub then
+            row.sub:SetPoint("LEFT", inset, -8)
+            row.sub:SetPoint("RIGHT", -8, -8)
+        end
         if width then
             row.text:ClearAllPoints()
             row.text:SetPoint("LEFT", inset, 0)
@@ -121,7 +136,7 @@ function Professions:ShowRows(panel, entries, onClick, selected, splits)
             rowStep = height + 2
             offset = offset + (entry.gap or 0)
         else
-            row.text:SetPoint("LEFT", inset, 0)
+            row.text:SetPoint("LEFT", inset, lift)
         end
         if splits and index == splits[divider] then
             local separator = panel.separators[divider]
@@ -226,7 +241,8 @@ function Professions:Update()
         if #skills > 0 and (not page.online:GetChecked() or member.online) then
             local status = member.online and GuildHelper:Trans("LID_ONLINE") or (FRIENDS_LIST_OFFLINE or PLAYER_OFFLINE or "")
             local zone = member.zone and member.zone ~= "" and ("  -  " .. member.zone) or ""
-            local label = Members:NameWithTwitch(member) .. "  |cffaaaaaa" .. status .. zone .. "|r"
+            local nameLabel = Members:NameWithTwitch(member)
+            local label = nameLabel .. "  |cffaaaaaa" .. status .. zone .. "|r"
             if byRecipe then
                 if member.remote then seen = {} end
                 for key, skill in pairs(seen) do
@@ -250,7 +266,7 @@ function Professions:Update()
                                     if materials ~= "-" then result.materials = materials end
                                     local crafter = result.members[member.name]
                                     if not crafter then
-                                        crafter = {key = member.name, label = label, member = member, materials = materials, rank = skill.rank, value = skill.value}
+                                        crafter = {key = member.name, label = nameLabel, sub = status .. zone, member = member, materials = materials, rank = skill.rank, value = skill.value}
                                         result.members[member.name] = crafter
                                         tinsert(result.crafters, crafter)
                                     elseif skill.rank > crafter.rank then
@@ -343,7 +359,7 @@ function Professions:Update()
     panel.recipeHeader:SetShown(recipe ~= nil)
     Recipes:SetTooltip(panel.recipeOutput, recipe)
     page.crafters:SetShown(recipe ~= nil)
-    panel.scroll:SetPoint("TOPLEFT", 8, recipe and -196 or -8)
+    panel.scroll:SetPoint("TOPLEFT", 8, recipe and -(108 + page.craftersHeight) or -8)
     panel.scroll:SetShown(byRecipe and true or false)
     page.browser:SetShown(not byRecipe)
     if byRecipe then page.recipeSearch:ClearFocus() end
@@ -400,11 +416,58 @@ function Professions:UpdateRequestNotice()
     end
 end
 
+Professions.CRAFTERSHEIGHT = 130
+Professions.CRAFTERSMIN = 50
+
+function Professions:LayoutCrafters(page, height)
+    local details = page.details
+    local limit = max(self.CRAFTERSMIN, floor((details:GetHeight() or 0) - 168))
+    height = floor(min(max(tonumber(height) or self.CRAFTERSHEIGHT, self.CRAFTERSMIN), limit > self.CRAFTERSMIN and limit or 600))
+    page.craftersHeight = height
+    page.crafters:SetHeight(height)
+    details.recipeHeader:SetHeight(96 + height)
+    details.craftersDivider:SetPoint("TOPLEFT", 0, -(73 + height))
+    details.craftersDivider:SetPoint("TOPRIGHT", 0, -(73 + height))
+    details.craftersMaterials:SetPoint("TOPLEFT", 0, -(81 + height))
+    if details.recipeHeader:IsShown() then details.scroll:SetPoint("TOPLEFT", 8, -(108 + height)) end
+end
+
+function Professions:CreateCraftersGrip(page)
+    local grip = CreateFrame("Button", nil, page.crafters)
+    grip:SetPoint("BOTTOMLEFT", 8, -4)
+    grip:SetPoint("BOTTOMRIGHT", -8, -4)
+    grip:SetHeight(10)
+    grip:SetFrameLevel(page.crafters:GetFrameLevel() + 6)
+    local bar = CreateFrame("Frame", nil, grip)
+    bar:SetSize(36, 4)
+    bar:SetPoint("CENTER", 0, 1)
+    Theme:Round(bar, "thumb", 2)
+    bar:SetAlpha(0.5)
+    grip:SetScript("OnEnter", function() bar:SetAlpha(1) end)
+    grip:SetScript("OnLeave", function() if not grip.dragging then bar:SetAlpha(0.5) end end)
+    grip:SetScript("OnMouseDown", function()
+        local _, y = GetCursorPosition()
+        grip.dragging = true
+        grip.startY, grip.startHeight = y / page.crafters:GetEffectiveScale(), page.craftersHeight
+        grip:SetScript("OnUpdate", function()
+            local _, cursor = GetCursorPosition()
+            self:LayoutCrafters(page, grip.startHeight + grip.startY - cursor / page.crafters:GetEffectiveScale())
+        end)
+    end)
+    grip:SetScript("OnMouseUp", function()
+        grip.dragging = nil
+        grip:SetScript("OnUpdate", nil)
+        if not grip:IsMouseOver() then bar:SetAlpha(0.5) end
+        GuildHelper:SetConfig("PROFCRAFTERSHEIGHT", page.craftersHeight)
+    end)
+end
+
 function Professions:ResizeDetails(page, pageWidth)
     local width = page.byRecipe:GetChecked() and 244 or max(310, floor(pageWidth * 0.48))
     page.details:SetWidth(width)
     page.order:SetWidth(width)
     page.buttonWidth = width
+    if page.details.craftersDivider then self:LayoutCrafters(page, page.craftersHeight) end
     self:LayoutWhisper(page)
 end
 
@@ -667,15 +730,14 @@ function Professions:Build(content)
     page.crafters = self:CreateList(page.details)
     page.crafters:SetPoint("TOPLEFT", 8, -78)
     page.crafters:SetPoint("TOPRIGHT", -8, -78)
-    page.crafters:SetHeight(88)
     page.crafters:Hide()
     local divider = Theme:Line(header, "divider")
-    divider:SetPoint("TOPLEFT", 0, -161)
-    divider:SetPoint("TOPRIGHT", 0, -161)
     divider:SetHeight(1)
     local materials = Theme:Text(header, 12, "muted")
-    materials:SetPoint("TOPLEFT", 0, -169)
     Theme:SetTrans(materials, "LID_RECIPE_MATERIALS")
+    page.details.craftersDivider, page.details.craftersMaterials = divider, materials
+    self:CreateCraftersGrip(page)
+    self:LayoutCrafters(page, GuildHelper:GetConfig("PROFCRAFTERSHEIGHT", self.CRAFTERSHEIGHT))
     page.results = self:CreateList(page)
     page.results:SetPoint("TOPLEFT", page.filters, "TOPRIGHT", 8, 0)
     page.results:SetPoint("TOPRIGHT", page.details, "TOPLEFT", -8, 0)

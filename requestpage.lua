@@ -446,14 +446,18 @@ function Requests:BuildFilters(page)
         page.list.scroll:SetVerticalScroll(0)
         self:Refresh()
     end)
-    self:FlowPills(page.modePills, 0, -38, self.COLUMN)
+    local modeBottom = self:FlowPills(page.modePills, 0, -38, self.COLUMN)
+    local separator = Theme:Line(page, "divider")
+    separator:SetHeight(1)
+    separator:SetPoint("TOPLEFT", 2, modeBottom - 35)
+    separator:SetWidth(self.COLUMN - 4)
     page.filterPills = self:CreatePills(page, self.CATEGORYFILTERS, function(key) return key == "all" and "LID_REQ_ALLCATEGORIES" or self:CategoryLabel(key) end, function(key)
         self.filter = key
         page.list.scroll:SetVerticalScroll(0)
         self:Refresh()
     end)
 
-    return self:FlowPills(page.filterPills, 0, -72, self.COLUMN)
+    return self:FlowPills(page.filterPills, 0, modeBottom - 46, self.COLUMN)
 end
 
 function Requests:Build(content)
