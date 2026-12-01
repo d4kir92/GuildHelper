@@ -509,9 +509,19 @@ function Log:ScanRoster()
     self.scanSeen = self.scanSeen or {}
     local seen, complete = self.scanSeen, true
     wipe(seen)
+    local names = Groups.nameCache
     for index = 1, total do
         local name, rankName, rankIndex, level, _, _, _, _, _, _, classFile = GetGuildRosterInfo(index)
-        local key = GuildHelper:CanAccessValues(name, rankName, rankIndex, level) and Groups:Name(name)
+        local key = false
+        if not GuildHelper:AnySecret(name, rankName, rankIndex, level) or GuildHelper:CanAccessValues(name, rankName, rankIndex, level) then
+            local cached = names and name ~= nil and names[name]
+            if cached == nil then
+                key = Groups:Name(name)
+                names = Groups.nameCache
+            else
+                key = cached
+            end
+        end
         if key and type(level) == "number" and level > 0 and type(rankIndex) == "number" then
             seen[key] = true
             local previous = store.roster[key]
