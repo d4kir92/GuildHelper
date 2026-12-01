@@ -78,6 +78,7 @@ function Professions:ShowRows(panel, entries, onClick, selected, splits)
             panel.rows[index] = row
         end
         row.text:SetText(entry.label)
+        if not width then row.text:SetWordWrap(entry.sub == nil) end
         local lift = entry.sub and 7 or 0
         if entry.sub and not row.sub then
             row.sub = Theme:Text(row, 11, "muted")
@@ -463,7 +464,7 @@ function Professions:CreateCraftersGrip(page)
 end
 
 function Professions:ResizeDetails(page, pageWidth)
-    local width = page.byRecipe:GetChecked() and 244 or max(310, floor(pageWidth * 0.48))
+    local width = page.byRecipe:GetChecked() and max(300, min(380, floor(pageWidth * 0.36))) or max(310, floor(pageWidth * 0.48))
     page.details:SetWidth(width)
     page.order:SetWidth(width)
     page.buttonWidth = width

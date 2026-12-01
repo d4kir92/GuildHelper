@@ -613,10 +613,21 @@ function Members:CreatePill(parent, label)
     return pill
 end
 
-function Members:CreateSelect(parent, label)
+function Members:PillLabel(pill)
+    return pill.isSelect and pill.Text or pill.text
+end
+
+function Members:CreateSelect(parent, label, ownMenu)
     if not Theme:IsNative() or not (DoesTemplateExist and DoesTemplateExist("WowStyle1DropdownTemplate")) then return self:CreatePill(parent, label) end
     local select = CreateFrame("DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
     select.isSelect = true
+    if ownMenu then
+        select:RegisterForClicks("LeftButtonUp")
+        self:SetPillText(select, label)
+
+        return select
+    end
+
     local setScript = select.SetScript
     select.SetScript = function(frame, script, handler)
         if script == "OnClick" then
@@ -1453,7 +1464,7 @@ function Members:CreateFilters(content)
         Members:ApplyFilter()
     end)
 
-    self.columnsPill = self:CreatePill(content)
+    self.columnsPill = self:CreateSelect(content, nil, true)
     self.columnsPill:SetPoint("RIGHT", content, "TOPRIGHT", -Window.MARGIN - self.DETAILWIDTH - 12, -82)
     self.columnsPill:SetScript("OnClick", function(sel) Members:ToggleColumnMenu(sel) end)
 end

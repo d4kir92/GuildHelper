@@ -239,7 +239,17 @@ function Calendar:Refresh()
     self.cancel:SetShown(self.picking == true)
     self.filters:SetShown(not self.picking)
     Theme:SetTrans(self.title, self.picking and "LID_EVENT_IMPORT" or "LID_CALENDAR")
-    for view, button in pairs(self.viewButtons) do Theme:SetKey(button.text, self.view == view and "accent" or "text") end
+    for view, button in pairs(self.viewButtons) do
+        local active = self.view == view
+        Theme:SetKey(button.text, active and "accent" or "text")
+        if button.native then
+            if active then
+                button:LockHighlight()
+            else
+                button:UnlockHighlight()
+            end
+        end
+    end
     for key, button in pairs(self.filterButtons) do button:SetChecked(self:IsEnabled(key)) end
     for index, label in ipairs(self.weekdays) do
         local weekday = Groups.WEEKDAYS[index % 7 + 1]
