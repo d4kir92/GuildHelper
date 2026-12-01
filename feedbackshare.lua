@@ -26,12 +26,38 @@ function Share:SplitName(name)
     return short or key, realm or ""
 end
 
+function Share:GetOwnRealm()
+    local realm = GetNormalizedRealmName and GetNormalizedRealmName()
+    if GuildHelper:CanAccessValue(realm) and type(realm) == "string" and realm ~= "" then return realm end
+    realm = GetRealmName and GetRealmName()
+    if GuildHelper:CanAccessValue(realm) and type(realm) == "string" and realm ~= "" then return realm:gsub("%s", "") end
+
+    return ""
+end
+
+function Share:GetOwnFaction()
+    local faction = UnitFactionGroup and UnitFactionGroup("player")
+    if GuildHelper:CanAccessValue(faction) and type(faction) == "string" then return faction end
+
+    return ""
+end
+
+function Share:GetChannelName()
+    if not GuildHelper:IsForever() then return self.CHANNEL end
+    local realm = self:GetOwnRealm():gsub("^CAMWOW", ""):gsub("[^%w]", "")
+    if realm == "" then return nil end
+
+    return strsub("GHDev" .. realm, 1, 31)
+end
+
 function Share:IsDeveloperName(name)
     local short, realm = self:SplitName(name)
     if short == nil then return false end
+    if realm == "" then realm = strlower(self:GetOwnRealm():gsub("%s", "")) end
+    if realm == "" then return false end
     for _, developer in ipairs(self.DEVELOPERS) do
         local devShort, devRealm = self:SplitName(developer)
-        if short == devShort and (realm == "" or realm == devRealm) then return true end
+        if short == devShort and (devRealm == "" or realm == devRealm) then return true end
     end
 
     return false
@@ -45,8 +71,7 @@ function Share:IsDeveloper()
     local name, surname = UnitName("player")
     if not GuildHelper:CanAccessValues(name, surname) or type(name) ~= "string" or name == "" then return false end
     if GuildHelper:IsForever() and not name:find(" ", 1, true) and type(surname) == "string" and surname ~= "" then name = name .. " " .. surname end
-    local realm = GetNormalizedRealmName and GetNormalizedRealmName()
-    if not GuildHelper:CanAccessValue(realm) or type(realm) ~= "string" then realm = "" end
+    local realm = self:GetOwnRealm()
 
     return self:IsDeveloperName(name .. "-" .. realm)
 end
@@ -60,20 +85,28 @@ function Share:IsOfficer()
 end
 
 function Share:GetChannelID()
-    return GuildHelper.Bridge:GetChannelID(self.CHANNEL)
+    local channel = self:GetChannelName()
+    if channel == nil then return 0 end
+
+    return GuildHelper.Bridge:GetChannelID(channel)
 end
 
 function Share:UpdateMembership()
+    if GuildHelper:IsForever() and GuildHelper.Bridge:GetChannelID(self.CHANNEL) > 0 then
+        GuildHelper.Bridge:LeaveChannel(self.CHANNEL)
+    end
+    local channel = self:GetChannelName()
+    if channel == nil then return end
     local wanted = self:IsOfficer() or (self.stayUntil ~= nil and GetTime() < self.stayUntil)
     local id = self:GetChannelID()
     if wanted and id == 0 then
         if self.lastJoin and GetTime() - self.lastJoin < self.JOINAGAIN and not self.forceJoin then return end
         self.lastJoin = GetTime()
         self.forceJoin = nil
-        GuildHelper.Bridge:JoinChannel(self.CHANNEL, self.PASSWORD)
-        C_Timer.After(2, function() GuildHelper.Bridge:HideChannel(Share.CHANNEL) end)
+        GuildHelper.Bridge:JoinChannel(channel, self.PASSWORD)
+        C_Timer.After(2, function() GuildHelper.Bridge:HideChannel(channel) end)
     elseif not wanted and id > 0 then
-        GuildHelper.Bridge:LeaveChannel(self.CHANNEL)
+        GuildHelper.Bridge:LeaveChannel(channel)
     end
 end
 
@@ -200,7 +233,8 @@ function Share:Request()
     self.forceJoin = true
     self.reqid = GuildHelper.Feedback:Base36(time()) .. GuildHelper.Feedback:Base36(random(0, 1295))
     self.answers = 0
-    self:Print("LID_DEVFBJOINING", self.CHANNEL)
+    local channel = self:GetChannelName() or self.CHANNEL
+    self:Print("LID_DEVFBJOINING", channel)
     self:UpdateMembership()
     self:SendRequest(self.reqid, 0)
     C_Timer.After(self.STAY + 1, function() Share:UpdateMembership() end)
@@ -209,15 +243,16 @@ end
 
 function Share:SendRequest(reqid, elapsed)
     if reqid ~= self.reqid then return end
+    local channel = self:GetChannelName() or self.CHANNEL
     local id = self:GetChannelID()
     if id > 0 then
-        GuildHelper.Sync:Send("R~" .. reqid .. "~" .. (GetGuildInfo("player") or ""), "FSR", self.PREFIX, nil, id)
-        self:Print("LID_DEVFBSENT", self.CHANNEL, id)
+        GuildHelper.Sync:Send(table.concat({"R", reqid, GetGuildInfo("player") or "", self:GetOwnRealm(), self:GetOwnFaction()}, "~"), "FSR", self.PREFIX, nil, id)
+        self:Print("LID_DEVFBSENT", channel, id)
         C_Timer.After(15, function() Share:Summarize(reqid) end)
     elseif elapsed < 8 then
         C_Timer.After(0.5, function() Share:SendRequest(reqid, elapsed + 0.5) end)
     else
-        self:Print("LID_DEVFBNOCHANNEL", self.CHANNEL)
+        self:Print("LID_DEVFBNOCHANNEL", channel)
     end
 end
 
@@ -445,11 +480,34 @@ function Share:ScheduleRefresh()
     end)
 end
 
+function Share:GetNotFoundPattern()
+    if self.notFoundPattern ~= nil then return self.notFoundPattern or nil end
+    if type(ERR_CHAT_PLAYER_NOT_FOUND_S) == "string" and ERR_CHAT_PLAYER_NOT_FOUND_S ~= "" then
+        self.notFoundPattern = "^" .. ERR_CHAT_PLAYER_NOT_FOUND_S:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%%%s", "(.+)") .. "$"
+    else
+        self.notFoundPattern = false
+    end
+
+    return self.notFoundPattern or nil
+end
+
+function Share:OnSystemMessage(message)
+    if #GuildHelper.Sync.queue == 0 or type(message) ~= "string" or not GuildHelper:CanAccessValue(message) then return end
+    local pattern = self:GetNotFoundPattern()
+    local missing = pattern and message:match(pattern)
+    if missing and missing ~= "" then GuildHelper.Sync:DropTarget(self.PREFIX, missing) end
+end
+
 function Share:OnMessage(message, channel, sender)
     if type(message) ~= "string" or type(sender) ~= "string" or not GuildHelper:CanAccessValues(message, sender) then return end
     if channel == "CHANNEL" then
-        local reqid, guild = message:match("^R~(%w+)~(.*)$")
-        if reqid and guild ~= GetGuildInfo("player") then self:OnRequest(reqid, sender) end
+        local parts = {strsplit("~", message)}
+        local reqid, guild, realm, faction = parts[2], parts[3], parts[4], parts[5]
+        if parts[1] == "R" and reqid and reqid ~= "" and guild ~= GetGuildInfo("player") then
+            if realm and realm ~= "" and strlower(realm) ~= strlower(self:GetOwnRealm()) then return end
+            if faction and faction ~= "" and faction ~= self:GetOwnFaction() then return end
+            self:OnRequest(reqid, sender)
+        end
     elseif channel == "GUILD" then
         local reqid, developer = message:match("^C~(%w+)~(.+)$")
         if reqid then
@@ -473,9 +531,12 @@ Share.events:RegisterEvent("PLAYER_LOGIN")
 Share.events:RegisterEvent("PLAYER_GUILD_UPDATE")
 Share.events:RegisterEvent("GUILD_ROSTER_UPDATE")
 Share.events:RegisterEvent("CHAT_MSG_ADDON")
-Share.events:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
+Share.events:RegisterEvent("CHAT_MSG_SYSTEM")
+Share.events:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     if event == "CHAT_MSG_ADDON" then
-        if prefix == Share.PREFIX then Share:OnMessage(message, channel, sender) end
+        if a1 == Share.PREFIX then Share:OnMessage(a2, a3, a4) end
+    elseif event == "CHAT_MSG_SYSTEM" then
+        Share:OnSystemMessage(a1)
     elseif event == "PLAYER_LOGIN" then
         if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
             C_ChatInfo.RegisterAddonMessagePrefix(Share.PREFIX)

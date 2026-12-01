@@ -556,6 +556,25 @@ function Sync:Send(message, key, prefix, guild, target)
     self:Pump(0)
 end
 
+function Sync:DropTarget(prefix, target)
+    if type(target) ~= "string" or target == "" then return 0 end
+    local targetKey = GuildHelper.Groups and GuildHelper.Groups:Name(target)
+    local targetLower = strlower(target)
+    local dropped = 0
+    for index = #self.queue, 1, -1 do
+        local item = self.queue[index]
+        if item.prefix == (prefix or self.PREFIX) and type(item.target) == "string" then
+            local itemKey = targetKey and GuildHelper.Groups and GuildHelper.Groups:Name(item.target)
+            if strlower(item.target) == targetLower or (targetKey and itemKey == targetKey) then
+                tremove(self.queue, index)
+                dropped = dropped + 1
+            end
+        end
+    end
+
+    return dropped
+end
+
 function Sync:Transmit(message, prefix, target)
     local ok, result = false, nil
     local channel = type(target) == "string" and "WHISPER" or (target and "CHANNEL" or "GUILD")
