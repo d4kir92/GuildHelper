@@ -484,6 +484,7 @@ function Requests:Build(content)
     new:SetScript("OnClick", function() self:NewDraft() end)
     local bottom = self:BuildFilters(page)
     page.list = Professions:CreateList(page)
+    page.list.rowStep, page.list.maxLines = 44, 2
     page.list:SetPoint("TOPLEFT", 0, bottom - 38)
     page.list:SetPoint("BOTTOMLEFT")
     page.list:SetWidth(self.COLUMN)

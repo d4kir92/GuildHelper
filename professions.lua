@@ -71,6 +71,7 @@ function Professions:AcquireRow(panel, slot, step)
             if button.onClick then button.onClick(button.entryKey) end
         end)
     end
+    if panel.maxLines then row.text:SetMaxLines(panel.maxLines) end
     row:SetHeight(step - 2)
     row.text:SetPoint("LEFT", 8, 0)
     row.text:SetPoint("RIGHT", -8, 0)
@@ -240,7 +241,7 @@ function Professions:RenderVisibleRows(panel)
 end
 
 function Professions:ShowRows(panel, entries, onClick, selected, splits)
-    local step = panel.readOnly and 36 or 30
+    local step = panel.rowStep or (panel.readOnly and 36 or 30)
     local width = panel.fitText and panel.body:GetWidth()
     panel.separators = panel.separators or {}
     if not width then
