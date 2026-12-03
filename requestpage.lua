@@ -57,24 +57,32 @@ function Requests:Matches(row)
 end
 
 function Requests:ItemFromText(text)
+    if text == "" then return end
     local getInstant = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
-    if not getInstant or text == "" then return end
-    local id = getInstant(text)
+    local id = getInstant and getInstant(text)
+    if id then return id end
+    local getInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
+    local link = getInfo and select(2, getInfo(text))
 
-    return id
+    return link and tonumber(link:match("item:(%d+)"))
+end
+
+function Requests:ApplyDraftItem(id)
+    local draft = self.draft
+    if not draft then return end
+    draft.item = id or 0
+    local getInstant = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
+    local classID = id and getInstant and select(6, getInstant(id))
+    local category = classID and self.ITEMCLASSES[classID]
+    if category then draft.category = category end
+    self:RenderForm()
 end
 
 function Requests:SetDraftItem(id)
     local draft, page = self.draft, self.page
     if not draft or not page or type(id) ~= "number" then return end
-    draft.item = id
-    page.itemBox:SetText(Recipes:ItemName(id))
     page.itemBox:ClearFocus()
-    local getInstant = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
-    local classID = getInstant and select(6, getInstant(id))
-    local category = classID and self.ITEMCLASSES[classID]
-    if category then draft.category = category end
-    self:RenderForm()
+    self:ApplyDraftItem(id)
 end
 
 function Requests:TakeCursorItem()
@@ -112,14 +120,12 @@ function Requests:Submit()
     local function coins(box, limit) return min(limit, max(0, floor(tonumber(box:GetText()) or 0))) end
     local gold = min(self.MAXMONEY, coins(page.gold, 999999) * 10000 + coins(page.silver, 99) * 100 + coins(page.copper, 99))
     local item = draft.item
-    if item == 0 and itemText ~= "" then
-        item = self:ItemFromText(itemText) or 0
-        if item == 0 then text = Groups:CleanText(text ~= "" and (itemText .. " - " .. text) or itemText, 120) end
-    end
-
+    if item == 0 and itemText ~= "" then item = self:ItemFromText(itemText) or 0 end
     if draft.category == "G" then
         item, quantity = 0, 1
         if gold < 1 then return page.error:SetText(GuildHelper:Trans("LID_REQ_ERROR_GOLD")) end
+    elseif item == 0 and itemText ~= "" then
+        return page.error:SetText(GuildHelper:Trans("LID_REQ_ERROR_ITEM"))
     elseif item == 0 and text == "" then
         return page.error:SetText(GuildHelper:Trans("LID_REQ_ERROR_EMPTY"))
     end
@@ -143,6 +149,10 @@ function Requests:RenderForm()
     local gold = draft.category == "G"
     page.itemBox:SetEnabled(not gold)
     page.itemBox:SetAlpha(gold and 0.5 or 1)
+    local item = not gold and draft.item > 0 and draft.item
+    page.itemIcon.icon:SetTexture(item and Recipes:MaterialIcon(item) or "Interface\\Icons\\INV_Misc_QuestionMark")
+    page.itemIcon:SetAlpha(item and 1 or 0.35)
+    if item and not page.itemBox:HasFocus() then page.itemBox:SetText(Recipes:ItemName(item)) end
     page.quantity:SetEnabled(not gold)
     page.quantity:SetAlpha(gold and 0.5 or 1)
 end
@@ -237,12 +247,18 @@ function Requests:RenderDetail(row, bucket)
 end
 
 function Requests:ListEntry(id, row)
-    local title, icon = self:Display(row)
-    local amount = row.item > 0 and format("%dx", row.quantity) or (row.gold > 0 and Orders:FormatTip(row.gold)) or nil
-    local tag = GuildHelper:Trans("LID_REQ_TAG_" .. row.mode)
+    local _, icon = self:Display(row)
+    local title
+    if row.item > 0 then
+        title = Recipes:ItemName(row.item)
+    elseif row.gold > 0 then
+        title = Orders:FormatTip(row.gold)
+    else
+        title = GuildHelper:Trans(self:CategoryLabel(row.category))
+    end
 
-    return {key = id, label = title, icon = icon, value = amount and (tag .. "  " .. amount) or tag, material = row.item > 0 and row.item or nil,
-        done = row.status ~= "O"}
+    return {key = id, label = title, sub = row.text ~= "" and row.text or nil, icon = icon, value = row.item > 0 and format("%dx", row.quantity) or nil,
+        valueTop = true, material = row.item > 0 and row.item or nil, done = row.status ~= "O"}
 end
 
 function Requests:Refresh()
@@ -345,11 +361,28 @@ function Requests:BuildForm(side)
         self:RenderForm()
     end)
     self:FormLabel(form, "LID_REQ_ITEM", -202)
+    local itemIcon = CreateFrame("Button", nil, form)
+    itemIcon:SetSize(28, 28)
+    itemIcon:SetPoint("TOPLEFT", 130, -195)
+    itemIcon.icon = itemIcon:CreateTexture(nil, "ARTWORK")
+    itemIcon.icon:SetAllPoints()
+    itemIcon.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    itemIcon:SetScript("OnClick", function() self:TakeCursorItem() end)
+    itemIcon:SetScript("OnReceiveDrag", function() self:TakeCursorItem() end)
+    itemIcon:SetScript("OnEnter", function(button)
+        local item = self.draft and self.draft.item or 0
+        if item <= 0 then return end
+        GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+        GameTooltip:SetItemByID(item)
+        GameTooltip:Show()
+    end)
+    itemIcon:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    page.itemIcon = itemIcon
     page.itemBox = Groups:CreateBox(form, 120)
-    page.itemBox:SetPoint("TOPLEFT", 130, -195)
+    page.itemBox:SetPoint("LEFT", itemIcon, "RIGHT", 6, 0)
     page.itemBox:SetPoint("RIGHT", -12, 0)
-    page.itemBox:SetScript("OnTextChanged", function(_, user)
-        if user and self.draft then self.draft.item = 0 end
+    page.itemBox:SetScript("OnTextChanged", function(box, user)
+        if user and self.draft then self:ApplyDraftItem(self:ItemFromText(strtrim(box:GetText() or ""))) end
     end)
     page.itemBox:SetScript("OnReceiveDrag", function() self:TakeCursorItem() end)
     page.itemBox:HookScript("OnMouseDown", function() self:TakeCursorItem() end)
@@ -484,7 +517,7 @@ function Requests:Build(content)
     new:SetScript("OnClick", function() self:NewDraft() end)
     local bottom = self:BuildFilters(page)
     page.list = Professions:CreateList(page)
-    page.list.rowStep, page.list.maxLines = 44, 2
+    page.list.rowStep = 40
     page.list:SetPoint("TOPLEFT", 0, bottom - 38)
     page.list:SetPoint("BOTTOMLEFT")
     page.list:SetWidth(self.COLUMN)

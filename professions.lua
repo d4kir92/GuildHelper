@@ -99,7 +99,7 @@ function Professions:PopulateRow(panel, row, entry, offset, width, step, onClick
             row.value = Theme:Text(row, 13, "text")
             row.value:SetJustifyH("RIGHT")
         end
-        row.value:SetPoint("RIGHT", -8, 0)
+        row.value:SetPoint("RIGHT", -8, entry.valueTop and lift or 0)
         row.value:SetText(entry.value)
     end
     if row.value then row.value:SetShown(entry.value ~= nil) end
