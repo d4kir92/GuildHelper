@@ -7,6 +7,7 @@ Requests.MODEFILTERS = {"all", "S", "V", "mine"}
 Requests.MODEFILTERLABELS = {all = "LID_FBALL", S = "LID_REQ_MODE_S", V = "LID_REQ_MODE_V", mine = "LID_REQ_MINE"}
 Requests.CATEGORYFILTERS = {"all", "M", "G", "A", "W", "X"}
 Requests.COLUMN = 360
+Requests.SUGGESTMAX = 8
 
 function Requests:CategoryLabel(category)
     return "LID_REQ_CAT_" .. category
@@ -59,12 +60,164 @@ end
 function Requests:ItemFromText(text)
     if text == "" then return end
     local getInstant = C_Item and C_Item.GetItemInfoInstant or GetItemInfoInstant
+    local number = tonumber(text:match("^#?(%d+)$") or text:match("item[:=](%d+)"))
+    if number then return getInstant and getInstant(number) and number or nil end
     local id = getInstant and getInstant(text)
     if id then return id end
     local getInfo = C_Item and C_Item.GetItemInfo or GetItemInfo
     local link = getInfo and select(2, getInfo(text))
 
     return link and tonumber(link:match("item:(%d+)"))
+end
+
+function Requests:ItemPool()
+    local now = GetTime()
+    if self.pool and now - self.poolTime < 30 then return self.pool end
+    local ids, seen = {}, {}
+    local function add(id)
+        if type(id) == "number" and id > 0 and not seen[id] then
+            seen[id] = true
+            tinsert(ids, id)
+        end
+    end
+
+    local getSlots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
+    local getID = C_Container and C_Container.GetContainerItemID or GetContainerItemID
+    if getSlots and getID then
+        for bag = -2, 12 do
+            for slot = 1, getSlots(bag) or 0 do add(getID(bag, slot)) end
+        end
+    end
+
+    for slot = 1, 19 do add(GetInventoryItemID("player", slot)) end
+    for _, output in pairs(GHTAB and GHTAB.RECIPEOUTPUTS or {}) do add(output) end
+    for id in pairs(Recipes.itemNames) do add(id) end
+    for _, data in pairs(GuildHelper.Sync:GetStore() or {}) do
+        for _, recipes in pairs(type(data) == "table" and type(data.recipes) == "table" and data.recipes or {}) do
+            for recipe, materials in pairs(recipes) do
+                add(Recipes:Output(recipe))
+                if type(materials) == "string" then
+                    for item in materials:gmatch("(%d+)%.%d+") do add(tonumber(item)) end
+                end
+            end
+        end
+    end
+
+    for recipe in pairs(GuildHelper.RecipeSkills or {}) do add(Recipes:Output(recipe)) end
+    for _, bucket in pairs(self:GetStore() or {}) do
+        if bucket.request then add(bucket.request.item) end
+    end
+
+    self.pool, self.poolTime = ids, now
+
+    return ids
+end
+
+function Requests:FindItems(query)
+    local starts, contains = {}, {}
+    for _, id in ipairs(self:ItemPool()) do
+        local name, loaded = Recipes:ItemName(id)
+        if loaded then
+            local at = strlower(name):find(query, 1, true)
+            if at == 1 then
+                tinsert(starts, {id = id, name = name})
+            elseif at then
+                tinsert(contains, {id = id, name = name})
+            end
+        end
+    end
+
+    local function byName(a, b) return a.name < b.name end
+    table.sort(starts, byName)
+    table.sort(contains, byName)
+    local result = {}
+    for _, group in ipairs({starts, contains}) do
+        for _, match in ipairs(group) do
+            if #result >= self.SUGGESTMAX then return result end
+            tinsert(result, match.id)
+        end
+    end
+
+    return result
+end
+
+function Requests:SuggestRow(index)
+    local list = self.page.suggest
+    local row = list.rows[index]
+    if row then return row end
+    row = CreateFrame("Button", nil, list)
+    row:SetHeight(24)
+    row:SetPoint("TOPLEFT", 4, -4 - (index - 1) * 24)
+    row:SetPoint("TOPRIGHT", -4, -4 - (index - 1) * 24)
+    row.hover = Theme:Fill(row:CreateTexture(nil, "BACKGROUND"), "hover")
+    row.hover:SetAllPoints()
+    row.hover:Hide()
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(18, 18)
+    row.icon:SetPoint("LEFT", 4, 0)
+    row.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    row.text = Theme:Text(row, 13, "text")
+    row.text:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+    row.text:SetPoint("RIGHT", -4, 0)
+    row.text:SetJustifyH("LEFT")
+    row.text:SetWordWrap(false)
+    row:SetScript("OnEnter", function(button) button.hover:Show() end)
+    row:SetScript("OnLeave", function(button) button.hover:Hide() end)
+    row:SetScript("OnClick", function(button) self:SetDraftItem(button.item) end)
+    list.rows[index] = row
+
+    return row
+end
+
+function Requests:UpdateSuggestions()
+    local page, draft = self.page, self.draft
+    local list = page and page.suggest
+    if not list then return end
+    local query = strlower(strtrim(page.itemBox:GetText() or ""))
+    if not draft or draft.category == "G" or not page.itemBox:HasFocus() or #query < 2 then return list:Hide() end
+    local matches = self:FindItems(query)
+    local direct = self:ItemFromText(strtrim(page.itemBox:GetText() or ""))
+    if direct then
+        for index = #matches, 1, -1 do
+            if matches[index] == direct then tremove(matches, index) end
+        end
+
+        tinsert(matches, 1, direct)
+        matches[self.SUGGESTMAX + 1] = nil
+    end
+
+    for index, id in ipairs(matches) do
+        local row = self:SuggestRow(index)
+        row.item = id
+        row.icon:SetTexture(Recipes:MaterialIcon(id))
+        row.text:SetText(Recipes:ItemName(id))
+        row:Show()
+    end
+
+    for index = #matches + 1, #list.rows do list.rows[index]:Hide() end
+    list:SetHeight(#matches * 24 + 8)
+    list:SetShown(#matches > 0)
+end
+
+function Requests:DraftGold()
+    local page = self.page
+    local function coins(box, limit) return min(limit, max(0, floor(tonumber(box:GetText()) or 0))) end
+
+    return min(self.MAXMONEY, coins(page.gold, 999999) * 10000 + coins(page.silver, 99) * 100 + coins(page.copper, 99))
+end
+
+function Requests:ValidateForm()
+    local page, draft = self.page, self.draft
+    if not page or not draft then return end
+    local valid
+    if draft.category == "G" then
+        valid = self:DraftGold() > 0
+    else
+        valid = draft.item > 0
+    end
+
+    page.submit:SetEnabled(valid)
+    page.submit:SetAlpha(valid and 1 or 0.45)
 end
 
 function Requests:ApplyDraftItem(id)
@@ -117,17 +270,14 @@ function Requests:Submit()
     local itemText = Groups:CleanText(page.itemBox:GetText(), 120)
     local text = Groups:CleanText(page.text:GetText(), 120)
     local quantity = min(self.MAXQUANTITY, max(1, floor(tonumber(page.quantity:GetText()) or 1)))
-    local function coins(box, limit) return min(limit, max(0, floor(tonumber(box:GetText()) or 0))) end
-    local gold = min(self.MAXMONEY, coins(page.gold, 999999) * 10000 + coins(page.silver, 99) * 100 + coins(page.copper, 99))
+    local gold = self:DraftGold()
     local item = draft.item
     if item == 0 and itemText ~= "" then item = self:ItemFromText(itemText) or 0 end
     if draft.category == "G" then
         item, quantity = 0, 1
         if gold < 1 then return page.error:SetText(GuildHelper:Trans("LID_REQ_ERROR_GOLD")) end
-    elseif item == 0 and itemText ~= "" then
+    elseif item == 0 then
         return page.error:SetText(GuildHelper:Trans("LID_REQ_ERROR_ITEM"))
-    elseif item == 0 and text == "" then
-        return page.error:SetText(GuildHelper:Trans("LID_REQ_ERROR_EMPTY"))
     end
 
     if self:CountOwnOpen() >= self.MAXOPEN then
@@ -155,6 +305,8 @@ function Requests:RenderForm()
     if item and not page.itemBox:HasFocus() then page.itemBox:SetText(Recipes:ItemName(item)) end
     page.quantity:SetEnabled(not gold)
     page.quantity:SetAlpha(gold and 0.5 or 1)
+    self:ValidateForm()
+    self:UpdateSuggestions()
 end
 
 function Requests:HelperNames(bucket)
@@ -328,6 +480,7 @@ function Requests:BuildMoney(form, y)
         end
 
         box:SetWidth(coin[2] == 6 and 70 or 36)
+        box:HookScript("OnTextChanged", function() self:ValidateForm() end)
         local icon = form:CreateTexture(nil, "ARTWORK")
         icon:SetSize(13, 13)
         icon:SetPoint("LEFT", box, "RIGHT", 3, 0)
@@ -386,6 +539,23 @@ function Requests:BuildForm(side)
     end)
     page.itemBox:SetScript("OnReceiveDrag", function() self:TakeCursorItem() end)
     page.itemBox:HookScript("OnMouseDown", function() self:TakeCursorItem() end)
+    page.itemBox:SetScript("OnEnterPressed", function(box)
+        local first = page.suggest:IsShown() and page.suggest.rows[1]
+        if first and first:IsShown() then return self:SetDraftItem(first.item) end
+        box:ClearFocus()
+    end)
+    page.itemBox:HookScript("OnEditFocusGained", function() self:UpdateSuggestions() end)
+    page.itemBox:HookScript("OnEditFocusLost", function()
+        if not page.suggest:IsMouseOver() then page.suggest:Hide() end
+    end)
+    page.suggest = CreateFrame("Frame", nil, form)
+    page.suggest:SetPoint("TOPLEFT", page.itemBox, "BOTTOMLEFT", 0, -2)
+    page.suggest:SetPoint("TOPRIGHT", page.itemBox, "BOTTOMRIGHT", 0, -2)
+    page.suggest:SetFrameLevel(form:GetFrameLevel() + 30)
+    page.suggest:EnableMouse(true)
+    Theme:Panel(page.suggest, "panel", "border", 6)
+    page.suggest.rows = {}
+    page.suggest:Hide()
     local hint = Theme:Text(form, 11, "muted")
     hint:SetPoint("TOPLEFT", 130, -226)
     hint:SetPoint("RIGHT", -12, 0)
@@ -408,6 +578,7 @@ function Requests:BuildForm(side)
     page.error:SetJustifyH("LEFT")
     page.error:SetWordWrap(true)
     local submit = Members:CreateButton(form, "LID_REQ_SUBMIT", true)
+    page.submit = submit
     submit:SetPoint("BOTTOMLEFT", 12, 12)
     submit:SetWidth(170)
     submit:SetScript("OnClick", function() self:Submit() end)
