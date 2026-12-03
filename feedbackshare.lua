@@ -4,7 +4,8 @@ GuildHelper.FeedbackShare = Share
 Share.PREFIX = "GHFeedShare"
 Share.CHANNEL = "GuildHelperDev"
 Share.PASSWORD = "ghfs7311"
-Share.DEVELOPERS = {"Dakir Klaue-CAMWOWEU5Realm1PvE", "Dakir Flitzhuf-CAMWOWEU4Realm10RP", "Xira Mondwächter-CAMWOWEU4Realm4PvP"}
+Share.DEVELOPERS = {"Dakir Klaue-CAMWOWEU5Realm1PvE", "Dakir Flitzhuf-CAMWOWEU4Realm10RP", "Dakir Flitzhuf-CAMWOWEU5Realm10RP", "Xira Mondwächter-CAMWOWEU4Realm4PvP"}
+Share.DEVELOPERGUIDS = {["Player-6855-0014A410"] = "Dakir Klaue", ["Player-6944-001833C7"] = "Dakir Flitzhuf", ["Player-6938-011B4142"] = "Xira Mondwächter"}
 Share.COOLDOWN = 60
 Share.STAY = 300
 Share.ANSWERAGAIN = 600
@@ -42,17 +43,34 @@ function Share:GetOwnFaction()
     return ""
 end
 
+function Share:GetServerID(guid)
+    if type(guid) ~= "string" or not GuildHelper:CanAccessValue(guid) then return nil end
+
+    return guid:match("^Player%-(%d+)%-")
+end
+
 function Share:GetChannelName()
     if not GuildHelper:IsForever() then return self.CHANNEL end
-    local realm = self:GetOwnRealm():gsub("^CAMWOW", ""):gsub("[^%w]", "")
+    local realm = self:GetServerID(UnitGUID("player")) or self:GetOwnRealm():gsub("^CAMWOW", ""):gsub("[^%w]", "")
     if realm == "" then return nil end
 
     return strsub("GHDev" .. realm, 1, 31)
 end
 
+function Share:IsDeveloperOnOwnServer(short)
+    local server = self:GetServerID(UnitGUID("player"))
+    if server == nil then return false end
+    for guid, developer in pairs(self.DEVELOPERGUIDS) do
+        if self:GetServerID(guid) == server and self:SplitName(developer) == short then return true end
+    end
+
+    return false
+end
+
 function Share:IsDeveloperName(name)
     local short, realm = self:SplitName(name)
     if short == nil then return false end
+    if realm == "" and self:IsDeveloperOnOwnServer(short) then return true end
     if realm == "" then realm = strlower(self:GetOwnRealm():gsub("%s", "")) end
     if realm == "" then return false end
     for _, developer in ipairs(self.DEVELOPERS) do
@@ -64,6 +82,8 @@ function Share:IsDeveloperName(name)
 end
 
 function Share:IsDeveloper()
+    local guid = UnitGUID("player")
+    if GuildHelper:CanAccessValue(guid) and guid and self.DEVELOPERGUIDS[guid] then return true end
     for _, developer in ipairs(self.DEVELOPERS) do
         if GuildHelper.Groups:IsSelfName(developer) then return true end
     end
