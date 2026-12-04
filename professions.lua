@@ -1047,7 +1047,7 @@ function Professions:Build(content)
     page.whisperAlt:HookScript("OnEnter", function(button)
         if not button.target then return end
         GameTooltip:SetOwner(button, "ANCHOR_TOP")
-        GameTooltip:SetText(format(GuildHelper:Trans("LID_WHISPERALTTIP"), page.member and page.member.short or "", button.target.short), 1, 1, 1, 1, true)
+        GameTooltip:SetText(format(GuildHelper:Trans("LID_WHISPERALTTIP"), page.member and page.member.short or "", Members:StatusName(button.target)), 1, 1, 1, 1, true)
         GameTooltip:Show()
     end)
     page.whisperAlt:HookScript("OnLeave", function() GameTooltip:Hide() end)

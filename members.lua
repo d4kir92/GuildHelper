@@ -415,7 +415,7 @@ function Members:Scan()
         ownKey = ownName and GuildHelper.Sync:GetKey(ownName)
     end
     for index = 1, total do
-        local name, rankName, rankIndex, level, className, zone, note, officerNote, online, _, classFile, _, _, _, _, _, guid = GetGuildRosterInfo(index)
+        local name, rankName, rankIndex, level, className, zone, note, officerNote, online, status, classFile, _, _, _, _, _, guid = GetGuildRosterInfo(index)
         if name then
             local short = self:ShortName(name)
             local member = {
@@ -432,6 +432,7 @@ function Members:Scan()
                 note = note or "",
                 officerNote = officerNote or "",
                 online = online and true or false,
+                status = self:ParseStatus(status),
                 guid = guid,
             }
 
@@ -490,11 +491,11 @@ function Members:RosterChanged()
     if not IsInGuild() then return #list > 0 end
     local count = 0
     for index = 1, GetNumGuildMembers() or 0 do
-        local name, _, rankIndex, level, _, zone, note, officerNote, online = GetGuildRosterInfo(index)
+        local name, _, rankIndex, level, _, zone, note, officerNote, online, status = GetGuildRosterInfo(index)
         if name then
             count = count + 1
             local member = list[count]
-            if not member or member.name ~= name or member.rankIndex ~= (rankIndex or 0) or member.level ~= (level or 0) or member.zone ~= (zone or "") or member.note ~= (note or "") or member.officerNote ~= (officerNote or "") or member.online ~= (online and true or false) then return true end
+            if not member or member.name ~= name or member.rankIndex ~= (rankIndex or 0) or member.level ~= (level or 0) or member.zone ~= (zone or "") or member.note ~= (note or "") or member.officerNote ~= (officerNote or "") or member.online ~= (online and true or false) or member.status ~= self:ParseStatus(status) then return true end
         end
     end
 
@@ -599,7 +600,7 @@ end
 function Members:NameWithTwitch(member, fallback)
     if not member then return fallback end
     local twitch = self:GetTwitchName(member)
-    return twitch and twitch ~= "" and (member.short .. " (" .. twitch .. ")") or member.short
+    return self:StatusName(member, twitch and twitch ~= "" and (member.short .. " (" .. twitch .. ")") or member.short)
 end
 
 function Members:GetSortValue(member, key)
@@ -1631,7 +1632,7 @@ function Members:ShowTooltip(row)
     local layer = GuildHelper.Layer:GetTooltipLine(member)
     local r, g, b = self:GetClassColor(member)
     GameTooltip:SetOwner(row, "ANCHOR_CURSOR")
-    GameTooltip:AddLine(member.short, r, g, b)
+    GameTooltip:AddLine(self:StatusName(member), r, g, b)
     if member.level then GameTooltip:AddDoubleLine(LEVEL, member.level, 0.7, 0.7, 0.7, 1, 1, 1) end
     if member.className and member.className ~= "" then GameTooltip:AddDoubleLine(CLASS, member.className, 0.7, 0.7, 0.7, r, g, b) end
     if member.rank and member.rank ~= "" then GameTooltip:AddDoubleLine(GuildHelper:Trans("LID_RANK"), member.rank, 0.7, 0.7, 0.7, 1, 1, 1) end
@@ -1698,7 +1699,7 @@ function Members:OpenPlayerMenu(member, anchor)
     local own = self:IsSelf(member)
     local r, g, b = self:GetClassColor(member)
     local options = {
-        {label = member.short, header = true, color = {r = r, g = g, b = b}},
+        {label = self:StatusName(member), header = true, color = {r = r, g = g, b = b}},
         {label = GuildHelper:Trans(self:GetInviteLabel()), value = "invite", disabled = own or not member.online},
         {label = GuildHelper:Trans("LID_WHISPER"), value = "whisper", disabled = own},
         {label = GuildHelper:Trans("LID_PROFESSIONS"), value = "professions"}
@@ -1948,7 +1949,7 @@ function Members:FillRow(row, member, store)
     local dataArg = data or false
     local shown = self.COLUMNSHOWN
     self:FillAvatar(row.avatar, member, data, r, g, b)
-    row.name:SetText(member.short)
+    row.name:SetText(self:StatusName(member))
     row.name:SetTextColor(r, g, b)
     local tag = ""
     if not shown.isMain then
@@ -2555,10 +2556,33 @@ function Members:Invite(member)
     self:InviteName(member.name)
 end
 
+Members.STATUSICONS = {"Interface\\FriendsFrame\\StatusIcon-Away", "Interface\\FriendsFrame\\StatusIcon-DnD"}
+
+function Members:ParseStatus(status)
+    if status == nil or not GuildHelper:CanAccessValue(status) then return 0 end
+    if status == 1 or status == 2 then return status end
+    if type(status) == "string" then
+        if status == CHAT_FLAG_AFK or status == "<AFK>" then return 1 end
+        if status == CHAT_FLAG_DND or status == "<DND>" then return 2 end
+    end
+
+    return 0
+end
+
+function Members:StatusIcon(member)
+    local texture = member and member.online and self.STATUSICONS[member.status]
+
+    return texture and ("|T" .. texture .. ":0|t") or ""
+end
+
+function Members:StatusName(member, name)
+    return self:StatusIcon(member) .. (name or member and member.short or "")
+end
+
 function Members:ColoredName(member)
     local r, g, b = self:GetClassColor(member)
 
-    return format("|cff%02x%02x%02x%s|r", r * 255, g * 255, b * 255, member.short)
+    return self:StatusIcon(member) .. format("|cff%02x%02x%02x%s|r", r * 255, g * 255, b * 255, member.short)
 end
 
 function Members:UpdateDetailThumb()
@@ -2608,7 +2632,7 @@ function Members:UpdateDetail()
     local r, g, b = self:GetClassColor(member)
     local data = self:GetData(member)
     self:FillAvatar(detail.avatar, member, data, r, g, b)
-    detail.name:SetText(member.short)
+    detail.name:SetText(self:StatusName(member))
     detail.name:SetTextColor(r, g, b)
     detail.sub:SetText(GuildHelper:Trans("LID_CLASSLEVEL", nil, member.className, member.level))
     local showIlvl = self:ShowItemLevel()

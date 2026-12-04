@@ -575,7 +575,7 @@ function Dashboard:UpdateZones()
         table.sort(zones[zone], function(a, b) return a.key < b.key end)
         for _, member in ipairs(zones[zone]) do
             index = index + 1
-            self:SetLine(self.zones, index, member.short, format("%d · %s", member.level, member.rank), member)
+            self:SetLine(self.zones, index, Members:StatusName(member), format("%d · %s", member.level, member.rank), member)
         end
     end
 

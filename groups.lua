@@ -2080,7 +2080,7 @@ function Groups:RefreshRequests(entry)
         local label = applicant.name
         if member then
             local r, g, b = GuildHelper.Members:GetClassColor(member)
-            label = self:LevelTag(member.level, member) .. format("|cff%02x%02x%02x", r * 255, g * 255, b * 255) .. label .. "|r"
+            label = self:LevelTag(member.level, member) .. GuildHelper.Members:StatusIcon(member) .. format("|cff%02x%02x%02x", r * 255, g * 255, b * 255) .. label .. "|r"
         end
         row.text:SetText(label .. details)
 

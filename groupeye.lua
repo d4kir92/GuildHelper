@@ -45,7 +45,7 @@ function Eye:ShowTooltip(tooltip)
             local r, g, b = 1, 1, 1
             if member then r, g, b = GuildHelper.Members:GetClassColor(member) end
             local status = applicant.accepted and GuildHelper:Trans("LID_GROUPACCEPTED") or ""
-            tooltip:AddDoubleLine(applicant.name or "?", status, r, g, b, 0.3, 0.9, 0.3)
+            tooltip:AddDoubleLine(GuildHelper.Members:StatusName(member, applicant.name or "?"), status, r, g, b, 0.3, 0.9, 0.3)
         end
     end
 

@@ -329,7 +329,7 @@ function MyChars:FillRow(row, char, store)
     local cells = row.cells
     local r, g, b = Members:GetClassColor(member)
     Members:FillAvatar(row.avatar, member, data, r, g, b)
-    cells.name:SetText(member.short)
+    cells.name:SetText(Members:StatusName(member))
     cells.name:SetTextColor(r, g, b)
     cells.level:SetText(member.level)
     cells.ilvl:SetText(Members:GetItemLevel(member, dataArg) or "–")
