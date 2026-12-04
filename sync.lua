@@ -10,6 +10,7 @@ Sync.BURST = 1
 Sync.MAXTRIES = 20
 Sync.tokens = Sync.BURST
 Sync.queue = {}
+Sync.sent = {}
 Sync.pump = CreateFrame("Frame")
 Sync.pumpTimer = false
 Sync.EMPTYPROFS = {}
@@ -491,21 +492,31 @@ function Sync:ShareAccountMain(shortName)
     return changed
 end
 
-function Sync:SendSpecs()
+function Sync:SendChanged(message, key, full)
+    if not full and self.sent[key] == message then return end
+    self.sent[key] = message
+    self:Send(message, key)
+end
+
+function Sync:SendSpecs(full)
     GuildHelper.Specs:MigrateMain()
     local message = self:BuildSpecs()
     local name = self:GetOwnName()
     if name then self:ParseSpecs(name, message) end
+    local twitch = GuildHelper.Specs:GetTwitch()
     local entry = name and self:GetEntry(name)
-    if entry then entry.twitch = GuildHelper.Specs:GetTwitch() end
+    if entry then entry.twitch = twitch end
     self:Notify()
-    self:Send(message, "S")
-    self:Send("T~" .. GuildHelper.Specs:GetTwitch(), "T")
-    local main = GuildHelper.Specs:GetMainName()
-    self:Trace("Gespeicherter Main:", main or "(leer)", "Gilde:", self:GetGuildKey() or "(keine)")
-    self:Send("M~" .. (main or ""), "M")
+    local combined = message .. "~" .. twitch
+    if #combined <= 255 then
+        self:SendChanged(combined, "S", full)
+    else
+        self:SendChanged(message, "S", full)
+        self:SendChanged("T~" .. twitch, "T", full)
+    end
+    self:Trace("Gespeicherter Main:", GuildHelper.Specs:GetMainName() or "(leer)", "Gilde:", self:GetGuildKey() or "(keine)")
     GuildHelper.Specs:RecordCharacter()
-    self:SendAccount(true)
+    self:SendAccount(full)
 end
 
 function Sync:GetRosterKeys()
@@ -664,16 +675,16 @@ function Sync:Pump(elapsed)
     self:SchedulePump()
 end
 
-function Sync:SendAvatar()
+function Sync:SendAvatar(full)
     local sex = UnitSex("player")
     if not GuildHelper:CanAccessValues(sex) or (sex ~= 2 and sex ~= 3) then return end
     local _, race = UnitRace("player")
     if GuildHelper:CanAccessValues(race) and type(race) == "string" and race:match("^[A-Za-z]+$") and #race <= 32 then
         race = race:lower()
         self:Trace("Volksavatar senden:", race, sex)
-        self:Send(format("R~%s~%d", race, sex), "R")
+        self:SendChanged(format("R~%s~%d", race, sex), "R", full)
     else
-        self:Send(format("R~%d", sex), "R")
+        self:SendChanged(format("R~%d", sex), "R", full)
     end
 end
 
@@ -687,16 +698,18 @@ function Sync:SendInfo(force)
     end
 
     self.lastSend = now
+    local full = force or self.answerPending
+    self.answerPending = nil
     local message = self:BuildInfo()
     local name = self:GetOwnName()
     if name then self:Parse(name, message, true) end
-    self:Send(message, "I")
+    self:SendChanged(message, "I", full)
     if name and GuildHelper.Recipes then GuildHelper.Recipes:ReplayRemovals(self:GetData(name)) end
-    self:SendSpecs()
-    self:SendAvatar()
-    if GuildHelper.Layer then GuildHelper.Layer:Send(true) end
+    self:SendSpecs(full)
+    self:SendAvatar(full)
+    if GuildHelper.Layer then GuildHelper.Layer:Send(full) end
     local version = GuildHelper:GetVersion()
-    if type(version) == "string" and version ~= "" then self:Send("V~" .. version, "V") end
+    if type(version) == "string" and version ~= "" then self:SendChanged("V~" .. version, "V", full) end
     if GuildHelper.Bridge then GuildHelper.Bridge:SendMember() end
 end
 
@@ -822,8 +835,26 @@ function Sync:OnMessage(message, channel, sender)
         GuildHelper.Recipes:OnMessage(message, shortName)
     elseif kind == "Q" then
         if GuildHelper.Bridge then GuildHelper.Bridge:OnQuery() end
+        self.answerPending = true
         self:ScheduleInfo(max(0, self.ANSWER_THROTTLE - (GetTime() - self.lastSend)) + random(2, 12))
     end
+end
+
+function Sync:WatchChat()
+    if self.chatWatched then return end
+    self.chatWatched = true
+    if C_ChatInfo and C_ChatInfo.SendAddonMessage then
+        hooksecurefunc(C_ChatInfo, "SendAddonMessage", function(prefix, _, channel, target)
+            if Sync.debug then print("SEND", prefix, channel, target) end
+        end)
+    end
+
+    local frame = CreateFrame("Frame")
+    frame:RegisterEvent("CHAT_MSG_SYSTEM")
+    frame:SetScript("OnEvent", function(_, _, message)
+        if not Sync.debug or not GuildHelper:CanAccessValue(message) or type(message) ~= "string" then return end
+        print("RAW", format("%q", message))
+    end)
 end
 
 function Sync:Init()
@@ -831,8 +862,9 @@ function Sync:Init()
         Sync.debug = not Sync.debug
         print("[GuildHelper Sync]", Sync.debug and "Debug an" or "Debug aus")
         if Sync.debug then
-            Sync:SendSpecs()
-            Sync:SendAvatar()
+            Sync:WatchChat()
+            Sync:SendSpecs(true)
+            Sync:SendAvatar(true)
             Sync:Send("Q")
         end
     end)
@@ -864,6 +896,7 @@ function Sync:Init()
             if event == "PLAYER_GUILD_UPDATE" then
                 Sync.guildKeyCache.time = nil
                 Sync.lastAccount = nil
+                wipe(Sync.sent)
             end
             if event == "SKILL_LINES_CHANGED" then
                 Sync.ownProfCache, Sync.ownProfTime = nil, nil
