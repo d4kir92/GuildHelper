@@ -10,7 +10,7 @@ Bank.claims = {}
 Bank.queried = {}
 Bank.SLOTS = 98
 Bank.MAXTABS = 8
-Bank.MINVERSION = "0.9.4"
+Bank.MINVERSION = "0.9.16"
 
 function Bank:Identity()
     local guild = GuildHelper.Sync:GetGuildKey()
@@ -375,7 +375,7 @@ function Bank:OnMessage(message, channel, sender)
         local items = self:Decode(table.concat(pending.parts))
         self.pending[key] = nil
         if not items or (store.tabs[tab] and store.tabs[tab].stamp > stamp) then return end
-        store.tabs[tab] = {items = items, name = pending.name, stamp = stamp, public = pending.public, rank = rank, authorized = true}
+        store.tabs[tab] = {items = items, name = pending.name, stamp = stamp, public = pending.public, rank = rank, authorized = true, from = name}
         self:Debug("Tab", tab, "von", name, "gespeichert:", pending.public and "öffentlich" or "privat", "Rang", rank, "Zeitstempel", stamp)
         self:Refresh()
     end
@@ -427,11 +427,11 @@ end
 
 function Bank:ConfirmEmpty(tab, previous)
     if previous and not next(previous.items) then return true end
-    local current = GetCurrentGuildBankTab and GetCurrentGuildBankTab() == tab
-    if current and self.sessionItems[tab] then
-        self:Debug("Tab", tab, "leer: in dieser Sitzung geleert")
-        return true
+    if not self.sessionItems[tab] then
+        self:Debug("Tab", tab, "leer gelesen: in dieser Sitzung nie mit Gegenständen gesehen, wird nicht gesendet")
+        return false
     end
+    local current = GetCurrentGuildBankTab and GetCurrentGuildBankTab() == tab
     local frame = _G.GuildBankFrame
     if not current or not frame or not frame:IsShown() then
         self:Debug("Tab", tab, "leer gelesen: nicht bestätigt (Tab nicht im Standard-Bankfenster offen), wird nicht gesendet")
@@ -445,7 +445,7 @@ function Bank:ConfirmEmpty(tab, previous)
         return false
     end
     if GetTime() - first < 3 then return false end
-    self:Debug("Tab", tab, "leer bestätigt: zweimal leer im offenen Standard-Bankfenster")
+    self:Debug("Tab", tab, "leer bestätigt: in dieser Sitzung geleert, zweimal leer im offenen Standard-Bankfenster")
     return true
 end
 
@@ -556,7 +556,8 @@ function Bank:Refresh()
     local record = store.tabs[self.selected]
     local allowed = self:Allowed(self.selected)
     local status = self:IsLeader() and "LID_BANKNODATA" or "LID_BANKRELEASE"
-    self.status:SetText(record and allowed and format(GuildHelper:Trans("LID_BANKUPDATED"), date("%Y-%m-%d %H:%M", record.stamp))
+    local source = record and record.from and ("  ·  " .. GuildHelper.Members:ShortName(record.from)) or ""
+    self.status:SetText(record and allowed and (format(GuildHelper:Trans("LID_BANKUPDATED"), date("%Y-%m-%d %H:%M", record.stamp)) .. source)
         or GuildHelper:Trans(status))
     self.release:SetShown(self:IsLeader())
     GuildHelper.Theme:SetTrans(self.release.text, store.public[self.selected] and "LID_BANKPRIVATE" or "LID_BANKPUBLIC")
