@@ -176,7 +176,7 @@ function Settings:CreateCharacterPanel(content)
     self:CreateTwitchRow(panel)
     self:CreateMainCell(panel)
     self.specRows = {self:CreateSpecRow(panel, 1), self:CreateSpecRow(panel, 2)}
-    panel:SetScript("OnSizeChanged", function() Settings:LayoutCharacter() end)
+    panel:SetScript("OnSizeChanged", function() Settings:QueueLayoutCharacter() end)
 
     return panel
 end
@@ -205,6 +205,15 @@ function Settings:CreateMainCell(panel)
     sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -5)
     Theme:SetTrans(sub, "LID_MAINCHARDESC")
     self.mainCheck = check
+end
+
+function Settings:QueueLayoutCharacter()
+    if self.layoutQueued then return end
+    self.layoutQueued = true
+    C_Timer.After(0, function()
+        Settings.layoutQueued = nil
+        Settings:LayoutCharacter()
+    end)
 end
 
 function Settings:LayoutCharacter()
