@@ -1062,7 +1062,6 @@ events:SetScript("OnEvent", function(_, event)
     end)
 end)
 C_Timer.NewTicker(180, function()
-    Orders:Request()
     for key, packet in pairs(Orders.pending) do
         if GetTime() - packet.at > 120 then Orders.pending[key] = nil end
     end

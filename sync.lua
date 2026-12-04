@@ -3,7 +3,7 @@ local Sync = {}
 GuildHelper.Sync = Sync
 Sync.PREFIX = "GuildHelper"
 Sync.SEND_THROTTLE = 15
-Sync.ANSWER_THROTTLE = 120
+Sync.ANSWER_THROTTLE = 600
 Sync.lastSend = 0
 Sync.listeners = {}
 Sync.BURST = 1
@@ -827,6 +827,8 @@ function Sync:SendInfo(force)
     self.lastSend = now
     local full = force or self.answerPending
     self.answerPending = nil
+    local ownBundle = full and self.bundle == nil
+    if ownBundle then self.bundle = {} end
     local message = self:BuildInfo()
     local name = self:GetOwnName()
     if name then self:Parse(name, message, true) end
@@ -837,6 +839,7 @@ function Sync:SendInfo(force)
     if GuildHelper.Layer then GuildHelper.Layer:Send(full) end
     local version = GuildHelper:GetVersion()
     if type(version) == "string" and version ~= "" then self:SendChanged("V~" .. version, "V", full) end
+    if ownBundle then self:FlushBundle() end
     if GuildHelper.Bridge then GuildHelper.Bridge:SendMember() end
 end
 

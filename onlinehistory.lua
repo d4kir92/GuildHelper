@@ -10,7 +10,8 @@ local History = {
     REQUESTEVERY = 1800,
     FOLLOWUP = 150,
     ANSWERAGAIN = 120,
-    MAXANSWER = 60,
+    GLOBALANSWER = 180,
+    MAXANSWER = 12,
     active = {},
     answered = {},
     answerTo = {},
@@ -227,15 +228,18 @@ function History:OnRequest(sender, today, recent, old)
     today = tonumber(today)
     if not store or not today or abs(today - floor(self:Now() / self.DAY)) > 1 then return end
     local key = Sync:GetKey(sender)
-    if self.answered[key] and GetTime() - self.answered[key] < self.ANSWERAGAIN then return end
+    if (self.answered[key] and GetTime() - self.answered[key] < self.ANSWERAGAIN) or (self.lastAnswer and GetTime() - self.lastAnswer < self.GLOBALANSWER) then return end
     local mineRecent, mineOld = self:BuildDigests(store, today)
     if mineRecent == recent and mineOld == old then return end
     local token = {}
     self.answerTo[key] = token
-    C_Timer.After(random(3, 10), function()
+    C_Timer.After(random(3, 15), function()
         if History.answerTo[key] ~= token then return end
         History.answerTo[key] = nil
-        History.answered[key] = GetTime()
+        if History.lastAnswer and GetTime() - History.lastAnswer < History.GLOBALANSWER then return end
+        local now = GetTime()
+        History.answered[key] = now
+        History.lastAnswer = now
         History:Answer(key, today, recent, old)
     end)
 end
@@ -334,12 +338,12 @@ function History:OnMessage(message, sender)
     if kind == "HS~" then
         local requester, day, list = message:match("^HS~([^~]+)~(%d+)~(.*)$")
         if not requester then return end
-        self.answerTo[requester] = nil
+        wipe(self.answerTo)
         changed = self:ReadSlots(store, day, list)
     elseif kind == "HD~" then
         local requester, list = message:match("^HD~([^~]+)~(.*)$")
         if not requester then return end
-        self.answerTo[requester] = nil
+        wipe(self.answerTo)
         changed = self:ReadDays(store, list)
     end
 
