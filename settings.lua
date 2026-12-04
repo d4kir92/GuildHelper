@@ -831,12 +831,6 @@ Window:OnRebuild(function()
     Settings.mapPanel = nil
 end)
 
-Window:SetPageBuilder("chars", function(content, entry)
-    Window:CreatePageTitle(content, entry.label)
-    local panel = Settings:CreateCharacterPanel(content)
-    Window:BuildPlaceholder(content, entry, panel)
-    content.OnPageShow = function() Settings:UpdateCharacter() end
-end)
 Window:SetPageBuilder("settings", function(content) Settings:Build(content) end)
 
 Settings.events = CreateFrame("Frame")

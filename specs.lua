@@ -300,15 +300,19 @@ function Specs:RecordCharacter()
     if not guildKey or type(name) ~= "string" or name == "" or name:find("[~|,]") then return end
     local key = sync:GetKey(name)
     local all = self:GetAccountChars()
+    local moved
     for otherGuild, chars in pairs(all) do
         if otherGuild ~= guildKey then
+            moved = moved or chars[key]
             chars[key] = nil
             if not next(chars) then all[otherGuild] = nil end
         end
     end
 
     all[guildKey] = all[guildKey] or {}
-    all[guildKey][key] = {name = name, seen = time()}
+    local entry = all[guildKey][key] or moved or {}
+    entry.name, entry.seen = name, time()
+    all[guildKey][key] = entry
 end
 
 function Specs:GetAccountNames(inGuild)

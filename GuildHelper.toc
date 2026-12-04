@@ -80,6 +80,7 @@ requestpage.lua
 map.lua
 invite.lua
 settings.lua
+mychars.lua
 events.lua
 eventpage.lua
 eventicons.lua
