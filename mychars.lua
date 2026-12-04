@@ -242,6 +242,14 @@ function MyChars:FormatProfessions(data)
     return text
 end
 
+function MyChars:ToggleMain(member)
+    if member == nil then return end
+    local Specs = GuildHelper.Specs
+    Specs:SetMain(not Specs:IsMainName(member.name), member.name)
+    GuildHelper.Settings:Update()
+    self:Refresh()
+end
+
 function MyChars:CreateRow(index)
     local row = CreateFrame("Button", nil, self.child)
     row:SetHeight(self.ROWHEIGHT)
@@ -265,6 +273,10 @@ function MyChars:CreateRow(index)
     Theme:Round(row.badge, "onlineBg", 9)
     row.badge.text = Theme:Text(row.badge, 11, "online")
     row.badge.text:SetPoint("CENTER", row.badge, "CENTER", 0, 0)
+    row.mainCheck = GuildHelper.Settings:CreateCheck(row)
+    row.mainCheck:SetScript("OnClick", function() MyChars:ToggleMain(row.member) end)
+    row.mainCheck:SetScript("OnEnter", function() row:GetScript("OnEnter")(row) end)
+    row.mainCheck:SetScript("OnLeave", function() row:GetScript("OnLeave")(row) end)
     row:RegisterForClicks("AnyUp")
     row:SetScript("OnClick", function(sel, button)
         if sel.member == nil or button ~= "RightButton" then return end
@@ -290,7 +302,7 @@ end
 function MyChars:LayoutRow(row)
     local pos, width, shown = self.COLUMNX, self.COLUMNW, self.COLUMNSHOWN
     for key, cell in pairs(row.cells) do
-        local visible = shown[key] == true
+        local visible = shown[key] == true and key ~= "isMain"
         cell:SetShown(visible)
         if visible then
             local offset = key == "name" and 28 or 0
@@ -300,6 +312,9 @@ function MyChars:LayoutRow(row)
         end
     end
 
+    row.mainCheck:SetShown(shown.isMain == true)
+    row.mainCheck:ClearAllPoints()
+    row.mainCheck:SetPoint("LEFT", row, "LEFT", pos.isMain or 0, 0)
     row.avatar:ClearAllPoints()
     row.avatar:SetPoint("LEFT", row, "LEFT", pos.name or self.NAMEX, 0)
     row.badge:ClearAllPoints()
@@ -319,8 +334,7 @@ function MyChars:FillRow(row, char, store)
     cells.level:SetText(member.level)
     cells.ilvl:SetText(Members:GetItemLevel(member, dataArg) or "–")
     cells.zone:SetText(member.zone)
-    cells.isMain:SetText(Members:GetMainLabel(member))
-    Theme:SetKey(cells.isMain, member.declaredMain and "accent" or "muted")
+    row.mainCheck:SetChecked(GuildHelper.Specs:IsMainName(member.name))
     local specs = data and data.specs
     cells.mainSpec:SetText((specs and GuildHelper.Specs:FormatIcons(specs[1])) or "–")
     cells.secondSpec:SetText((specs and GuildHelper.Specs:FormatIcons(specs[2])) or "–")

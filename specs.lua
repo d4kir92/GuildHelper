@@ -264,22 +264,24 @@ function Specs:MigrateMain()
     return true
 end
 
-function Specs:IsMain()
+function Specs:IsMainName(name)
     local main = self:GetMainName()
 
-    local name = main and GuildHelper.Sync:GetOwnName()
-
-    return name ~= nil and GuildHelper.Sync:GetKey(main) == GuildHelper.Sync:GetKey(name)
+    return main ~= nil and name ~= nil and GuildHelper.Sync:GetKey(main) == GuildHelper.Sync:GetKey(name)
 end
 
-function Specs:SetMain(value)
+function Specs:IsMain()
+    return self:IsMainName(self:GetMainName() and GuildHelper.Sync:GetOwnName())
+end
+
+function Specs:SetMain(value, name)
     local key = GuildHelper.Sync:GetGuildKey()
     if key == nil then return end
+    name = name or GuildHelper.Sync:GetOwnName()
     if value then
-        local name = GuildHelper.Sync:GetOwnName()
         if not name then return end
         self:GetMains()[key] = name
-    elseif self:IsMain() then
+    elseif self:IsMainName(name) then
         self:GetMains()[key] = nil
     end
 
