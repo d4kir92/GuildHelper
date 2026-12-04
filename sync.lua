@@ -472,7 +472,23 @@ function Sync:ParseSpecs(shortName, message)
     self:Trace("S", shortName, "Main:", entry.main ~= "" and entry.main or "(leer)")
     entry.specs = specs
     if parts[#GuildHelper.Specs.SLOTS + 3] ~= nil then entry.twitch = parts[#GuildHelper.Specs.SLOTS + 3] end
-    self:Notify(entry.main ~= oldMain)
+    local shared = self:ShareAccountMain(shortName)
+    self:Notify(entry.main ~= oldMain or shared)
+end
+
+function Sync:ShareAccountMain(shortName)
+    local entry = self:GetData(shortName)
+    if entry == nil or entry.main == nil or type(entry.account) ~= "table" then return false end
+    local changed = false
+    for _, name in ipairs(entry.account) do
+        local other = self:GetData(name)
+        if other and other ~= entry and other.main ~= entry.main then
+            other.main = entry.main
+            changed = true
+        end
+    end
+
+    return changed
 end
 
 function Sync:SendSpecs()
@@ -511,7 +527,10 @@ function Sync:SendAccount(force)
     local names = GuildHelper.Specs:GetAccountNames(function(char) return roster[self:GetKey(char)] == true end)
     local name = self:GetOwnName()
     local entry = name and self:GetData(name)
-    if entry then entry.account = names end
+    if entry then
+        entry.account = names
+        if self:ShareAccountMain(name) then self:Notify(true) end
+    end
     local text = table.concat(names, ",")
     local changed = text ~= self.lastAccount
     self.lastAccount = text
@@ -763,7 +782,8 @@ function Sync:OnMessage(message, channel, sender)
             local changed = entry.main ~= newMain
             entry.main = newMain
             self:Trace("M empfangen:", shortName, "Main:", entry.main ~= "" and entry.main or "(leer)")
-            self:Notify(changed)
+            local shared = self:ShareAccountMain(shortName)
+            self:Notify(changed or shared)
         end
     elseif kind == "A" then
         local names = strsub(message, 2, 2) == "~" and GuildHelper.Specs:ParseAccountNames(strsub(message, 3))
@@ -771,7 +791,8 @@ function Sync:OnMessage(message, channel, sender)
         if entry then
             local changed = not self.SameList(entry.account, names)
             entry.account = names
-            self:Notify(changed)
+            local shared = self:ShareAccountMain(shortName)
+            self:Notify(changed or shared)
         end
     elseif kind == "R" then
         if #message > 36 then return end
