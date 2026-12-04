@@ -55,7 +55,8 @@ end
 
 function Settings:SetPill(pill, label, minWidth)
     Members:SetPillText(pill, label)
-    pill:SetWidth(max(minWidth or self.PILLWIDTH, pill:GetWidth()))
+    pill.naturalWidth = max(minWidth or self.PILLWIDTH, pill:GetWidth())
+    pill:SetWidth(pill.naturalWidth)
 end
 
 function Settings:CreateCheck(parent)
@@ -84,16 +85,63 @@ function Settings:CreateCheck(parent)
     return check
 end
 
-function Settings:CreateSpecRow(parent, y, slot)
+Settings.CELLTOP = 42
+Settings.CELLGAPX = 36
+Settings.CELLGAPY = 18
+Settings.CELLINSET = 18
+Settings.CELLLABEL = 24
+Settings.CONTROLMAX = 360
+function Settings:CreateCell(parent, measure)
+    local cell = CreateFrame("Frame", nil, parent)
+    cell:SetSize(1, 1)
+    cell.Measure = measure
+    tinsert(self.cells, cell)
+
+    return cell
+end
+
+function Settings:CreateCellTitle(cell, key)
+    local title = Theme:Text(cell, 14, "text")
+    title:SetPoint("TOPLEFT", cell, "TOPLEFT", 0, 0)
+    Theme:SetTrans(title, key)
+
+    return title
+end
+
+function Settings:CreateSpecRow(parent, slot)
     local Specs = GuildHelper.Specs
-    local spec = Members:CreateSelect(parent, "")
-    spec:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -18, y)
-    local role = Members:CreateSelect(parent, "")
-    role:SetPoint("TOPRIGHT", spec, "TOPLEFT", -8, 0)
-    local title = Theme:Text(parent, 14, "text")
-    title:SetPoint("LEFT", parent, "TOPLEFT", 18, y - 14)
-    title:SetPoint("RIGHT", role, "LEFT", -12, 0)
-    Theme:SetTrans(title, Specs.SLOTS[slot])
+    local cell
+    local title
+    local role
+    local spec
+    cell = self:CreateCell(parent, function()
+        local controls = (role.naturalWidth or role:GetWidth()) + 8 + (spec.naturalWidth or spec:GetWidth())
+
+        return max(title:GetStringWidth(), controls), Settings.CELLLABEL + max(role:GetHeight(), spec:GetHeight())
+    end)
+
+    cell.Fit = function(_, width)
+        local roleWidth = role.naturalWidth or role:GetWidth()
+        local specWidth = spec.naturalWidth or spec:GetWidth()
+        local half = floor((width - 8) / 2)
+        if half >= roleWidth and half >= specWidth then
+            role:SetWidth(half)
+            spec:SetWidth(width - 8 - half)
+
+            return
+        end
+
+        local extra = max(0, width - 8 - roleWidth - specWidth)
+        local roleExtra = floor(extra / 2)
+        role:SetWidth(roleWidth + roleExtra)
+        spec:SetWidth(specWidth + extra - roleExtra)
+    end
+
+    title = self:CreateCellTitle(cell, Specs.SLOTS[slot])
+    role = Members:CreateSelect(cell, "")
+    role:SetPoint("TOPLEFT", cell, "TOPLEFT", 0, -self.CELLLABEL)
+    spec = Members:CreateSelect(cell, "")
+    spec:SetPoint("LEFT", role, "RIGHT", 8, 0)
     role:SetScript("OnClick", function(sel)
         Members:OpenMenu(sel, Specs:GetRoleOptions(), Specs:GetOwn()[slot].role, function(value)
             Specs:SetOwn(slot, "role", value)
@@ -117,34 +165,81 @@ end
 function Settings:CreateCharacterPanel(content)
     local panel = CreateFrame("Frame", nil, content)
     panel:SetPoint("TOPLEFT", content, "TOPLEFT", Window.PADDING, -76)
-    panel:SetSize(self.WIDTH, 236)
+    panel:SetPoint("TOPRIGHT", content, "TOPRIGHT", -Window.MARGIN, -76)
+    panel:SetHeight(120)
     Theme:Panel(panel, "panel", "border", 9)
+    self.characterPanel = panel
+    self.cells = {}
     local header = Theme:Text(panel, 11, "muted")
-    header:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -16)
+    header:SetPoint("TOPLEFT", panel, "TOPLEFT", self.CELLINSET, -16)
     Theme:SetTrans(header, "LID_CHARACTER", true)
-    self.mainCheck = self:CreateCheck(panel)
-    self.mainCheck:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -42)
-    self.mainCheck:SetScript("OnClick", function()
+    self:CreateTwitchRow(panel)
+    self:CreateMainCell(panel)
+    self.specRows = {self:CreateSpecRow(panel, 1), self:CreateSpecRow(panel, 2)}
+    panel:SetScript("OnSizeChanged", function() Settings:LayoutCharacter() end)
+
+    return panel
+end
+
+function Settings:CreateMainCell(panel)
+    local check
+    local title
+    local sub
+    local cell = self:CreateCell(panel, function()
+        local textX = check:GetWidth() + 8
+
+        return textX + max(title:GetStringWidth(), sub:GetStringWidth()), max(check:GetHeight(), title:GetStringHeight() + 5 + sub:GetStringHeight())
+    end)
+
+    check = self:CreateCheck(cell)
+    check:SetPoint("TOPLEFT", cell, "TOPLEFT", -2, 0)
+    check:SetScript("OnClick", function()
         GuildHelper.Specs:SetMain(not GuildHelper.Specs:IsMain())
         Settings:Update()
     end)
 
-    local title = Theme:Text(panel, 14, "text")
-    title:SetPoint("TOPLEFT", panel, "TOPLEFT", 48, -42)
-    title:SetPoint("RIGHT", panel, "RIGHT", -18, 0)
+    title = Theme:Text(cell, 14, "text")
+    title:SetPoint("TOPLEFT", cell, "TOPLEFT", check:GetWidth() + 10, 0)
     Theme:SetTrans(title, "LID_MAINCHAR")
-    local sub = Theme:Text(panel, 12, "muted")
+    sub = Theme:Text(cell, 12, "muted")
     sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -5)
-    sub:SetPoint("RIGHT", panel, "RIGHT", -18, 0)
     Theme:SetTrans(sub, "LID_MAINCHARDESC")
-    local line = Theme:Line(panel, "divider")
-    line:SetHeight(1)
-    line:SetPoint("TOPLEFT", panel, "TOPLEFT", 1, -92)
-    line:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -1, -92)
-    self.specRows = {self:CreateSpecRow(panel, -108, 1), self:CreateSpecRow(panel, -148, 2)}
-    self:CreateTwitchRow(panel, -188)
+    self.mainCheck = check
+end
 
-    return panel
+function Settings:LayoutCharacter()
+    local panel = self.characterPanel
+    if not panel or not self.cells then return end
+    local width = panel:GetWidth()
+    if not width or width <= 0 then return end
+    local inset = self.CELLINSET
+    local count = #self.cells
+    if count == 0 then return end
+    local cellWidth = 1
+    local rowHeight = 1
+    for _, cell in ipairs(self.cells) do
+        local w, h = cell:Measure()
+        cellWidth = max(cellWidth, ceil(w))
+        rowHeight = max(rowHeight, ceil(h))
+    end
+
+    local avail = width - inset * 2
+    local maxCols = min(count, max(1, floor((avail + self.CELLGAPX) / (cellWidth + self.CELLGAPX))))
+    local rows = ceil(count / maxCols)
+    local cols = ceil(count / rows)
+    local colWidth = max(cellWidth, floor((avail - (cols - 1) * self.CELLGAPX) / cols))
+    local controlWidth = min(colWidth, max(cellWidth, self.CONTROLMAX))
+    for index, cell in ipairs(self.cells) do
+        local col = (index - 1) % cols
+        local row = floor((index - 1) / cols)
+        cell:SetSize(colWidth, rowHeight)
+        cell:ClearAllPoints()
+        cell:SetPoint("TOPLEFT", panel, "TOPLEFT", inset + col * (colWidth + self.CELLGAPX), -self.CELLTOP - row * (rowHeight + self.CELLGAPY))
+        if cell.Fit then cell:Fit(controlWidth) end
+    end
+
+    local height = self.CELLTOP + rows * rowHeight + (rows - 1) * self.CELLGAPY + inset
+    if abs(panel:GetHeight() - height) > 0.5 then panel:SetHeight(height) end
 end
 
 function Settings:UpdateCharacter()
@@ -165,18 +260,31 @@ function Settings:UpdateCharacter()
     end
 
     if not self.twitchBox:HasFocus() then self.twitchBox:SetText(Specs:GetTwitch()) end
+    self:LayoutCharacter()
 end
 
-function Settings:CreateTwitchRow(parent, y)
+function Settings:CreateTwitchRow(parent)
     local box
+    local title
+    local cell = self:CreateCell(parent, function()
+        local offset = box.border and 0 or 6
+
+        return max(title:GetStringWidth(), offset + box.naturalWidth), Settings.CELLLABEL + box:GetHeight()
+    end)
+
+    cell.Fit = function(_, width) box:SetWidth(max(box.naturalWidth, width - (box.border and 0 or 6))) end
+
+    title = self:CreateCellTitle(cell, "LID_TWITCHNAME")
     if Theme:IsNative() then
-        box = Theme:FlatNative(CreateFrame("EditBox", nil, parent, "InputBoxTemplate"))
+        box = Theme:FlatNative(CreateFrame("EditBox", nil, cell, "InputBoxTemplate"))
         box:SetSize(206, 24)
-        box:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -18, y - 2)
+        box.naturalWidth = 206
+        box:SetPoint("TOPLEFT", cell, "TOPLEFT", 6, -self.CELLLABEL)
     else
-        box = CreateFrame("EditBox", nil, parent)
+        box = CreateFrame("EditBox", nil, cell)
         box:SetSize(212, 28)
-        box:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -18, y)
+        box.naturalWidth = 212
+        box:SetPoint("TOPLEFT", cell, "TOPLEFT", 0, -self.CELLLABEL)
         box:SetTextInsets(10, 10, 0, 0)
         box.fill, box.border = Theme:Panel(box, "control", "border", 7)
         Theme:Track(box, "text", "text", 12.5)
@@ -197,10 +305,6 @@ function Settings:CreateTwitchRow(parent, y)
         sel:SetText(GuildHelper.Specs:GetTwitch())
     end)
 
-    local title = Theme:Text(parent, 14, "text")
-    title:SetPoint("LEFT", parent, "TOPLEFT", 18, y - 14)
-    title:SetPoint("RIGHT", box, "LEFT", -12, 0)
-    Theme:SetTrans(title, "LID_TWITCHNAME")
     self.twitchBox = box
 end
 
