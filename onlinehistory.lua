@@ -596,7 +596,7 @@ History.events = CreateFrame("Frame")
 History.events:RegisterEvent("PLAYER_LOGIN")
 History.events:SetScript("OnEvent", function()
     History.started = GetTime()
-    C_Timer.After(40, function() History:Request() end)
+    C_Timer.After(16, function() History:Request() end)
     C_Timer.NewTicker(60, function()
         History:Sample()
         local since = History.lastRequest and GetTime() - History.lastRequest

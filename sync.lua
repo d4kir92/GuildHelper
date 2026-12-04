@@ -11,6 +11,8 @@ Sync.MAXTRIES = 20
 Sync.tokens = Sync.BURST
 Sync.queue = {}
 Sync.sent = {}
+Sync.muted = {}
+Sync.stats = {}
 Sync.pump = CreateFrame("Frame")
 Sync.pumpTimer = false
 Sync.EMPTYPROFS = {}
@@ -562,8 +564,100 @@ function Sync:Parse(shortName, message, own)
     self:Store(shortName, tonumber(parts[2]), professions, own)
 end
 
+Sync.BUNDLEDELAY = 21
+Sync.BUNDLEVERSION = {0, 9, 14}
+function Sync:GetBundleCode(prefix)
+    if prefix == self.PREFIX then return "" end
+    if GuildHelper.Feedback and prefix == GuildHelper.Feedback.PREFIX then return "FB:" end
+
+    return nil
+end
+
+function Sync:AddBundlePart(message, key, prefix, guild)
+    local code = self:GetBundleCode(prefix)
+    if code == nil or message:find("^", 1, true) or #code + #message > 250 then return false end
+    for _, part in ipairs(self.bundle) do
+        if part.prefix == prefix and part.guild == guild and ((key and part.key == key) or part.message == message) then
+            part.message = message
+
+            return true
+        end
+    end
+
+    tinsert(self.bundle, {message = message, key = key, prefix = prefix, guild = guild})
+
+    return true
+end
+
+function Sync:SupportsBundle(version)
+    local a, b, c = tostring(version):match("^(%d+)%.(%d+)%.(%d+)")
+    if a == nil then return false end
+    local parts = {tonumber(a), tonumber(b), tonumber(c)}
+    for index, required in ipairs(self.BUNDLEVERSION) do
+        if parts[index] ~= required then return parts[index] > required end
+    end
+
+    return true
+end
+
+function Sync:CanBundle()
+    if GuildHelper:GetConfig("SYNCFORCEBUNDLE", false) == true then return true end
+    local store = self:GetStore()
+    local total = GetNumGuildMembers() or 0
+    if store == nil or total == 0 then return false end
+    for index = 1, total do
+        local name, _, _, _, _, _, _, _, online = GetGuildRosterInfo(index)
+        if not GuildHelper:CanAccessValues(name, online) then return false end
+        local entry = online and type(name) == "string" and store[self:GetKey(name)]
+        if entry and entry.version and not self:SupportsBundle(entry.version) then return false end
+    end
+
+    return true
+end
+
+function Sync:FlushBundle()
+    local parts = self.bundle
+    self.bundle = nil
+    if parts == nil or #parts == 0 then return end
+    if #parts < 2 or not self:CanBundle() then
+        for _, part in ipairs(parts) do
+            self:Send(part.message, part.key, part.prefix, part.guild)
+        end
+
+        return
+    end
+
+    local guildKey = self:GetGuildKey()
+    local current = "QB"
+    for _, part in ipairs(parts) do
+        local category = self:GetCategory(part.prefix, part.message)
+        if (part.guild == nil or part.guild == guildKey) and not (category and self.muted[category]) then
+            local text = self:GetBundleCode(part.prefix) .. part.message
+            if #current + 1 + #text > 255 then
+                self:Send(current)
+                current = "QB"
+            end
+
+            current = current .. "^" .. text
+        end
+    end
+
+    if current ~= "QB" then self:Send(current) end
+end
+
+function Sync:OnBundle(message, channel, sender)
+    for part in strsub(message, 4):gmatch("[^%^]+") do
+        if strsub(part, 1, 3) == "FB:" then
+            if GuildHelper.Feedback then GuildHelper.Feedback:OnMessage(strsub(part, 4), channel, sender) end
+        elseif part ~= "QB" then
+            self:OnMessage(part, channel, sender)
+        end
+    end
+end
+
 function Sync:Send(message, key, prefix, guild, target)
     if (target == nil and not IsInGuild()) or type(message) ~= "string" or #message > 255 then return end
+    if self.bundle and target == nil and self:AddBundlePart(message, key, prefix or self.PREFIX, guild) then return end
     for _, item in ipairs(self.queue) do
         if item.guild == guild and item.target == target and item.prefix == (prefix or self.PREFIX) and ((key and item.key == key) or item.message == message) then
             item.message = message
@@ -605,9 +699,42 @@ function Sync:DropTarget(prefix, target)
     return dropped
 end
 
+Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", BR = "bridge", GR = "bridge", F = "groups"}
+Sync.CATEGORYKINDS = {I = "info", S = "specs", T = "specs", M = "specs", A = "account", R = "avatar", V = "version", L = "layer", H = "history", P = "recipes", Q = "query", O = "orders"}
+function Sync:GetCategory(prefix, message)
+    local map = GuildHelper.GuildMap
+    if map and prefix == map.prefix then return "map" end
+    if (GuildHelper.Feedback and prefix == GuildHelper.Feedback.PREFIX) or (GuildHelper.FeedbackShare and prefix == GuildHelper.FeedbackShare.PREFIX) then return "feedback" end
+    if GuildHelper.Bridge and prefix == GuildHelper.Bridge.PREFIX then return "bridge" end
+    if prefix ~= self.PREFIX then return nil end
+    if type(message) ~= "string" then return "unknown" end
+
+    return self.CATEGORYHEADS[message:match("^(%u+)") or ""] or self.CATEGORYKINDS[strsub(message, 1, 1)] or "unknown"
+end
+
+function Sync:SetMuted(category, muted)
+    self.muted[category] = muted and true or nil
+end
+
+function Sync:Count(category, field)
+    local stats = self.stats[category]
+    if stats == nil then
+        stats = {sent = 0, received = 0, empty = 0}
+        self.stats[category] = stats
+    end
+
+    stats[field] = stats[field] + 1
+end
+
 function Sync:Transmit(message, prefix, target)
     local ok, result = false, nil
     local channel = type(target) == "string" and "WHISPER" or (target and "CHANNEL" or "GUILD")
+    local category = self:GetCategory(prefix or self.PREFIX, message)
+    if channel == "GUILD" and category and self.muted[category] then
+        if self.debug then print("MUTED", prefix or self.PREFIX, channel) end
+
+        return true
+    end
     if C_ChatInfo and C_ChatInfo.SendAddonMessage then
         ok, result = pcall(C_ChatInfo.SendAddonMessage, prefix or self.PREFIX, message, channel, target)
     elseif SendAddonMessage then
@@ -735,6 +862,11 @@ function Sync:OnMessage(message, channel, sender)
         return
     end
     if channel ~= "GUILD" then return end
+    if strsub(message, 1, 3) == "QB^" then
+        self:OnBundle(message, channel, sender)
+
+        return
+    end
     if strsub(message, 1, 3) == "EV~" and GuildHelper.Events then
         GuildHelper.Events:OnMessage(message, sender)
 
@@ -833,36 +965,91 @@ function Sync:OnMessage(message, channel, sender)
         GuildHelper.History:OnMessage(message, sender)
     elseif kind == "P" and GuildHelper.Recipes then
         GuildHelper.Recipes:OnMessage(message, shortName)
-    elseif kind == "Q" then
+    elseif message == "Q" then
         if GuildHelper.Bridge then GuildHelper.Bridge:OnQuery() end
         self.answerPending = true
         self:ScheduleInfo(max(0, self.ANSWER_THROTTLE - (GetTime() - self.lastSend)) + random(2, 12))
     end
 end
 
+Sync.EMPTYWINDOW = 1.5
+function Sync:IsOwnSender(sender)
+    if self.ownKey == nil then
+        local name = self:GetOwnName()
+        self.ownKey = name and self:GetKey(name) or nil
+    end
+
+    return self.ownKey ~= nil and self:GetKey(sender) == self.ownKey
+end
+
 function Sync:WatchChat()
     if self.chatWatched then return end
     self.chatWatched = true
     if C_ChatInfo and C_ChatInfo.SendAddonMessage then
-        hooksecurefunc(C_ChatInfo, "SendAddonMessage", function(prefix, _, channel, target)
-            if Sync.debug then print("SEND", prefix, channel, target) end
+        hooksecurefunc(C_ChatInfo, "SendAddonMessage", function(prefix, message, channel, target)
+            if not GuildHelper:CanAccessValues(prefix, message, channel) or type(message) ~= "string" then return end
+            local category = Sync:GetCategory(prefix, message) or "addons"
+            Sync:Count(category, "sent")
+            Sync.lastAddonSend = {tostring(prefix), tostring(channel), GetTime(), strsub(message, 1, 16), category}
+            if Sync.debug then print("SEND", prefix, channel, target, strsub(message, 1, 16)) end
         end)
     end
 
     local frame = CreateFrame("Frame")
     frame:RegisterEvent("CHAT_MSG_SYSTEM")
-    frame:SetScript("OnEvent", function(_, _, message)
-        if not Sync.debug or not GuildHelper:CanAccessValue(message) or type(message) ~= "string" then return end
-        print("RAW", format("%q", message))
+    frame:RegisterEvent("CHAT_MSG_ADDON")
+    frame:SetScript("OnEvent", function(_, event, first, message, _, sender)
+        if event == "CHAT_MSG_ADDON" then
+            if not GuildHelper:CanAccessValues(first, message, sender) or type(sender) ~= "string" or Sync:IsOwnSender(sender) then return end
+            Sync:Count(Sync:GetCategory(first, message) or "addons", "received")
+
+            return
+        end
+
+        if not GuildHelper:CanAccessValue(first) or first ~= "" then
+            if Sync.debug and GuildHelper:CanAccessValue(first) and type(first) == "string" then print("RAW", format("%q", first)) end
+
+            return
+        end
+
+        if Sync.debug then print("RAW", "\"\"") end
+        Sync:OnEmptyLine()
     end)
 end
 
+function Sync:OnEmptyLine()
+    local last = self.lastAddonSend
+    local recent = last and GetTime() - last[3] <= self.EMPTYWINDOW
+    self:Count(recent and last[5] or "none", "empty")
+    if not self.reportEmpty and not self.debug then return end
+    if last then
+        print(format("|cffff8000[GuildHelper Sync] Leere Systemzeile!|r Letzte Addon-Nachricht: %s %s vor %.1f s: %s", last[1], last[2], GetTime() - last[3], last[4]))
+    else
+        print("|cffff8000[GuildHelper Sync] Leere Systemzeile!|r Keine Addon-Nachricht seit Start der Beobachtung")
+    end
+end
+
+function Sync:LoadMuted()
+    local muted = GuildHelper:GetConfig("SYNCMUTED", {})
+    if type(muted) ~= "table" then
+        muted = {}
+        GuildHelper:SetConfig("SYNCMUTED", muted)
+    end
+
+    self.muted = muted
+    local count = 0
+    for _ in pairs(muted) do count = count + 1 end
+    if count > 0 then print(format("|cffff8000[GuildHelper Sync]|r %d Nachrichtentyp(en) an die Gilde abgeschaltet (/ghmute)", count)) end
+end
+
 function Sync:Init()
+    self:LoadMuted()
+    self:WatchChat()
+    GuildHelper:AddSlash("ghmute", function() if GuildHelper.SyncDebug then GuildHelper.SyncDebug:Toggle() end end)
     GuildHelper:AddSlash("ghsyncdebug", function()
         Sync.debug = not Sync.debug
         print("[GuildHelper Sync]", Sync.debug and "Debug an" or "Debug aus")
         if Sync.debug then
-            Sync:WatchChat()
             Sync:SendSpecs(true)
             Sync:SendAvatar(true)
             Sync:Send("Q")
@@ -912,6 +1099,8 @@ function Sync:Init()
         end
     end)
 
+    self.bundle = {}
+    C_Timer.After(self.BUNDLEDELAY, function() Sync:FlushBundle() end)
     C_Timer.After(8, function()
         Sync:SendInfo(true)
         Sync:Send("Q")
