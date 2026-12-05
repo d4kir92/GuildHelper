@@ -1,5 +1,5 @@
 local _, GuildHelper = ...
-if GuildHelper.SetInstanceGroupPosEnabled == nil or GuildHelper.RegisterSharedSettings == nil then return end
+if GuildHelper.SetInstanceGroupPosEnabled == nil or GuildHelper.RegisterSharedSettings == nil or GuildHelper.IsInstancePositionAvailable == nil or not GuildHelper:IsInstancePositionAvailable() then return end
 local KEY = "INSTANCEGROUPPOS"
 function GuildHelper:IsInstanceGroupPosEnabled()
     return GuildHelper:GetConfig(KEY, true) ~= false
