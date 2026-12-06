@@ -2230,7 +2230,7 @@ function Groups:LayoutReservations(y, outdoor, canAdd)
         self.reserveChips[index]:Hide()
     end
 
-    return 34 + (#list > 0 and (row + 1) * 32 or 0)
+    return 40 + (#list > 0 and (row + 1) * 32 or 0)
 end
 
 function Groups:BuildForm(content)
