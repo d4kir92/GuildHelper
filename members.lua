@@ -1160,13 +1160,9 @@ function Members:RenderMenu()
                 if sel.header then return end
                 Members:PickMenuValue(sel.value)
             end)
-            button.box = button:CreateTexture(nil, "ARTWORK")
-            button.box:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
-            button.box:SetSize(22, 22)
-            button.box:SetPoint("RIGHT", button, "RIGHT", -4, 0)
-            button.check = button:CreateTexture(nil, "OVERLAY")
-            button.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
-            button.check:SetAllPoints(button.box)
+            button.box = GuildHelper.Settings:CreateCheck(button)
+            button.box:SetPoint("RIGHT", button, "RIGHT", -8, 0)
+            button.box:EnableMouse(false)
 
             menu.buttons[i] = button
         end
@@ -1202,7 +1198,7 @@ function Members:RenderMenu()
         end
         local checkable = menu.multi and not button.header
         button.box:SetShown(checkable)
-        button.check:SetShown(checkable and self:IsMenuSelected(option.value))
+        button.box:SetChecked(checkable and self:IsMenuSelected(option.value))
         button.text:SetPoint("RIGHT", button, "RIGHT", (counted or checkable) and -32 or -4, 0)
         if option.color then
             button.text:SetTextColor(option.color.r, option.color.g, option.color.b)
