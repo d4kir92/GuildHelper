@@ -2557,7 +2557,7 @@ function Groups:RefreshForm()
     local activity = draft.activity and activities.map[draft.activity]
     local pill = self.activityPill
     local texture = activity and activity.texture
-    local height = activity and (outdoor and 36 or 55) or pill.compactHeight
+    local height = outdoor and 36 or 55
     local extra = height - pill.compactHeight
     pill:SetHeight(height)
     pill.art:SetTexture(texture)
