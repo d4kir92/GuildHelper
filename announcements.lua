@@ -44,10 +44,62 @@ function Groups:AnnouncementText(entry)
         end
         return "[GuildHelper] " .. format(GuildHelper:Trans("LID_GROUPCHATLIVE", lang), table.concat(needs, " "), activity)
     end
-    local activity = self:CleanText(self:GetActivityName(entry), min(100, max(0, 255 - #compose(""))))
-    local text = compose(activity)
-    local note = self:CleanText(entry.note, max(0, 255 - #text - 2))
+    local note = self:CleanText(entry.note, 110)
+    local tail = note ~= "" and ": " .. note or ""
+    local text = compose(self:ChatActivityText(entry, max(0, 255 - #compose("") - #tail), lang))
+    note = self:CleanText(note, max(0, 255 - #text - 2))
     if note ~= "" then text = text .. ": " .. note end
+
+    return text
+end
+
+function Groups:ChatActivityLabels(entry)
+    local labels = {}
+    for _, key in ipairs(self:GetActivityKeys(entry)) do
+        local activity = self:GetActivity(key)
+        if not activity then return {self:GetActivityName(entry)} end
+        tinsert(labels, self:CleanText(activity.label, 255))
+    end
+    if #labels < 2 then return labels end
+
+    local prefix = labels[1]
+    for index = 2, #labels do
+        local label, size = labels[index], 0
+        while size < #prefix and size < #label and prefix:byte(size + 1) == label:byte(size + 1) do
+            size = size + 1
+        end
+        prefix = prefix:sub(1, size)
+    end
+
+    local cut = 0
+    local start = prefix:find(" - ", 1, true)
+    while start do
+        cut = start + 2
+        start = prefix:find(" - ", start + 1, true)
+    end
+    if cut == 0 then return labels end
+    for index = 2, #labels do
+        if #labels[index] <= cut then return labels end
+        labels[index] = labels[index]:sub(cut + 1)
+    end
+
+    return labels
+end
+
+function Groups:ChatActivityText(entry, room, lang)
+    local labels = self:ChatActivityLabels(entry)
+    local text = labels[1] or ""
+    if #text > room then return self:CleanText(text, room - 3) .. "..." end
+    for index = 2, #labels do
+        local candidate = text .. ", " .. labels[index]
+        local rest = #labels - index
+        local more = rest > 0 and " " .. format(GuildHelper:Trans("LID_GROUPCHATMORE", lang), rest) or ""
+        if #candidate + #more > room then
+            local suffix = " " .. format(GuildHelper:Trans("LID_GROUPCHATMORE", lang), #labels - index + 1)
+            return self:CleanText(text, room - #suffix) .. suffix
+        end
+        text = candidate
+    end
 
     return text
 end
@@ -62,6 +114,8 @@ function Groups:HasDraftChanges(entry)
     if not entry or not draft then return false end
     local activity = self:GetModeActivities(self.mode).map[draft.activity]
     if not activity or activity.value ~= entry.activity then return true end
+    if table.concat(self:GetDraftActivities(self.mode), ",") ~= table.concat(self:GetActivityKeys(entry), ",") then return true end
+    if self:ReservedSignature(draft.reserved) ~= self:ReservedSignature(entry.reserved) then return true end
     if self:CleanText(draft.note, 110) ~= (entry.note or "") then return true end
     if (draft.chatLanguage or GuildHelper:GetLanguage()) ~= (entry.chatLanguage or GuildHelper:GetLanguage()) then return true end
     if entry.kind == "L" then return draft.soloRole ~= entry.soloRole end

@@ -6,7 +6,9 @@ Groups.seen = {}
 Groups.sent = {}
 Groups.applySent = {}
 Groups.signupSnapshots = {}
+Groups.extraSnapshots = {}
 Groups.signupSerial = 0
+Groups.reserveRole = "DAMAGER"
 Groups.mode = "L"
 Groups.modes = {
     {value = "L", label = "LID_GROUPLIVE"},
@@ -44,6 +46,8 @@ Groups.PLANINTERVAL = 60
 Groups.KEEP = 3600
 Groups.DAYS = 14
 Groups.MAXPLANNED = 5
+Groups.MAXACTIVITIES = 6
+Groups.MAXRESERVED = 39
 Groups.CATEGORY = 2
 Groups.RAIDCATEGORY = 3
 Groups.raidSizes = {[10] = true, [20] = true, [25] = true, [30] = true, [40] = true}
@@ -148,6 +152,7 @@ function Groups:CheckGuild()
         self.sent = {}
         self.applySent = {}
         self.signupSnapshots = {}
+        self.extraSnapshots = {}
         self.selected = nil
         self.draft.P.editing, self.draft.S.editing = nil, nil
         self.lastQuery = nil
@@ -726,8 +731,209 @@ end
 
 function Groups:GetActivityName(entry)
     local activity = self:GetActivity(entry.activity)
+    if not activity then return entry.activityName or "?" end
+    if not entry.extra or #entry.extra == 0 then return activity.label end
+    local labels = {activity.label}
+    for _, key in ipairs(entry.extra) do
+        local extra = self:GetActivity(key)
+        if not extra then return entry.activityName or activity.label end
+        tinsert(labels, extra.label)
+    end
 
-    return activity and activity.label or entry.activityName or "?"
+    return table.concat(labels, ", ")
+end
+
+function Groups:GetActivityKeys(entry)
+    local keys = {entry.activity}
+    for _, key in ipairs(entry.extra or {}) do
+        tinsert(keys, key)
+    end
+
+    return keys
+end
+
+function Groups:GetDraftActivities(mode)
+    local draft = self.draft[mode]
+    if self:IsOutdoor(mode) then return {draft.activity} end
+    if type(draft.activities) ~= "table" or draft.activities[1] ~= draft.activity then
+        draft.activities = {draft.activity}
+    end
+
+    return draft.activities
+end
+
+function Groups:GetDraftActivityLabel(mode)
+    local map = self:GetModeActivities(mode).map
+    local labels = {}
+    for _, key in ipairs(self:GetDraftActivities(mode)) do
+        if map[key] then tinsert(labels, map[key].label) end
+    end
+
+    return #labels > 0 and table.concat(labels, ", ") or nil
+end
+
+function Groups:GetActivityMenu(mode)
+    local activities = self:GetModeActivities(mode)
+    local selected = {}
+    local keys = self:GetDraftActivities(mode)
+    for _, key in ipairs(keys) do
+        selected[key] = true
+    end
+
+    local primary = keys[1] and activities.map[keys[1]]
+    local full = #keys >= self.MAXACTIVITIES
+    local sized = primary and self:GetPageForMode(mode) == "raids"
+    if not full and not sized then return activities, selected end
+    local options = {map = activities.map, count = activities.count, cards = activities.cards}
+    for _, option in ipairs(activities) do
+        if option.header or selected[option.value] or (not full and option.size == primary.size) then
+            tinsert(options, option)
+        else
+            local copy = {}
+            for field, value in pairs(option) do
+                copy[field] = value
+            end
+
+            copy.disabled = true
+            tinsert(options, copy)
+        end
+    end
+
+    return options, selected
+end
+
+function Groups:ToggleDraftActivity(mode, value)
+    local activities = self:GetModeActivities(mode)
+    if not activities.map[value] then return end
+    local draft = self.draft[mode]
+    local keys = self:GetDraftActivities(mode)
+    local found
+    for index, key in ipairs(keys) do
+        if key == value then found = index end
+    end
+
+    if found then
+        table.remove(keys, found)
+    elseif #keys < self.MAXACTIVITIES then
+        tinsert(keys, value)
+    end
+
+    local previous = draft.activity
+    draft.activity = keys[1]
+    local primary = draft.activity and activities.map[draft.activity]
+    if mode == "S" and primary and previous ~= draft.activity then
+        local targets = self:GetRoleTargets(primary.size)
+        targets.DAMAGER = targets.DAMAGER - 1
+        local reserved = self:CountReserved(self:GetDraftReserved(draft))
+        for role, count in pairs(targets) do
+            draft[role] = max(0, count - (reserved[role] or 0))
+        end
+    end
+end
+
+function Groups:GetDraftReserved(draft)
+    if type(draft.reserved) ~= "table" then draft.reserved = {} end
+
+    return draft.reserved
+end
+
+function Groups:CopyReserved(list)
+    local copy = {}
+    for _, item in ipairs(list or {}) do
+        tinsert(copy, {name = item.name, role = item.role, took = item.took})
+    end
+
+    return #copy > 0 and copy or nil
+end
+
+function Groups:CountReserved(list)
+    local counts = {}
+    for _, item in ipairs(list or {}) do
+        counts[item.role] = (counts[item.role] or 0) + 1
+    end
+
+    return counts
+end
+
+function Groups:ReservedSignature(list)
+    local records = {}
+    for _, item in ipairs(list or {}) do
+        tinsert(records, item.role .. "~" .. item.name)
+    end
+
+    return table.concat(records, "~")
+end
+
+function Groups:GetGroupNameKeys()
+    local keys = {}
+    for _, unit in ipairs(self:GetGroupUnits()) do
+        if UnitExists(unit) then
+            local name, realm = (UnitFullName or UnitName)(unit)
+            if GuildHelper:CanAccessValues(name, realm) and name and name ~= "" then
+                local key = self:Name((realm and realm ~= "") and (name .. "-" .. realm) or name)
+                if key then keys[key] = true end
+            end
+        end
+    end
+
+    return keys
+end
+
+function Groups:GetOpenReserved(list)
+    local open = {}
+    if not list or #list == 0 then return open end
+    local inGroup = self:GetGroupNameKeys()
+    for _, item in ipairs(list) do
+        if not inGroup[self:Name(item.name) or ""] then tinsert(open, item) end
+    end
+
+    return open
+end
+
+function Groups:PruneReserved(list)
+    if not list or #list == 0 then return false end
+    local inGroup = self:GetGroupNameKeys()
+    local changed = false
+    for index = #list, 1, -1 do
+        if inGroup[self:Name(list[index].name) or ""] then
+            table.remove(list, index)
+            changed = true
+        end
+    end
+
+    return changed
+end
+
+function Groups:AddReservation()
+    local mode = self.mode
+    local draft = self.draft[mode]
+    local name = self:CleanText(self.reserveBox:GetText(), 48)
+    local key = name ~= "" and self:Name(name)
+    if not key then return end
+    local list = self:GetDraftReserved(draft)
+    if #list >= self.MAXRESERVED then return end
+    for _, item in ipairs(list) do
+        if self:Name(item.name) == key then return end
+    end
+
+    local role = self:IsOutdoor(mode) and "DAMAGER" or self.reserveRole
+    local item = {name = name, role = role}
+    if self:IsPlanned(mode) and (draft[role] or 0) > 0 then
+        draft[role] = draft[role] - 1
+        item.took = true
+    end
+
+    tinsert(list, item)
+    self.reserveBox:SetText("")
+    self:Refresh()
+end
+
+function Groups:RemoveReservation(index)
+    local mode = self.mode
+    local draft = self.draft[mode]
+    local item = table.remove(self:GetDraftReserved(draft), index)
+    if item and item.took and self:IsPlanned(mode) then draft[item.role] = (draft[item.role] or 0) + 1 end
+    self:Refresh()
 end
 
 function Groups:GetGroupUnits()
@@ -809,7 +1015,7 @@ function Groups:GetRoleTargets(size)
     return needs
 end
 
-function Groups:GetLiveNeeds(size, soloRole)
+function Groups:GetLiveNeeds(size, soloRole, reserved)
     local needs = self:GetRoleTargets(size or 5)
     local loose = 0
     local units = self:GetGroupUnits()
@@ -826,6 +1032,14 @@ function Groups:GetLiveNeeds(size, soloRole)
         end
     end
 
+    for _, item in ipairs(self:GetOpenReserved(reserved)) do
+        if needs[item.role] and needs[item.role] > 0 then
+            needs[item.role] = needs[item.role] - 1
+        else
+            loose = loose + 1
+        end
+    end
+
     for _, role in ipairs({"DAMAGER", "HEALER", "TANK"}) do
         local used = min(loose, needs[role])
         needs[role] = needs[role] - used
@@ -835,12 +1049,12 @@ function Groups:GetLiveNeeds(size, soloRole)
     return needs
 end
 
-function Groups:GetRecruitmentNeeds(mode, activity, soloRole, key)
+function Groups:GetRecruitmentNeeds(mode, activity, soloRole, key, reserved)
     if self:IsOutdoor(mode) then
-        return {TANK = 0, HEALER = 0, DAMAGER = max(0, 5 - #self:GetGroupUnits())}
+        return {TANK = 0, HEALER = 0, DAMAGER = max(0, 5 - #self:GetGroupUnits() - #self:GetOpenReserved(reserved))}
     end
 
-    return self:GetLiveNeeds((activity and activity.size) or (key and self:GetRaidSize(key)), soloRole)
+    return self:GetLiveNeeds((activity and activity.size) or (key and self:GetRaidSize(key)), soloRole, reserved)
 end
 
 function Groups:Total(entry)
@@ -858,9 +1072,9 @@ end
 
 function Groups:GetSlots(entry)
     if entry.slots then return entry.slots end
-    local accepted, slots = self:CountAccepted(entry), {}
+    local accepted, reserved, slots = self:CountAccepted(entry), self:CountReserved(entry.reserved), {}
     for _, role in ipairs(GuildHelper.Specs.ROLES) do
-        slots[role.value] = (entry[role.value] or 0) + (accepted[role.value] or 0)
+        slots[role.value] = (entry[role.value] or 0) + (accepted[role.value] or 0) + (reserved[role.value] or 0)
     end
 
     return slots
@@ -869,9 +1083,9 @@ end
 function Groups:UpdatePlannedNeeds(entry)
     if entry.kind ~= "P" or not self:IsOwn(entry) then return end
     entry.slots = self:GetSlots(entry)
-    local accepted = self:CountAccepted(entry)
+    local accepted, reserved = self:CountAccepted(entry), self:CountReserved(entry.reserved)
     for _, role in ipairs(GuildHelper.Specs.ROLES) do
-        entry[role.value] = max(0, (entry.slots[role.value] or 0) - (accepted[role.value] or 0))
+        entry[role.value] = max(0, (entry.slots[role.value] or 0) - (accepted[role.value] or 0) - (reserved[role.value] or 0))
     end
 end
 
@@ -968,8 +1182,37 @@ function Groups:Broadcast(entry, syncSignups)
     local firstBroadcast = not self.sent[entry.key]
     self.sent[entry.key] = GetTime()
     self:Send(text .. "~" .. self:CleanText(entry.note, 252 - #text), "G" .. entry.id)
+    self:BroadcastExtra(entry, firstBroadcast or syncSignups)
     if firstBroadcast or syncSignups then self:BroadcastSignups(entry) end
     if entry.kind == "L" then self:BroadcastRoster(entry, firstBroadcast or syncSignups) end
+end
+
+function Groups:BroadcastExtra(entry, force)
+    local records = {}
+    for _, item in ipairs(entry.reserved or {}) do
+        tinsert(records, "~" .. item.role .. "~" .. item.name)
+    end
+
+    local extras = table.concat(entry.extra or {}, ",")
+    local signature = extras .. table.concat(records)
+    local previous = entry.extraSignature or ""
+    if (signature == "" and previous == "") or (not force and signature == previous) then return end
+    entry.extraSignature = signature
+    self.signupSerial = self.signupSerial + 1
+    local header = "X~" .. entry.id .. "~" .. self.signupSerial .. "~"
+    local chunks, payload = {}, "~" .. extras
+    for _, record in ipairs(records) do
+        if #header + 6 + #payload + #record > 240 then
+            tinsert(chunks, payload)
+            payload = "~"
+        end
+        payload = payload .. record
+    end
+
+    tinsert(chunks, payload)
+    for index, chunk in ipairs(chunks) do
+        self:Send(header .. index .. "~" .. #chunks .. chunk, "X" .. entry.id .. ":" .. index)
+    end
 end
 
 function Groups:BroadcastRoster(entry, force)
@@ -1043,12 +1286,12 @@ function Groups:Validate()
     if not activity then return false, self:IsOutdoor(self.mode) and "LID_GROUPCHOOSEACTIVITY" or "LID_GROUPCHOOSE" end
     if not self:IsPlanned(self.mode) then
         if not self:IsOutdoor(self.mode) and self:IsSolo() and not GuildHelper.Specs:GetRole(draft.soloRole) then return false, "LID_GROUPCHOOSEROLE" end
-        if self:Total(self:GetRecruitmentNeeds(self.mode, activity, draft.soloRole)) == 0 then return false, "LID_GROUPFULL" end
+        if self:Total(self:GetRecruitmentNeeds(self.mode, activity, draft.soloRole, nil, draft.reserved)) == 0 then return false, "LID_GROUPFULL" end
 
         return true, self:GetOwnLive(self.mode) and "LID_GROUPACTIVE" or "LID_GROUPDRAFT"
     end
 
-    local total = self:Total(draft)
+    local total = self:Total(draft) + #self:GetDraftReserved(draft)
     local limit = self.mode == "S" and activity.size - 1 or 39
     if total < 1 or total > limit then
         if self.mode == "S" then return false, "LID_RAIDLIMIT", limit end
@@ -1099,20 +1342,33 @@ function Groups:Publish()
         entry.soloRole = draft.soloRole
         entry.chatRepeatMinutes = draft.chatRepeatMinutes
     end
-    local counts = entry.kind == "L" and self:GetRecruitmentNeeds(self.mode, activity, entry.soloRole) or draft
+    entry.reserved = self:CopyReserved(draft.reserved)
+    local counts = entry.kind == "L" and self:GetRecruitmentNeeds(self.mode, activity, entry.soloRole, nil, entry.reserved) or draft
     for _, role in ipairs(GuildHelper.Specs.ROLES) do
         entry[role.value] = counts[role.value]
     end
     if entry.kind == "P" then
+        local reserved = self:CountReserved(entry.reserved)
         entry.slots = {}
         for _, role in ipairs(GuildHelper.Specs.ROLES) do
-            entry.slots[role.value] = counts[role.value] or 0
+            entry.slots[role.value] = (counts[role.value] or 0) + (reserved[role.value] or 0)
         end
         self:UpdatePlannedNeeds(entry)
     end
 
+    local activities = self:GetModeActivities(self.mode)
+    local extra, labels = {}, {activity.label}
+    for _, key in ipairs(self:GetDraftActivities(self.mode)) do
+        local option = activities.map[key]
+        if key ~= activity.value and option and option.size == activity.size and #extra < self.MAXACTIVITIES - 1 then
+            tinsert(extra, key)
+            tinsert(labels, option.label)
+        end
+    end
+
     entry.activity = activity.value
-    entry.activityName = self:CleanText(activity.label, (self:IsOutdoor(self.mode) or self:GetPageForMode(self.mode) == "raids") and 110 or 64)
+    entry.extra = #extra > 0 and extra or nil
+    entry.activityName = self:CleanText(table.concat(labels, ", "), 110)
     entry.note = self:CleanText(draft.note, 110)
     entry.when = planned and self:GetDraftTime() or 0
     self.selected = entry.key
@@ -1156,7 +1412,8 @@ function Groups:RestoreLiveEntry(entry, signupSerial)
     end
 
     local activity = self:GetActivity(entry.activity)
-    local needs = self:GetRecruitmentNeeds(mode, activity, entry.soloRole, entry.activity)
+    self:PruneReserved(entry.reserved)
+    local needs = self:GetRecruitmentNeeds(mode, activity, entry.soloRole, entry.activity, entry.reserved)
     if self:Total(needs) == 0 then return end
     for _, role in ipairs(GuildHelper.Specs.ROLES) do
         entry[role.value] = needs[role.value]
@@ -1166,6 +1423,9 @@ function Groups:RestoreLiveEntry(entry, signupSerial)
     self.live[entry.key] = entry
     local draft = self.draft[mode]
     draft.activity, draft.note, draft.soloRole = entry.activity, entry.note, entry.soloRole
+    draft.activities = self:GetActivityKeys(entry)
+    draft.reserved = self:CopyReserved(entry.reserved) or {}
+    entry.extraSignature = nil
     draft.chatLanguage = entry.chatLanguage
     draft.chatRepeatMinutes = entry.chatRepeatMinutes
     if self.mode == mode then
@@ -1259,7 +1519,7 @@ function Groups:ReadListing(owner, sender, parts)
     if not raidSize and not activity:match("^[adeqz]%d+$") then return false end
     local outdoor = self:IsOutdoor(self:GetActivityMode(activity))
     if outdoor and kind == "P" then return false end
-    local name = self:CleanText(parts[10], (outdoor or raidSize) and 110 or 64)
+    local name = self:CleanText(parts[10], 110)
     if name == "" then return false end
     local now = time()
     if kind == "P" and (when < now - self.KEEP or when > now + (self.DAYS + 1) * 86400) then return false end
@@ -1375,6 +1635,53 @@ function Groups:ReadSignupSnapshot(owner, parts)
     return true
 end
 
+function Groups:ReadExtraKeys(entry, text)
+    local keys, seen = {}, {[entry.activity] = true}
+    if text == "" then return keys end
+    if self:IsOutdoor(self:GetActivityMode(entry.activity)) then return nil end
+    local raidSize = self:GetRaidSize(entry.activity)
+    for key in (text .. ","):gmatch("([^,]*),") do
+        local valid = raidSize and self:GetRaidSize(key) == raidSize or (not raidSize and key:match("^[ade]%d+$"))
+        if not valid or seen[key] or #keys >= self.MAXACTIVITIES - 1 then return nil end
+        seen[key] = true
+        tinsert(keys, key)
+    end
+
+    return keys
+end
+
+function Groups:ReadExtra(owner, parts)
+    local entry = parts[3] and self:Find(owner .. "#" .. parts[3])
+    local serial, index, total = tonumber(parts[4]), tonumber(parts[5]), tonumber(parts[6])
+    if not entry or self:IsOwn(entry) or not serial or not index or not total or index < 1 or index > total or total > 20
+        or index ~= floor(index) or total ~= floor(total) or #parts < 7 or #parts % 2 ~= 1 then return false end
+    local snapshot = self.extraSnapshots[entry.key]
+    if index == 1 then
+        local extra = self:ReadExtraKeys(entry, parts[7])
+        if not extra then return false end
+        snapshot = {serial = serial, next = 1, total = total, extra = extra, reserved = {}, expires = GetTime() + self.TTL}
+        self.extraSnapshots[entry.key] = snapshot
+    end
+
+    if not snapshot or snapshot.serial ~= serial or snapshot.next ~= index or snapshot.total ~= total then return false end
+    for i = 8, #parts, 2 do
+        local role, name = parts[i], self:CleanText(parts[i + 1], 48)
+        if #snapshot.reserved >= self.MAXRESERVED or not GuildHelper.Specs:GetRole(role) or name == "" then
+            self.extraSnapshots[entry.key] = nil
+            return false
+        end
+        tinsert(snapshot.reserved, {role = role, name = name})
+    end
+
+    snapshot.next = index + 1
+    if index ~= total then return false end
+    entry.extra = #snapshot.extra > 0 and snapshot.extra or nil
+    entry.reserved = #snapshot.reserved > 0 and snapshot.reserved or nil
+    self.extraSnapshots[entry.key] = nil
+
+    return true
+end
+
 function Groups:ReadApplication(owner, sender, parts)
     local target, id = self:Name(parts[3]), parts[4]
     if not target or not id or not id:match("^%d+:%d+$") then return false end
@@ -1450,6 +1757,8 @@ function Groups:OnMessage(message, sender)
         changed = self:ReadSignupSnapshot(owner, parts)
     elseif command == "M" then
         changed = self:ReadRoster(owner, parts)
+    elseif command == "X" then
+        changed = self:ReadExtra(owner, parts)
     elseif command == "K" and #parts == 4 then
         local entry = self.live[owner .. "#" .. parts[3]]
         local leader = parts[4] ~= "" and self:Name(parts[4]) or nil
@@ -1469,7 +1778,12 @@ end
 
 function Groups:TickOwnLive(own, now)
     if self.dirty and (not self.rosterReadyAt or now >= self.rosterReadyAt) then
-        local needs = self:GetRecruitmentNeeds(self:GetListingMode(own), self:GetActivity(own.activity), own.soloRole, own.activity)
+        local mode = self:GetListingMode(own)
+        if self:PruneReserved(own.reserved) then
+            self:PruneReserved(self.draft[mode].reserved)
+            if own.reserved and #own.reserved == 0 then own.reserved = nil end
+        end
+        local needs = self:GetRecruitmentNeeds(mode, self:GetActivity(own.activity), own.soloRole, own.activity, own.reserved)
         if self:Total(needs) == 0 then
             self:Close(own)
 
@@ -1487,6 +1801,7 @@ function Groups:TickOwnLive(own, now)
         if changed then
             self:Broadcast(own)
         else
+            self:BroadcastExtra(own)
             self:BroadcastRoster(own)
         end
     end
@@ -1498,8 +1813,10 @@ function Groups:Tick()
     if not self:CheckGuild() then return end
     self:RestoreLiveAfterReload()
     local now, stamp = GetTime(), time()
-    for key, snapshot in pairs(self.signupSnapshots) do
-        if snapshot.expires <= now or not self:Find(key) then self.signupSnapshots[key] = nil end
+    for _, snapshots in ipairs({self.signupSnapshots, self.extraSnapshots}) do
+        for key, snapshot in pairs(snapshots) do
+            if snapshot.expires <= now or not self:Find(key) then snapshots[key] = nil end
+        end
     end
 
     for _, entry in pairs(self.live) do
@@ -1602,15 +1919,17 @@ end
 function Groups:LoadDraft(entry)
     local draft = self.draft[self:GetListingMode(entry)]
     draft.activity = entry.activity
+    draft.activities = self:GetActivityKeys(entry)
+    draft.reserved = self:CopyReserved(entry.reserved) or {}
     draft.note = entry.note or ""
     draft.chatLanguage = entry.chatLanguage or GuildHelper:GetLanguage()
     local stamp = date("*t", entry.when)
     draft.day = max(0, min(self.DAYS - 1, self:GetDayOffset(entry.when)))
     draft.hour = stamp.hour
     draft.minute = stamp.min - stamp.min % 5
-    local slots = self:GetSlots(entry)
+    local slots, reserved = self:GetSlots(entry), self:CountReserved(entry.reserved)
     for _, role in ipairs(GuildHelper.Specs.ROLES) do
-        draft[role.value] = slots[role.value] or 0
+        draft[role.value] = max(0, (slots[role.value] or 0) - (reserved[role.value] or 0))
     end
 
     draft.editing = entry.key
@@ -1621,6 +1940,10 @@ function Groups:NewDraft()
     local draft = self.draft[self.mode]
     draft.editing = nil
     draft.note = ""
+    for _, item in ipairs(self:GetDraftReserved(draft)) do
+        if item.took then draft[item.role] = (draft[item.role] or 0) + 1 end
+    end
+    draft.reserved = {}
     self:SyncNote()
     self:Refresh()
 end
@@ -1697,6 +2020,95 @@ function Groups:GetNumberOptions(last, step)
     return options
 end
 
+function Groups:BuildReservations(form)
+    local Members, Theme = GuildHelper.Members, GuildHelper.Theme
+    self.reserveLabel = self:Text(form, "LID_GROUPRESERVED", 14, -85)
+    self.reserveRolePill = Members:CreateSelect(form, "")
+    self.reserveRolePill:SetScript("OnClick", function(button)
+        local options = GuildHelper.Specs:GetRoleOptions()
+        table.remove(options, 1)
+        Members:OpenMenu(button, options, self.reserveRole, function(value)
+            self.reserveRole = value
+            self:Refresh()
+        end)
+    end)
+
+    self.reserveBox = self:CreateBox(form, 48)
+    self.reserveBox:SetWidth(190)
+    self.reservePlaceholder = Theme:Text(self.reserveBox, 13, "muted")
+    self.reservePlaceholder:SetPoint("LEFT", self.reserveBox, "LEFT", Theme:IsNative() and 2 or 8, 0)
+    Theme:SetTrans(self.reservePlaceholder, GuildHelper:IsForever() and "LID_GROUPRESERVENAMEFOREVER" or "LID_GROUPRESERVENAME")
+    self.reserveBox:SetScript("OnTextChanged", function(box)
+        self.reservePlaceholder:SetShown(box:GetText() == "")
+        self:UpdateReserveAdd()
+    end)
+    self.reserveBox:SetScript("OnEnterPressed", function() self:AddReservation() end)
+    self.reserveAdd = Members:CreateButton(form, "LID_GROUPRESERVE")
+    self.reserveAdd:SetPoint("LEFT", self.reserveBox, "RIGHT", 8, 0)
+    self.reserveAdd:SetWidth(110)
+    self.reserveAdd:SetScript("OnClick", function() self:AddReservation() end)
+    self.reserveChips = {}
+end
+
+function Groups:UpdateReserveAdd()
+    if not self.reserveAdd then return end
+    local list = self:GetDraftReserved(self.draft[self.mode])
+    self.reserveAdd:SetEnabled(self.reserveCanAdd == true and #list < self.MAXRESERVED and self:CleanText(self.reserveBox:GetText(), 48) ~= "")
+end
+
+function Groups:LayoutReservations(y, outdoor, canAdd)
+    local Members, Specs = GuildHelper.Members, GuildHelper.Specs
+    local form = self.form
+    self.reserveCanAdd = canAdd
+    self.reserveLabel:SetPoint("TOPLEFT", form, "TOPLEFT", 14, y)
+    self.reserveRolePill:ClearAllPoints()
+    self.reserveRolePill:SetPoint("TOPLEFT", form, "TOPLEFT", 150, y + 7)
+    self.reserveRolePill:SetShown(not outdoor)
+    self.reserveBox:ClearAllPoints()
+    if outdoor then
+        self.reserveBox:SetPoint("TOPLEFT", form, "TOPLEFT", 150, y + 7)
+    else
+        Members:SetPillText(self.reserveRolePill, Specs:Format({role = self.reserveRole}))
+        self.reserveBox:SetPoint("LEFT", self.reserveRolePill, "RIGHT", 8, 0)
+    end
+    self:UpdateReserveAdd()
+
+    local list = self:GetDraftReserved(self.draft[self.mode])
+    local width = max(200, form:GetWidth() - 166)
+    local x, row = 0, 0
+    for index, item in ipairs(list) do
+        local chip = self.reserveChips[index]
+        if not chip then
+            chip = Members:CreatePill(form, "")
+            chip:SetScript("OnClick", function(sel) self:RemoveReservation(sel.index) end)
+            chip:HookScript("OnEnter", function(sel)
+                GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+                GameTooltip:SetText(GuildHelper:Trans("LID_GROUPRESERVEREMOVE"))
+                GameTooltip:Show()
+            end)
+            chip:HookScript("OnLeave", function() GameTooltip:Hide() end)
+            self.reserveChips[index] = chip
+        end
+
+        chip.index = index
+        local role = Specs:GetRole(item.role)
+        local icon = (outdoor or not role) and "" or Specs:GetIconString(Specs.ROLEICONS, role.coords)
+        Members:SetPillText(chip, icon .. item.name .. "  |TInterface\\Buttons\\UI-StopButton:12:12|t")
+        local chipWidth = chip:GetWidth()
+        if x > 0 and x + chipWidth > width then x, row = 0, row + 1 end
+        chip:ClearAllPoints()
+        chip:SetPoint("TOPLEFT", form, "TOPLEFT", 150 + x, y + 7 - 32 * (row + 1))
+        chip:Show()
+        x = x + chipWidth + 6
+    end
+
+    for index = #list + 1, #self.reserveChips do
+        self.reserveChips[index]:Hide()
+    end
+
+    return 34 + (#list > 0 and (row + 1) * 32 or 0)
+end
+
 function Groups:BuildForm(content)
     local Members = GuildHelper.Members
     self.form = CreateFrame("Frame", nil, content)
@@ -1727,16 +2139,20 @@ function Groups:BuildForm(content)
     self.activityPill:SetScript("OnClick", function(button)
         local mode = self.mode
         local draft = self.draft[mode]
+        if not self:IsOutdoor(mode) then
+            local options, selected = self:GetActivityMenu(mode)
+            Members:OpenMenu(button, options, selected, function(value)
+                self:ToggleDraftActivity(mode, value)
+                self:Refresh()
+
+                return self:GetActivityMenu(mode)
+            end, nil, true)
+
+            return
+        end
+
         Members:OpenMenu(button, self:GetModeActivities(mode), draft.activity, function(value)
-            local activity = self:GetModeActivities(mode).map[value]
-            if not activity then return end
-            if mode == "S" and draft.activity ~= value then
-                local targets = self:GetRoleTargets(activity.size)
-                targets.DAMAGER = targets.DAMAGER - 1
-                for role, count in pairs(targets) do
-                    draft[role] = count
-                end
-            end
+            if not self:GetModeActivities(mode).map[value] then return end
             draft.activity = value
             self:Refresh()
         end, nil, true)
@@ -1774,6 +2190,7 @@ function Groups:BuildForm(content)
         self.countBoxes[index] = box
     end
 
+    self:BuildReservations(self.form)
     self.noteLabel = self:Text(self.form, "LID_GROUPNOTE", 14, -85)
     self.noteBox = self:CreateBox(self.form, 100)
     self.noteBox:SetPoint("TOPLEFT", self.noteLabel, "TOPLEFT", 136, 7)
@@ -1963,6 +2380,7 @@ function Groups:Build(content)
 
     content.OnPageHide = function()
         self.noteBox:ClearFocus()
+        self.reserveBox:ClearFocus()
         for _, box in ipairs(self.countBoxes) do
             box:ClearFocus()
         end
@@ -1993,8 +2411,9 @@ end
 
 function Groups:RefreshRoster(entry)
     local Dashboard, Members = GuildHelper.Dashboard, GuildHelper.Members
-    local roster = entry.roster or {}
-    local count = #roster
+    local roster = entry.kind == "L" and entry.roster or {}
+    local reserved = entry.reserved or {}
+    local count = #roster + #reserved
     self.roster:SetHeight(42 + max(1, count) * Dashboard.LINE)
     if count == 0 then
         Dashboard:SetLine(self.roster, 1, GuildHelper:Trans("LID_NODATA"), nil, nil, true)
@@ -2014,6 +2433,12 @@ function Groups:RefreshRoster(entry)
             local leaderKey = entry.leader or localLeader
             local leader = (member.leader or (leaderKey and key == leaderKey)) and "|TInterface\\GroupFrame\\UI-Group-LeaderIcon:14:14|t " or ""
             Dashboard:SetLine(self.roster, index, (role and role .. "  " or "") .. Members:RaceIconMarkup(guildMember, 14) .. leader .. self:LevelTag(level, guildMember) .. name)
+        end
+        local outdoor = self:IsOutdoor(self:GetListingMode(entry))
+        local tag = GuildHelper.Theme:GetHex("muted") .. "(" .. GuildHelper:Trans("LID_GROUPRESERVEDTAG") .. ")|r"
+        for index, item in ipairs(reserved) do
+            local role = not outdoor and GuildHelper.Specs:Format(item, true)
+            Dashboard:SetLine(self.roster, #roster + index, (role and role .. "  " or "") .. item.name .. "  " .. tag)
         end
     end
     Dashboard:FinishList(self.roster, max(1, count))
@@ -2139,16 +2564,20 @@ function Groups:RefreshForm()
     pill.art:SetTexCoord(unpack(activity and activity.texCoords or {0, 1, 0, 1}))
     pill.art:SetShown(texture ~= nil)
     Members:PillLabel(pill):SetPoint("LEFT", pill, "LEFT", texture and 100 or 8, 0)
-    self.form:SetHeight((planned and 288 or 264) + extra)
+    local counts = not planned and self:GetRecruitmentNeeds(self.mode, activity, draft.soloRole, nil, draft.reserved)
+    local reserveHeight = self:LayoutReservations((planned and -109 or -85) - extra, outdoor, planned or self:Total(counts) > 0)
+    local shift = extra + reserveHeight
+    self.form:SetHeight((planned and 288 or 264) + shift)
     self.needsLabel:SetPoint("TOPLEFT", self.form, "TOPLEFT", 14, -51 - extra)
     self.liveNeeds:SetPoint("TOPLEFT", self.form, "TOPLEFT", 150, -51 - extra)
-    self.noteLabel:SetPoint("TOPLEFT", self.form, "TOPLEFT", 14, (planned and -109 or -85) - extra)
-    self.dateLabel:SetPoint("TOPLEFT", self.form, "TOPLEFT", 14, -143 - extra)
-    self.dayPill:SetPoint("TOPLEFT", self.form, "TOPLEFT", 150, -136 - extra)
-    self:RefreshAnnouncementOptions(planned, extra)
+    self.noteLabel:SetPoint("TOPLEFT", self.form, "TOPLEFT", 14, (planned and -109 or -85) - shift)
+    self.dateLabel:SetPoint("TOPLEFT", self.form, "TOPLEFT", 14, -143 - shift)
+    self.dayPill:SetPoint("TOPLEFT", self.form, "TOPLEFT", 150, -136 - shift)
+    self:RefreshAnnouncementOptions(planned, shift)
     local choose = (outdoor or raid) and "LID_GROUPCHOOSEACTIVITY" or "LID_GROUPCHOOSE"
     local empty = (outdoor or raid) and "LID_NODATA" or "LID_GROUPNOACTIVITIES"
-    Members:SetPillText(self.activityPill, activity and activity.label or GuildHelper:Trans(activities.count > 0 and choose or empty))
+    local label = activity and (self:GetDraftActivityLabel(self.mode) or activity.label)
+    Members:SetPillText(self.activityPill, label or GuildHelper:Trans(activities.count > 0 and choose or empty))
     self.activityPill:SetEnabled(activities.count > 0)
     self.liveNeeds:SetShown(not planned)
     local showSoloRole = not planned and not outdoor and self:IsSolo()
@@ -2157,7 +2586,6 @@ function Groups:RefreshForm()
         Members:SetPillText(self.soloRolePill, GuildHelper.Specs:Format({role = draft.soloRole}) or GuildHelper:Trans("LID_GROUPCHOOSEROLE"))
     end
     if not planned then
-        local counts = self:GetRecruitmentNeeds(self.mode, activity, draft.soloRole)
         local needs = outdoor and tostring(self:Total(counts)) or self:Needs(counts)
         if not showSoloRole then needs = needs .. "   " .. GuildHelper:Trans("LID_GROUPFROMGROUP") end
         self.liveNeeds:SetText(needs)
@@ -2267,10 +2695,11 @@ function Groups:RefreshList()
         row.title:SetPoint("TOPLEFT", row, "TOPLEFT", textLeft, -7)
         row.info:SetPoint("TOPLEFT", row, "TOPLEFT", textLeft, -27)
         row.note:SetPoint("TOPLEFT", row, "TOPLEFT", textLeft, -44)
-        row.title:SetText(activity and activity.label or entry.activityName or "?")
+        row.title:SetText(self:GetActivityName(entry))
         row.tag:SetText(entry.kind == "P" and self:FormatWhen(entry.when) or GuildHelper:Trans("LID_GROUPLIVETAG"))
         local name = Ambiguate and Ambiguate(entry.name or "", "guild") or entry.name or ""
         local info = name .. "   " .. self:Needs(entry)
+        if entry.reserved and #entry.reserved > 0 then info = info .. "   " .. format(GuildHelper:Trans("LID_GROUPRESERVEDCOUNT"), #entry.reserved) end
         if entry.applied then
             local role = self:IsOutdoor(self:GetListingMode(entry)) and "" or " " .. GuildHelper.Specs:Format({role = entry.applied})
             info = info .. "   " .. GuildHelper:Trans("LID_GROUPSIGNED") .. role
@@ -2298,7 +2727,7 @@ function Groups:RefreshDetail()
     self.detailInfo:SetText(entry and ((entry.name or "") .. " · " .. (entry.kind == "P" and self:FormatWhen(entry.when) or GuildHelper:Trans("LID_GROUPLIVETAG"))) or "")
     self.detailNeeds:SetText(entry and self:Needs(entry) or "")
     self.detailNote:SetText(entry and entry.note or "")
-    local showRoster = entry ~= nil and entry.kind == "L"
+    local showRoster = entry ~= nil and (entry.kind == "L" or (entry.reserved ~= nil and #entry.reserved > 0))
     self.roster:SetShown(showRoster)
     local rosterOffset = 0
     if showRoster then

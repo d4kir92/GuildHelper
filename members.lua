@@ -925,11 +925,11 @@ function Members:GetMenuSearch()
     search.placeholder:SetPoint("RIGHT", box, "RIGHT", -8, 0)
     Theme:SetTrans(search.placeholder, "LID_SEARCHPLACEHOLDER")
     search:SetScript("OnEscapePressed", function() menu:Hide() end)
-    search:SetScript("OnEnterPressed", function()
+    search:SetScript("OnEnterPressed", function(sel)
         for _, option in ipairs(menu.options) do
             if not option.header and not option.disabled then
-                menu:Hide()
-                menu.onSelect(option.value)
+                if menu.multi then sel:SetText("") end
+                Members:PickMenuValue(option.value)
 
                 return
             end
@@ -1002,7 +1002,7 @@ function Members:FilterMenu(text)
         end
     end
 
-    if #terms > 0 and #matches == 1 then
+    if #terms > 0 and #matches == 1 and not menu.multi then
         menu:Hide()
         self:SwallowKeys()
         menu.onSelect(matches[1].value)
@@ -1014,6 +1014,31 @@ function Members:FilterMenu(text)
     menu.offset = 0
     menu.visible = min(#filtered, menu.maxVisible)
     menu:SetHeight(menu.top + max(1, menu.visible) * menu.rowHeight + 10)
+    self:RenderMenu()
+end
+
+function Members:IsMenuSelected(value)
+    local menu = self.menu
+    if menu.multi then return menu.current[value] == true end
+
+    return value == menu.current
+end
+
+function Members:PickMenuValue(value)
+    local menu = self.menu
+    if not menu.multi then
+        menu:Hide()
+        menu.onSelect(value)
+
+        return
+    end
+
+    local options, current = menu.onSelect(value)
+    if type(options) == "table" then menu.allOptions = options end
+    if type(current) == "table" then menu.current = current end
+    local offset = menu.offset
+    self:FilterMenu(menu.search and menu.search:GetText() or "")
+    menu.offset = max(0, min(offset, #menu.options - menu.visible))
     self:RenderMenu()
 end
 
@@ -1036,6 +1061,7 @@ function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchab
     menu.anchor = anchor
     menu.options = options
     menu.allOptions = options
+    menu.multi = type(current) == "table"
     menu.current = current
     menu.onSelect = onSelect
     menu.rowHeight = options.cards and 58 or 24
@@ -1044,7 +1070,7 @@ function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchab
     menu.top = searchable and 32 or 0
     menu.offset = 0
     for i, option in ipairs(options) do
-        if not option.header and option.value == current then menu.offset = max(0, min(i - floor(menu.visible / 2), #options - menu.visible)) end
+        if not option.header and self:IsMenuSelected(option.value) and menu.offset == 0 then menu.offset = max(0, min(i - floor(menu.visible / 2), #options - menu.visible)) end
     end
 
     if not menu.measure then
@@ -1076,7 +1102,7 @@ function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchab
     local width = 140
     for _, option in ipairs(options) do
         menu.measure:SetText(option.label)
-        width = max(width, menu.measure:GetStringWidth() + (option.texture and 126 or 36) + (option.count and 30 or 0))
+        width = max(width, menu.measure:GetStringWidth() + (option.texture and 126 or 36) + (option.count and 30 or 0) + (menu.multi and 28 or 0))
     end
 
     menu:SetSize(min(width, 420), menu.top + menu.visible * menu.rowHeight + 10)
@@ -1132,9 +1158,15 @@ function Members:RenderMenu()
             end)
             button:SetScript("OnClick", function(sel)
                 if sel.header then return end
-                menu:Hide()
-                menu.onSelect(sel.value)
+                Members:PickMenuValue(sel.value)
             end)
+            button.box = button:CreateTexture(nil, "ARTWORK")
+            button.box:SetTexture("Interface\\Buttons\\UI-CheckBox-Up")
+            button.box:SetSize(22, 22)
+            button.box:SetPoint("RIGHT", button, "RIGHT", -4, 0)
+            button.check = button:CreateTexture(nil, "OVERLAY")
+            button.check:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+            button.check:SetAllPoints(button.box)
 
             menu.buttons[i] = button
         end
@@ -1168,14 +1200,17 @@ function Members:RenderMenu()
                 button.countBadge:SetSize(max(18, ceil(button.countText:GetStringWidth()) + 8), 18)
             end
         end
-        button.text:SetPoint("RIGHT", button, "RIGHT", counted and -32 or -4, 0)
+        local checkable = menu.multi and not button.header
+        button.box:SetShown(checkable)
+        button.check:SetShown(checkable and self:IsMenuSelected(option.value))
+        button.text:SetPoint("RIGHT", button, "RIGHT", (counted or checkable) and -32 or -4, 0)
         if option.color then
             button.text:SetTextColor(option.color.r, option.color.g, option.color.b)
         else
             button.text:SetTextColor(Theme:GetColor((button.header or option.disabled) and "muted" or "text"))
         end
 
-        button.selected = not button.header and option.value == menu.current
+        button.selected = not button.header and self:IsMenuSelected(option.value)
         Theme:SetKey(button.bg, button.selected and "pillActive" or (menu.options.cards and "panel" or "hover"))
         button.bg:SetShown(button.selected or (menu.options.cards and not button.header))
         button:Show()
