@@ -288,7 +288,7 @@ Groups.loadingScreens = {
     [547] = 131832, [548] = 131832, [552] = 131875, [553] = 131875, [554] = 131875,
     [555] = 131821, [556] = 131821, [557] = 131821, [558] = 131821, [560] = 131830,
     [585] = 131874, [249] = 131863, [309] = 131886, [409] = 131851, [469] = 131827,
-    [509] = 131818, [531] = 131819, [533] = 131854, [2784] = 6213069, [2789] = 6213071,
+    [509] = 131818, [531] = 131819, [533] = 131854, [534] = 131847, [2784] = 6213069, [2789] = 6213071,
     [2791] = 6213070, [2804] = 6650900, [2807] = 131866, [2832] = 6730949, [2856] = 6422642,
     [2875] = 6514589, [2921] = 131854, [189001] = 131852, [189002] = 131852, [189003] = 131852, [189004] = 131852,
     [329001] = 131871, [329002] = 131871, [429001] = 131835, [429002] = 131835, [429003] = 131835
@@ -365,6 +365,7 @@ function Groups:AddActivity(list, key, name, size, low, high, mapID, journalID, 
         value = key,
         label = raidSize and format("%s (%d)", name, raidSize) or (range and format("%s (%s)", name, range) or name),
         level = level,
+        maxLevel = level and type(high) == "number" and high >= level and high or nil,
         size = (type(size) == "number" and size > 0) and size or 5
     }
 
@@ -473,6 +474,18 @@ function Groups:CollectJournal(list, raid)
 end
 
 function Groups:SortActivities(list)
+    local header
+    for index, option in ipairs(list) do
+        if option.header then
+            if header then
+                header = nil
+                break
+            end
+            header = index
+        end
+    end
+
+    if header then table.remove(list, header) end
     local first = 1
     while first <= #list do
         if list[first].header then first = first + 1 end
@@ -549,7 +562,7 @@ function Groups:GetRaidActivities()
     if list.count == 0 then self:CollectJournal(list, true) end
     if list.count == 0 and GuildHelper:IsForever() then
         self:AddActivity(list, "rf1:10", GuildHelper:Trans("LID_RAIDBARROW"), 10, 60, 60)
-        self:AddActivity(list, "rf2:20", GuildHelper:Trans("LID_RAIDHYJAL"), 20, 60, 60)
+        self:AddActivity(list, "rf2:20", GuildHelper:Trans("LID_RAIDHYJAL"), 20, 60, 60, 534)
         self:AddActivity(list, "rf3:40", GuildHelper:Trans("LID_RAIDONYXIA"), 40, 60, 60, 249, nil, nil, 248)
     elseif list.count == 0 and GuildHelper:GetWoWBuild() == "CLASSIC" and GetRealZoneText then
         local raids = {{249, 40, 248}, {309, 20, 233}, {409, 40, 232}, {469, 40, 287}, {509, 20, 247}, {531, 40, 319}, {533, 40, 162}}
@@ -566,9 +579,9 @@ function Groups:GetRaidActivities()
     return list
 end
 
-function Groups:AddOutdoorActivity(list, key, name, range, level)
+function Groups:AddOutdoorActivity(list, key, name, range, level, maxLevel)
     if list.map[key] or not name or name == "" then return end
-    local option = {value = key, label = range and format("[%s] %s", range, name) or name, name = name, level = level}
+    local option = {value = key, label = range and format("[%s] %s", range, name) or name, name = name, level = level, maxLevel = level and maxLevel and maxLevel >= level and maxLevel or nil}
     list.map[key] = option
     tinsert(list, option)
 end
@@ -689,19 +702,21 @@ function Groups:GetZoneActivities()
         for _, info in ipairs(C_Map.GetMapChildrenInfo(root, Enum.UIMapType.Zone, true) or {}) do
             local key = "z" .. info.mapID
             if info.name and info.name ~= "" and not list.map[key] then
-                local level, range
+                local level, range, top
                 if C_Map.GetMapLevels then
                     local ok, low, high = pcall(C_Map.GetMapLevels, info.mapID)
                     if ok and type(low) == "number" and type(high) == "number" and high >= low and low > 0 then
                         level, range = self:LevelRange(low, high)
+                        top = high
                     end
                 end
 
                 local suggested = finderLevels[strlower(info.name)]
                 if suggested and (not range or GuildHelper:IsForever()) then
                     level, range = self:LevelRange(suggested[1], suggested[2])
+                    top = suggested[2]
                 end
-                self:AddOutdoorActivity(list, key, info.name, range, level)
+                self:AddOutdoorActivity(list, key, info.name, range, level, top)
             end
         end
     end
@@ -770,6 +785,26 @@ function Groups:GetDraftActivityLabel(mode)
     end
 
     return #labels > 0 and table.concat(labels, ", ") or nil
+end
+
+function Groups:FitsPlayerLevel(option)
+    local level = UnitLevel and UnitLevel("player")
+    local low = option.level
+    if type(level) ~= "number" or level <= 0 or not low then return true end
+    if level < low then return false end
+
+    return not option.maxLevel or level <= option.maxLevel
+end
+
+function Groups:GetLevelToggle(mode)
+    if mode == "Q" or self:GetPageForMode(mode) == "raids" then return nil end
+
+    return {
+        label = GuildHelper:Trans("LID_GROUPLEVELFILTER"),
+        checked = GuildHelper:GetConfig("GROUPLEVELFILTER", true) == true,
+        onToggle = function(checked) GuildHelper:SetConfig("GROUPLEVELFILTER", checked) end,
+        test = function(option) return self:FitsPlayerLevel(option) end
+    }
 end
 
 function Groups:GetActivityMenu(mode)
@@ -2041,13 +2076,102 @@ function Groups:BuildReservations(form)
     self.reserveBox:SetScript("OnTextChanged", function(box)
         self.reservePlaceholder:SetShown(box:GetText() == "")
         self:UpdateReserveAdd()
+        self:UpdateReserveSuggest()
     end)
     self.reserveBox:SetScript("OnEnterPressed", function() self:AddReservation() end)
+    self.reserveBox:HookScript("OnEditFocusGained", function() self:UpdateReserveSuggest() end)
+    self.reserveBox:HookScript("OnEditFocusLost", function()
+        if not self.reserveSuggest:IsMouseOver() then self.reserveSuggest:Hide() end
+    end)
+    self.reserveSuggest = CreateFrame("Frame", nil, self.reserveBox)
+    self.reserveSuggest:SetPoint("TOPLEFT", self.reserveBox, "BOTTOMLEFT", 0, -2)
+    self.reserveSuggest:SetWidth(240)
+    self.reserveSuggest:SetFrameStrata("DIALOG")
+    self.reserveSuggest:EnableMouse(true)
+    Theme:Panel(self.reserveSuggest, "card", "border", 6)
+    self.reserveSuggest.rows = {}
+    self.reserveSuggest:Hide()
     self.reserveAdd = Members:CreateButton(form, "LID_GROUPRESERVE")
-    self.reserveAdd:SetPoint("LEFT", self.reserveBox, "RIGHT", 8, 0)
+    self.reserveAdd:SetPoint("TOPLEFT", self.reserveBox, "TOPRIGHT", 8, 0)
+    self.reserveAdd:SetPoint("BOTTOMLEFT", self.reserveBox, "BOTTOMRIGHT", 8, 0)
     self.reserveAdd:SetWidth(110)
     self.reserveAdd:SetScript("OnClick", function() self:AddReservation() end)
     self.reserveChips = {}
+end
+
+Groups.RESERVESUGGEST = 6
+function Groups:ReserveMatches(query)
+    local taken, list = {}, {}
+    for _, item in ipairs(self:GetDraftReserved(self.draft[self.mode])) do
+        local key = self:Name(item.name)
+        if key then taken[key] = true end
+    end
+
+    for _, member in ipairs(GuildHelper.Members.list or {}) do
+        local short = member.short
+        local lower = type(short) == "string" and GuildHelper:CanAccessValue(short) and strlower(short)
+        local at = lower and lower:find(query, 1, true)
+        if at and not member.isSelf and not taken[self:Name(member.name) or ""] then
+            tinsert(list, {member = member, lower = lower, word = at == 1 or lower:sub(at - 1, at - 1) == " "})
+        end
+    end
+
+    table.sort(list, function(a, b)
+        if a.word ~= b.word then return a.word end
+        if a.member.online ~= b.member.online then return a.member.online end
+
+        return a.lower < b.lower
+    end)
+    for index = #list, self.RESERVESUGGEST + 1, -1 do list[index] = nil end
+
+    return list
+end
+
+function Groups:ReserveSuggestRow(index)
+    local Theme = GuildHelper.Theme
+    local list = self.reserveSuggest
+    local row = list.rows[index]
+    if row then return row end
+    row = CreateFrame("Button", nil, list)
+    row:SetHeight(24)
+    row:SetPoint("TOPLEFT", list, "TOPLEFT", 4, -4 - (index - 1) * 24)
+    row:SetPoint("TOPRIGHT", list, "TOPRIGHT", -4, -4 - (index - 1) * 24)
+    row.hover = Theme:Round(row, "hover", 5)
+    row.hover:SetShown(false)
+    row.text = Theme:Text(row, 13, "text")
+    row.text:SetPoint("LEFT", row, "LEFT", 8, 0)
+    row.text:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    row.text:SetJustifyH("LEFT")
+    row.text:SetWordWrap(false)
+    row:SetScript("OnEnter", function(button) button.hover:SetShown(true) end)
+    row:SetScript("OnLeave", function(button) button.hover:SetShown(false) end)
+    row:SetScript("OnClick", function(button)
+        list:Hide()
+        self.reserveBox:SetText(button.name)
+        self:AddReservation()
+    end)
+    list.rows[index] = row
+
+    return row
+end
+
+function Groups:UpdateReserveSuggest()
+    local list = self.reserveSuggest
+    if not list then return end
+    local query = strlower(strtrim(self.reserveBox:GetText() or ""))
+    if query == "" or not self.reserveBox:HasFocus() or not self.reserveBox:IsVisible() then return list:Hide() end
+    local matches = self:ReserveMatches(query)
+    for index, match in ipairs(matches) do
+        local row = self:ReserveSuggestRow(index)
+        row.name = match.member.short
+        row.text:SetText(GuildHelper.Members:ColoredName(match.member))
+        row.text:SetAlpha(match.member.online and 1 or 0.6)
+        row:Show()
+    end
+
+    for index = #matches + 1, #list.rows do list.rows[index]:Hide() end
+    list:SetHeight(#matches * 24 + 8)
+    list:SetShown(#matches > 0)
 end
 
 function Groups:UpdateReserveAdd()
@@ -2093,7 +2217,7 @@ function Groups:LayoutReservations(y, outdoor, canAdd)
         chip.index = index
         local role = Specs:GetRole(item.role)
         local icon = (outdoor or not role) and "" or Specs:GetIconString(Specs.ROLEICONS, role.coords)
-        Members:SetPillText(chip, icon .. item.name .. "  |TInterface\\Buttons\\UI-StopButton:12:12|t")
+        Members:SetPillText(chip, icon .. Members:ClassColorText(Members:FindByName(item.name), item.name) .. "  |TInterface\\Buttons\\UI-StopButton:12:12|t")
         local chipWidth = chip:GetWidth()
         if x > 0 and x + chipWidth > width then x, row = 0, row + 1 end
         chip:ClearAllPoints()
@@ -2146,7 +2270,7 @@ function Groups:BuildForm(content)
                 self:Refresh()
 
                 return self:GetActivityMenu(mode)
-            end, nil, true)
+            end, nil, true, self:GetLevelToggle(mode))
 
             return
         end
@@ -2155,7 +2279,7 @@ function Groups:BuildForm(content)
             if not self:GetModeActivities(mode).map[value] then return end
             draft.activity = value
             self:Refresh()
-        end, nil, true)
+        end, nil, true, self:GetLevelToggle(mode))
     end)
 
     self.needsLabel = self:Text(self.form, "LID_GROUPNEEDS", 14, -51)
@@ -2427,7 +2551,7 @@ function Groups:RefreshRoster(entry)
         for index, member in ipairs(roster) do
             local role = GuildHelper.Specs:Format(member, true)
             local guildMember = Members:FindByName(member.name)
-            local name = Members:NameWithTwitch(guildMember, member.name)
+            local name = Members:NameWithTwitch(guildMember, member.name, true)
             local level = guildMember and (guildMember.level or 0) > 0 and guildMember.level or member.level
             local key = self:Name(member.name)
             local leaderKey = entry.leader or localLeader
@@ -2438,7 +2562,7 @@ function Groups:RefreshRoster(entry)
         local tag = GuildHelper.Theme:GetHex("muted") .. "(" .. GuildHelper:Trans("LID_GROUPRESERVEDTAG") .. ")|r"
         for index, item in ipairs(reserved) do
             local role = not outdoor and GuildHelper.Specs:Format(item, true)
-            Dashboard:SetLine(self.roster, #roster + index, (role and role .. "  " or "") .. item.name .. "  " .. tag)
+            Dashboard:SetLine(self.roster, #roster + index, (role and role .. "  " or "") .. Members:ClassColorText(Members:FindByName(item.name), item.name) .. "  " .. tag)
         end
     end
     Dashboard:FinishList(self.roster, max(1, count))

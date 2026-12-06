@@ -158,6 +158,7 @@ GuildHelper:AddTrans("ruRU", "LID_GROUPFROMGROUP", "(из вашей текущ�
 GuildHelper:AddTrans("ruRU", "LID_GROUPFULL", "Ваша группа заполнена")
 GuildHelper:AddTrans("ruRU", "LID_GROUPHINTLIVE", "Свободные места берутся из вашей текущей группы и обновляются автоматически. Нужен GuildHelper, объявления действуют 30 мин.")
 GuildHelper:AddTrans("ruRU", "LID_GROUPHINTPLANNED", "Свободные места и дату задайте сами. Запланированные группы видны до 1 ч после начала, даже если вы не в сети.")
+GuildHelper:AddTrans("ruRU", "LID_GROUPLEVELFILTER", "Только мой уровень")
 GuildHelper:AddTrans("ruRU", "LID_GROUPLIMIT", "От 1 до 39 свободных мест")
 GuildHelper:AddTrans("ruRU", "LID_GROUPLIST", "Группы гильдии")
 GuildHelper:AddTrans("ruRU", "LID_GROUPLIVE", "Подземелье сейчас")

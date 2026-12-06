@@ -158,6 +158,7 @@ GuildHelper:AddTrans("deDE", "LID_GROUPFROMGROUP", "(aus deiner aktuellen Gruppe
 GuildHelper:AddTrans("deDE", "LID_GROUPFULL", "Deine Gruppe ist voll")
 GuildHelper:AddTrans("deDE", "LID_GROUPHINTLIVE", "Offene Plätze kommen aus deiner aktuellen Gruppe und aktualisieren sich automatisch. GuildHelper erforderlich, Angebote gelten 30 Min.")
 GuildHelper:AddTrans("deDE", "LID_GROUPHINTPLANNED", "Offene Plätze und Termin selbst festlegen. Geplante Gruppen bleiben bis 1 Std. nach Start sichtbar, auch wenn du offline bist.")
+GuildHelper:AddTrans("deDE", "LID_GROUPLEVELFILTER", "Nur mein Level")
 GuildHelper:AddTrans("deDE", "LID_GROUPLIMIT", "1 bis 39 offene Plätze")
 GuildHelper:AddTrans("deDE", "LID_GROUPLIST", "Gruppen der Gilde")
 GuildHelper:AddTrans("deDE", "LID_GROUPLIVE", "Live-Dungeon")

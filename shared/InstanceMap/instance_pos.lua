@@ -1575,10 +1575,11 @@ function core.AcceptOrientation(yaw, pitch, wyaw, rms, now)
 	return true
 end
 
-function core.CollisionUpdate(px, py, pz, fx, fy, fz, zoom, rms, cov, covTr, now, drx, dry, drz)
+function core.CollisionUpdate(px, py, pz, fx, fy, fz, zoom, rms, cov, covTr, now, drx, dry, drz, wyaw)
 	local camE = ST.camE or 0
 	local spd = core.GetPlayerSpeedSafe()
-	local still = not POS.moving and spd < 0.1 and now - (POS.motionSince or now) >= KF.snapStillAge and now - (ST.drMergedT or 0) > 1.5
+	local camStill = math.abs(wyaw or 0) <= 0.15 and math.abs(ST.camWyaw or 0) <= 0.25
+	local still = not POS.moving and spd < 0.1 and camStill and now - (POS.motionSince or now) >= KF.snapStillAge and now - (ST.drMergedT or 0) > 1.5
 	local good = ST.on and ST.confirmed and cov ~= nil and covTr < 1.0 and rms < 0.35 and (still or (ST.camOn and now - (ST.t or now) < 0.4))
 	if good then
 		local s = ST.s
@@ -1640,7 +1641,7 @@ function core.AcceptPose(cx, cy, cz, yaw, pitch, wyaw, rms, n, now)
 	local dry = dr ~= nil and dr[2] or 0
 	local drz = dr ~= nil and dr[3] or 0
 	local hasDr = drx ~= 0 or dry ~= 0 or drz ~= 0
-	local camE = core.CollisionUpdate(px, py, pz, cp * cya, cp * sya, sp, zoom, rms, cov, covTr, now, drx, dry, drz)
+	local camE = core.CollisionUpdate(px, py, pz, cp * cya, cp * sya, sp, zoom, rms, cov, covTr, now, drx, dry, drz, wyaw)
 	if camE > 0 then
 		px = px - camE * cp * cya
 		py = py - camE * cp * sya
@@ -1781,6 +1782,7 @@ function core.AcceptPose(cx, cy, cz, yaw, pitch, wyaw, rms, n, now)
 			ST.camY = s[2] - distCam * cp * sya
 			ST.camZ = s[3] - distCam * sp
 			ST.camOn = true
+			ST.t = now
 			ST.seen = now
 			ST.rejects = 0
 			core.Publish(now)
@@ -2232,10 +2234,10 @@ function core.Solve(now)
 			local pInit = scanned and ST.scanPitch or ST.camPitch
 			cx, cy, cz, yaw, pitch, rms, wyaw = core.FitOrbit(list, n + m, yawPred, pInit, cx0, cy0, f, tRef, now)
 			if (cx == nil or rms > KF.oriRms) and m > 5 then
-				local tx, ty, tz, tyaw, tpitch, trms, tw = core.FitOrbit(list, n + 5, yawPred, pInit, cx0, cy0, f, tRef, now)
-				if tx ~= nil and (rms == nil or trms < rms) then
-					cx, cy, cz, yaw, pitch, rms, wyaw = tx, ty, tz, tyaw, tpitch, trms, tw
-					covN = n + 5
+				local tx, _, _, tyaw, tpitch, trms, tw = core.FitOrbit(list, n + 5, yawPred, pInit, cx0, cy0, f, tRef, now)
+				if tx ~= nil and trms <= KF.oriRms then
+					core.AcceptOrientation(tyaw, tpitch, tw, trms, now)
+					return false
 				end
 			end
 		else
@@ -2255,9 +2257,20 @@ function core.Solve(now)
 			wpitch, covList, covN, covMode = twp or 0, list, n, tryMode
 		end
 	end
-	if cx ~= nil and rms > limit and n <= 1 and m >= 4 and rms <= KF.oriRms and ST.on then
-		core.AcceptOrientation(yaw, pitch, wyaw, rms, now)
-		return false
+	if cx ~= nil and n <= 1 and m >= 4 and rms <= KF.oriRms and ST.on then
+		local onlyB = n == 0
+		if onlyB then
+			for i = 1, m do
+				if list[i].kind ~= "B" then
+					onlyB = false
+					break
+				end
+			end
+		end
+		if rms > limit or onlyB then
+			core.AcceptOrientation(yaw, pitch, wyaw, rms, now)
+			return false
+		end
 	end
 	if cx == nil or rms > limit then
 		if n < KF.bootMin then
@@ -2321,7 +2334,7 @@ function core.Solve(now)
 			end
 		end
 	end
-	if (cx == nil or rms > limit) and n >= 4 and not POS.moving then
+	if (cx == nil or rms > limit) and n >= 4 and not POS.moving and math.abs(ST.camWyaw or 0) <= 0.10 and not core.LeftButtonDown() and not core.RightButtonDown() and not core.Mouselooking() then
 		local fx0, fy0, fz0 = cx or (ST.camOn and ST.camX) or core.Center(POS.instID), cy or (ST.camOn and ST.camY) or select(2, core.Center(POS.instID)), cz or (ST.camOn and ST.camZ) or select(3, core.Center(POS.instID))
 		local fyaw0, fpitch0 = yaw or ST.camYaw or 0, pitch or ST.camPitch or -0.2
 		local fx, fy, fz, fyaw, fpitch, frms, fNew = core.FitPnP(list, n, fx0, fy0, fz0, fyaw0, fpitch0, cx0, cy0, f, tRef, 2, f, nil)

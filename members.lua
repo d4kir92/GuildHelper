@@ -597,10 +597,18 @@ function Members:GetVersionColor(member, version)
     return "text"
 end
 
-function Members:NameWithTwitch(member, fallback)
+function Members:NameWithTwitch(member, fallback, colored)
     if not member then return fallback end
     local twitch = self:GetTwitchName(member)
-    return self:StatusName(member, twitch and twitch ~= "" and (member.short .. " (" .. twitch .. ")") or member.short)
+    local name = colored and self:ClassColorText(member, member.short) or member.short
+    return self:StatusName(member, twitch and twitch ~= "" and (name .. " (" .. twitch .. ")") or name)
+end
+
+function Members:ClassColorText(member, text)
+    if not member or not member.classFile then return text end
+    local r, g, b = self:GetClassColor(member)
+
+    return format("|cff%02x%02x%02x%s|r", r * 255, g * 255, b * 255, text)
 end
 
 function Members:GetSortValue(member, key)
@@ -945,6 +953,36 @@ function Members:GetMenuSearch()
     return search
 end
 
+function Members:GetMenuToggle()
+    local menu = self:GetMenu()
+    if menu.toggleRow then return menu.toggleRow end
+    local row = CreateFrame("Button", nil, menu)
+    row:SetHeight(24)
+    row.bg = Theme:Round(row, "hover", 5)
+    row.bg:SetShown(false)
+    row.check = GuildHelper.Settings:CreateCheck(row)
+    row.check:SetPoint("LEFT", row, "LEFT", 8, 0)
+    row.check:EnableMouse(false)
+    row.text = Theme:Text(row, 12.5, "text")
+    row.text:SetPoint("LEFT", row.check, "RIGHT", 8, 0)
+    row.text:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+    row.text:SetJustifyH("LEFT")
+    row.text:SetWordWrap(false)
+    row:SetScript("OnEnter", function(sel) sel.bg:SetShown(true) end)
+    row:SetScript("OnLeave", function(sel) sel.bg:SetShown(false) end)
+    row:SetScript("OnClick", function()
+        local toggle = menu.toggle
+        if not toggle then return end
+        toggle.checked = not toggle.checked
+        if toggle.onToggle then toggle.onToggle(toggle.checked) end
+        row.check:SetChecked(toggle.checked)
+        Members:FilterMenu(menu.search and menu.search:GetText() or "")
+    end)
+    menu.toggleRow = row
+
+    return row
+end
+
 function Members:SwallowKeys()
     local sink = self.keySink
     if not sink then
@@ -978,13 +1016,14 @@ function Members:FilterMenu(text)
         tinsert(terms, word)
     end
 
-    local filtered, header, matches = {}, nil, {}
+    local filtered, header, matches = {cards = menu.allOptions.cards}, nil, {}
+    local toggle = menu.toggle
     for _, option in ipairs(menu.allOptions) do
         if option.header then
             header = option
         else
             local label = strlower(option.label or "")
-            local found = true
+            local found = not toggle or not toggle.checked or self:IsMenuSelected(option.value) or toggle.test(option)
             for _, term in ipairs(terms) do
                 if not label:find(term, 1, true) then
                     found = false
@@ -1042,7 +1081,7 @@ function Members:PickMenuValue(value)
     self:RenderMenu()
 end
 
-function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchable)
+function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchable, toggle)
     local root = self.selectRoot
     if root then
         self.selectRoot = nil
@@ -1067,7 +1106,8 @@ function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchab
     menu.rowHeight = options.cards and 58 or 24
     menu.maxVisible = options.cards and 7 or self.MENUROWS
     menu.visible = min(#options, menu.maxVisible)
-    menu.top = searchable and 32 or 0
+    menu.toggle = toggle
+    menu.top = (searchable and 32 or 0) + (toggle and 28 or 0)
     menu.offset = 0
     for i, option in ipairs(options) do
         if not option.header and self:IsMenuSelected(option.value) and menu.offset == 0 then menu.offset = max(0, min(i - floor(menu.visible / 2), #options - menu.visible)) end
@@ -1112,6 +1152,17 @@ function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchab
         search:SetText("")
         search.placeholder:Show()
     end
+    if menu.toggleRow or toggle then
+        local row = self:GetMenuToggle()
+        row:SetShown(toggle ~= nil)
+        if toggle then
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", menu, "TOPLEFT", 5, -5 - (searchable and 32 or 0))
+            row:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -9, -5 - (searchable and 32 or 0))
+            row.text:SetText(toggle.label)
+            row.check:SetChecked(toggle.checked == true)
+        end
+    end
     menu:ClearAllPoints()
     if atCursor then
         local x, y = GetCursorPosition()
@@ -1125,6 +1176,12 @@ function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchab
     else
         menu:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -4)
         menu:SetScript("OnUpdate", nil)
+    end
+    if toggle then
+        self:FilterMenu("")
+        for i, option in ipairs(menu.options) do
+            if not option.header and self:IsMenuSelected(option.value) and menu.offset == 0 then menu.offset = max(0, min(i - floor(menu.visible / 2), #menu.options - menu.visible)) end
+        end
     end
     self:RenderMenu()
     menu:Show()
