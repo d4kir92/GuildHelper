@@ -77,7 +77,8 @@ function Calendar:FindRaidEvent(title, when, creator)
         local okEvent, info = pcall(C_Calendar.GetDayEvent, offset, stamp.day, index)
         local start = okEvent and info and info.startTime
         local sameTime = start and self.RAIDTYPES[info.calendarType] and start.hour == stamp.hour and start.minute == stamp.min
-        if sameTime and (info.title == title or (creator and info.invitedBy and Groups:Name(info.invitedBy) == creator)) then return offset, stamp.day, index, info end
+        local byCreator = creator and type(info.invitedBy) == "string" and (Groups:Name(info.invitedBy) == creator or Groups:BaseName(info.invitedBy) == Groups:BaseName(creator))
+        if sameTime and (info.title == title or byCreator) then return offset, stamp.day, index, info end
         if sameTime then only, onlyIndex, matches = info, index, matches + 1 end
     end
 
@@ -99,16 +100,16 @@ function Calendar:GetResponse(info, accept)
     return self:IsSignUpEvent(info) and C_Calendar.ContextMenuInviteRemove or C_Calendar.ContextMenuInviteDecline
 end
 
-function Calendar:RespondInvite(title, when, creator, accept)
-    if not C_Calendar.ContextMenuSelectEvent or (CalendarFrame and CalendarFrame:IsShown()) then return false end
+function Calendar:RespondInvite(title, when, creator, accept, force)
+    if not C_Calendar.ContextMenuSelectEvent or (not force and CalendarFrame and CalendarFrame:IsShown()) then return false end
     local offset, day, index, info = self:FindRaidEvent(title, when, creator)
     if not offset or info.modStatus == "CREATOR" then return false end
     local respond = self:GetResponse(info, accept)
-    if not respond then return false end
+    if not respond then return false, true end
     local key = format("%s|%s|%s", title, tostring(when), tostring(accept))
     self.responded = self.responded or {}
     local now = GetTime()
-    if self.responded[key] and now - self.responded[key] < self.RESPONDDELAY then return false end
+    if not force and self.responded[key] and now - self.responded[key] < self.RESPONDDELAY then return false end
     self.responded[key] = now
     local ok, err = pcall(function()
         C_Calendar.ContextMenuSelectEvent(offset, day, index)
@@ -117,6 +118,13 @@ function Calendar:RespondInvite(title, when, creator, accept)
     if not ok then geterrorhandler()(err) end
 
     return ok
+end
+
+function Calendar:GetOwnStatus(title, when, creator)
+    local offset, _, _, info = self:FindRaidEvent(title, when, creator)
+    if not offset or info.modStatus == "CREATOR" or type(info.inviteStatus) ~= "number" then return nil end
+
+    return info.inviteStatus
 end
 
 function Calendar:GetStatusOptions(inviteIndex)

@@ -70,6 +70,7 @@ Groups.INVITED = 0
 Groups.MAXINVITETRIES = 3
 Groups.INVITEWAIT = 15
 Groups.CALENDARBUSY = 5
+Groups.CALENDARWAIT = 15
 Groups.statusOrder = {0, 1, 2, 3, 4, 5, 6, 8}
 Groups.answered = {[1] = true, [3] = true, [4] = true, [5] = true, [6] = true, [8] = true}
 Groups.WEEKDAYS = {"WEEKDAY_SUNDAY", "WEEKDAY_MONDAY", "WEEKDAY_TUESDAY", "WEEKDAY_WEDNESDAY", "WEEKDAY_THURSDAY", "WEEKDAY_FRIDAY", "WEEKDAY_SATURDAY"}
@@ -1161,6 +1162,8 @@ function Groups:GetStatusLabel(status)
 end
 
 function Groups:FormatApplicantStatus(entry, applicant)
+    local localStatus = not self:IsOwn(entry) and self:IsSelfName(applicant.name) and self:GetLocalCalendarStatus(entry)
+    if localStatus and self.statuses[localStatus] then return self:FormatStatus(localStatus) end
     if entry.calendarTitle and not applicant.inCalendar then
         local waiting = entry.calendarPlayer and "LID_GROUPINVITESENDING" or "LID_GROUPWAITSIGNUP"
         local key = self:IsInvitePending(applicant) and waiting or "LID_GROUPNOTINCALENDAR"
@@ -1237,6 +1240,41 @@ function Groups:Accept(entry, applicant)
     self:UpdatePlannedNeeds(entry)
     self:Broadcast(entry, true)
     self:Refresh()
+end
+
+Groups.REMOVEDROLE = "OUT"
+function Groups:CanRemoveApplicant(entry, applicant)
+    return applicant ~= nil and not applicant.leader and self:IsOwn(entry)
+end
+
+function Groups:FindRemoved(entry, name)
+    local key = self:Name(name)
+    if not entry.removed or not key then return nil end
+    if entry.removed[key] then return key end
+    local base = self:BaseName(name)
+    for removed in pairs(entry.removed) do
+        if self:BaseName(removed) == base then return removed end
+    end
+
+    return nil
+end
+
+function Groups:RemoveApplicant(entry, applicant)
+    if not self:CanRemoveApplicant(entry, applicant) then return false end
+    local key
+    for applicantKey, item in pairs(entry.applicants or {}) do
+        if item == applicant then key = applicantKey end
+    end
+    if not key then return false end
+    entry.applicants[key] = nil
+    entry.removed = entry.removed or {}
+    entry.removed[key] = applicant.name
+    self:UpdatePlannedNeeds(entry)
+    self:Broadcast(entry, true)
+    if self:UsesStatus(entry) and entry.calendarTitle and applicant.inCalendar then self:SyncCalendar(entry) end
+    self:Refresh()
+
+    return true
 end
 
 function Groups:Unaccept(entry, applicant)
@@ -1399,6 +1437,15 @@ function Groups:BroadcastSignups(entry)
 
             payload = payload .. record
         end
+    end
+
+    for _, name in pairs(entry.removed or {}) do
+        local record = "~" .. name .. "~" .. self.REMOVEDROLE
+        if #header + #payload + #record > 235 then
+            chunks[#chunks + 1] = payload
+            payload = ""
+        end
+        payload = payload .. record
     end
 
     chunks[#chunks + 1] = payload
@@ -1623,6 +1670,21 @@ function Groups:HasCalendarWork(entry)
     return false
 end
 
+function Groups:HasOpenInvites(entry)
+    if not entry.calendarPlayer then return false end
+    for _, applicant in pairs(entry.applicants or {}) do
+        if applicant.inCalendar and applicant.status == self.INVITED then return true end
+    end
+
+    return false
+end
+
+function Groups:GetCalendarInterval(entry)
+    if self:HasCalendarWork(entry) then return self.CALENDARBUSY end
+
+    return self:HasOpenInvites(entry) and self.CALENDARWAIT or self.PLANINTERVAL
+end
+
 function Groups:GetCalendarName(name)
     local short, realm = (name or ""):match("^(.-)%-([^%-]+)$")
     local own = (GetRealmName and GetRealmName() or ""):gsub("%s", "")
@@ -1658,6 +1720,51 @@ function Groups:IsCalendarInvited(entry)
     return mine ~= nil and mine.status ~= nil
 end
 
+Groups.ANSWERHOLD = 60
+function Groups:GetLocalCalendarStatus(entry)
+    if not entry or self:IsOwn(entry) or not self:UsesStatus(entry) or not GuildHelper.Calendar then return nil end
+
+    return GuildHelper.Calendar:GetOwnStatus(self:GetCalendarTitle(entry), entry.when, entry.owner)
+end
+
+function Groups:GetOwnInvite(entry)
+    if not entry or self:IsOwn(entry) or not self:UsesStatus(entry) or entry.removedSelf then return nil end
+    if entry.inviteAnswered and GetTime() - entry.inviteAnswered < self.ANSWERHOLD then return nil end
+    local me = self:Self()
+    local mine = me and entry.applicants and entry.applicants[me]
+    local localStatus = self:GetLocalCalendarStatus(entry)
+    if localStatus ~= nil then
+        if localStatus ~= self.INVITED then return nil end
+
+        return entry.applied or (mine and mine.role) or entry.invitedRole or self:GetApplicationRole(entry)
+    end
+    if mine and mine.status == self.INVITED then return entry.applied or mine.role end
+
+    return entry.invitedRole
+end
+
+function Groups:AnswerInvite(accept)
+    local entry = self:Find(self.selected)
+    local role = self:GetOwnInvite(entry)
+    if not role or not GuildHelper.Calendar then return false end
+    local ok, answered = GuildHelper.Calendar:RespondInvite(self:GetCalendarTitle(entry), entry.when, entry.owner, accept, true)
+    if not ok and not answered then
+        UIErrorsFrame:AddMessage(GuildHelper:Trans("LID_GROUPANSWERFAILED"), 1, 0.3, 0.3)
+        return false
+    end
+    self.lastAction = GetTime()
+    entry.inviteAnswered = GetTime()
+    if accept and not entry.applied then
+        entry.applied = role
+        self:SendApplication(entry)
+    elseif not accept then
+        self:Withdraw(entry)
+    end
+    self:Refresh()
+
+    return true
+end
+
 function Groups:AnnounceInvite(entry)
     local text = format(GuildHelper:Trans("LID_GROUPINVITEDCHAT"), entry.name or "", self:GetActivityName(entry), self:FormatWhen(entry.when))
     DEFAULT_CHAT_FRAME:AddMessage("|cff00ff96[GuildHelper]|r " .. text)
@@ -1668,6 +1775,8 @@ function Groups:InviteMember(entry, member)
     local key = member and self:Name(member.name)
     if not key or self:IsSelfName(member.name) then return false end
     entry.applicants = entry.applicants or {}
+    local removed = self:FindRemoved(entry, member.name)
+    if removed then entry.removed[removed] = nil end
     local applicant = entry.applicants[key]
     if applicant then
         if applicant.inCalendar or self:IsInvitePending(applicant) then return false end
@@ -1728,7 +1837,7 @@ function Groups:TickCalendar(now)
     local oldest, oldestAt
     for key, entry in pairs(self:GetPlanned() or {}) do
         local at = self.calendarSynced[key] or 0
-        local interval = self:HasCalendarWork(entry) and self.CALENDARBUSY or self.PLANINTERVAL
+        local interval = self:GetCalendarInterval(entry)
         if entry.calendarTitle and self:IsOwn(entry) and now - at >= interval and (not oldestAt or at < oldestAt) then oldest, oldestAt = entry, at end
     end
     if oldest then self:SyncCalendar(oldest) end
@@ -1738,9 +1847,14 @@ function Groups:MergeCalendar(entry, invites)
     if not self:IsOwn(entry) or not self:Find(entry.key) then return end
     entry.applicants = entry.applicants or {}
     entry.slots = self:GetSlots(entry)
-    local seen, changed = {}, false
+    local seen, changed, drop = {}, false, {}
     for _, invite in ipairs(invites) do
-        local key, applicant = self:FindCalendarApplicant(entry, invite.name)
+        local key, applicant
+        if self:FindRemoved(entry, invite.name) then
+            tinsert(drop, invite.index)
+        else
+            key, applicant = self:FindCalendarApplicant(entry, invite.name)
+        end
         if key then seen[key] = true end
         if applicant and applicant.calendarPush then
             if applicant.calendarPush == invite.status then
@@ -1763,6 +1877,12 @@ function Groups:MergeCalendar(entry, invites)
             end
         end
         if applicant and invite.options then applicant.statusOptions = invite.options end
+    end
+    if entry.calendarPlayer and C_Calendar.EventRemoveInvite then
+        table.sort(drop, function(a, b) return a > b end)
+        for _, index in ipairs(drop) do
+            pcall(C_Calendar.EventRemoveInvite, index)
+        end
     end
 
     for key, applicant in pairs(entry.applicants) do
@@ -2064,7 +2184,9 @@ function Groups:ReadSignupSnapshot(owner, parts)
         local accepted = mark == "!"
         local status = self.statuses[tonumber(digit)] and tonumber(digit) or nil
         local key = self:Name(name)
-        if key and GuildHelper.Specs:GetRole(role) and (accepted or status or (entry[role] or 0) > 0) then
+        if parts[i + 1] == self.REMOVEDROLE then
+            if self:IsSelfName(name) then snapshot.selfRemoved = true end
+        elseif key and GuildHelper.Specs:GetRole(role) and (accepted or status or (entry[role] or 0) > 0) then
             if self:IsSelfName(name) then
                 snapshot.selfAccepted = accepted and role or nil
                 snapshot.selfStatus = status
@@ -2088,7 +2210,12 @@ function Groups:ReadSignupSnapshot(owner, parts)
     end
 
     local me = self:Self()
-    local invited = not entry.applied and snapshot.selfStatus == self.INVITED and snapshot.selfRole or nil
+    entry.removedSelf = snapshot.selfRemoved or nil
+    if snapshot.selfRemoved and entry.applied then
+        entry.applied = nil
+        DEFAULT_CHAT_FRAME:AddMessage("|cff00ff96[GuildHelper]|r " .. format(GuildHelper:Trans("LID_GROUPREMOVEDYOU"), entry.name or "", self:GetActivityName(entry)))
+    end
+    local invited = not entry.applied and not snapshot.selfRemoved and snapshot.selfStatus == self.INVITED and snapshot.selfRole or nil
     if invited and not entry.invitedRole then self:AnnounceInvite(entry) end
     entry.invitedRole = invited
     if entry.applied and me and entry.applicants then
@@ -2167,6 +2294,7 @@ function Groups:ReadApplication(owner, sender, parts)
         return false
     end
     entry.applicants = entry.applicants or {}
+    if parts[2] == "A" and entry.removed and entry.removed[owner] and self:IsOwn(entry) then return true end
     local previous = entry.applicants[owner]
     local keepsAccepted = previous and previous.accepted and previous.role == parts[5]
     if parts[2] == "W" and #parts == 4 then
@@ -3113,6 +3241,16 @@ function Groups:BuildDetail(content)
     self.apply:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -194)
     self.apply:SetWidth(140)
     self.apply:SetScript("OnClick", function() self:Apply() end)
+    self.answerAccept = Members:CreateButton(self.detail, "LID_GROUPANSWERACCEPT", true)
+    self.answerAccept:SetPoint("TOPLEFT", self.apply, "TOPLEFT")
+    self.answerAccept:SetPoint("BOTTOMRIGHT", self.apply, "BOTTOMRIGHT")
+    self.answerAccept:SetScript("OnClick", function() self:AnswerInvite(true) end)
+    self.answerAccept:Hide()
+    self.answerDecline = Members:CreateButton(self.detail, "LID_GROUPANSWERDECLINE")
+    self.answerDecline:SetPoint("LEFT", self.answerAccept, "RIGHT", 10, 0)
+    self.answerDecline:SetWidth(140)
+    self.answerDecline:Hide()
+    self.answerDecline:SetScript("OnClick", function() self:AnswerInvite(false) end)
     self.whisper = Members:CreateButton(self.detail, "LID_WHISPER")
     self.whisper:SetPoint("LEFT", self.apply, "RIGHT", 10, 0)
     self.whisper:SetWidth(130)
@@ -3358,6 +3496,15 @@ function Groups:FillRequests(list, rows, entry, applicants, emptyKey, planningLi
             row.stripe:SetShown(index % 2 == 0)
             row.button = GuildHelper.Members:CreateButton(row, "LID_INVITE")
             row.button:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+            row.remove = GuildHelper.Members:CreatePill(row, "×")
+            row.remove:SetSize(26, 26)
+            row.remove:SetScript("OnClick", function() self:RemoveApplicant(row.entry, row.applicant) end)
+            row.remove:HookScript("OnEnter", function(sel)
+                GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+                GameTooltip:SetText(GuildHelper:Trans("LID_GROUPREMOVEAPPLICANT"))
+                GameTooltip:Show()
+            end)
+            row.remove:HookScript("OnLeave", function() GameTooltip:Hide() end)
             row.undo = GuildHelper.Members:CreateButton(row, "LID_GROUPUNACCEPT")
             row.undo:SetPoint("RIGHT", row.button, "LEFT", -6, 0)
             row.undo:SetScript("OnClick", function() self:Unaccept(row.entry, row.applicant) end)
@@ -3427,16 +3574,21 @@ function Groups:FillRequests(list, rows, entry, applicants, emptyKey, planningLi
             row.statusPill:SetEnabled(self:CanChangeStatus(entry, applicant))
         end
         local side = (showStatus and row.statusPill) or (canUndo and row.undo) or nil
-        if side then
-            side:ClearAllPoints()
-            if showButton then
-                side:SetPoint("RIGHT", row.button, "LEFT", -6, 0)
-            else
-                side:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+        local showRemove = self:CanRemoveApplicant(entry, applicant)
+        row.remove:SetShown(showRemove)
+        local anchor, controls = nil, 0
+        for _, control in ipairs({showRemove and row.remove or false, showButton and row.button or false, side or false}) do
+            if control then
+                control:ClearAllPoints()
+                if anchor then
+                    control:SetPoint("RIGHT", anchor, "LEFT", -6, 0)
+                else
+                    control:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+                end
+                controls = controls + control:GetWidth() + (anchor and 6 or 0)
+                anchor = control
             end
         end
-        local controls = showButton and row.button:GetWidth() or 0
-        if side then controls = controls + side:GetWidth() + (showButton and 6 or 0) end
         row.text:SetPoint("RIGHT", row, "RIGHT", -(controls + (controls > 0 and 12 or 8)), 0)
         row:Show()
     end
@@ -3701,7 +3853,12 @@ function Groups:RefreshDetail()
     self.pageMinHeight = max(columns and 560 or 700, requestsTop + (columns and 240 or 106) + GuildHelper.Members.BOTTOM)
     self.pageScroll:GetScrollChild():SetHeight(max(self.pageMinHeight, self.pageScroll:GetHeight()))
     self.rolePill:SetShown(foreign and not self:IsOutdoor(self:GetListingMode(entry)))
-    self.apply:SetShown(foreign)
+    local answering = foreign and self:GetOwnInvite(entry) ~= nil
+    self.apply:SetShown(foreign and not answering)
+    self.answerAccept:SetShown(answering)
+    self.answerDecline:SetShown(answering)
+    self.whisper:ClearAllPoints()
+    self.whisper:SetPoint("LEFT", answering and self.answerDecline or self.apply, "RIGHT", 10, 0)
     self.whisper:SetShown(foreign)
     if entry then
         self:RefreshRequests(entry, planning, rest)
@@ -3718,7 +3875,7 @@ function Groups:RefreshDetail()
 
     self.rolePill:SetEnabled(true)
     GuildHelper.Theme:SetTrans(self.apply.text, applied and "LID_GROUPWITHDRAW" or "LID_GROUPAPPLY")
-    self.apply:SetEnabled(self:IsReady() and (applied ~= nil or (entry[self:GetApplicationRole(entry)] or 0) > 0))
+    self.apply:SetEnabled(self:IsReady() and (applied ~= nil or (not entry.removedSelf and (entry[self:GetApplicationRole(entry)] or 0) > 0)))
 end
 
 function Groups:Refresh()
