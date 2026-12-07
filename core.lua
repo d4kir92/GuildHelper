@@ -101,6 +101,52 @@ function GuildHelper:InitMinimapButton()
     GuildHelper.Theme:OnRefresh(function() params.vTT = GuildHelper:GetMinimapTooltip(icon) end)
 end
 
+GuildHelper.VIEWRANKS = {
+    {value = "", label = "LID_VIEWREAL"},
+    {value = "leader", label = "LID_RANKLEADER"},
+    {value = "officer", label = "LID_RANKOFFICER"},
+    {value = "member", label = "LID_RANKMEMBER"}
+}
+
+function GuildHelper:IsDeveloper()
+    return self.FeedbackShare ~= nil and self.FeedbackShare:IsDeveloper()
+end
+
+function GuildHelper:GetViewRank()
+    if self.viewRank and self:IsDeveloper() then return self.viewRank end
+
+    return nil
+end
+
+function GuildHelper:SetViewRank(rank)
+    self.viewRank = rank ~= "" and rank or nil
+    local window = self.Window
+    if window and window.UpdateViewBar then window:UpdateViewBar() end
+    if window and window.LayoutNav and window.frame then window:LayoutNav() end
+    if window and window.frame and window.frame:IsShown() and window.current then window:SelectPage(window.current) end
+end
+
+function GuildHelper:IsGuildLeader()
+    local view = self:GetViewRank()
+    if view then return view == "leader" end
+    if not IsInGuild() then return false end
+    if IsGuildLeader then return IsGuildLeader() == true end
+    local leader = self.Events and self.Events:GetLeader()
+
+    return leader ~= nil and self.Groups:IsSelfName(leader)
+end
+
+function GuildHelper:IsGuildOfficer()
+    local view = self:GetViewRank()
+    if view then return view ~= "member" end
+    if not IsInGuild() then return false end
+    if self:IsGuildLeader() then return true end
+    local _, _, rank = GetGuildInfo("player")
+    if type(rank) ~= "number" or not self.Bridge then return false end
+
+    return rank <= self.Bridge:GetOfficerRank()
+end
+
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("PLAYER_LOGIN")
 loader:SetScript("OnEvent", function(self, event)
@@ -118,13 +164,11 @@ loader:SetScript("OnEvent", function(self, event)
     GuildHelper:AddSlash("guhe", GuildHelper.ToggleWindow)
     GuildHelper:AddSlash("gh", GuildHelper.ToggleWindow)
     GuildHelper:AddSlash("ghtestlead", function()
-        if not GuildHelper.FeedbackShare or not GuildHelper.FeedbackShare:IsDeveloper() then
-            GuildHelper.testLeader = nil
+        if not GuildHelper:IsDeveloper() then
+            GuildHelper.viewRank = nil
             return
         end
-        GuildHelper.testLeader = not GuildHelper.testLeader
-        print("[GuildHelper]", GuildHelper.testLeader and "Testmodus Gildenleiter an" or "Testmodus Gildenleiter aus")
-        local window = GuildHelper.Window
-        if window and window.frame and window.frame:IsShown() and window.current then window:SelectPage(window.current) end
+        GuildHelper:SetViewRank(GuildHelper.viewRank ~= "leader" and "leader" or nil)
+        print("[GuildHelper]", GuildHelper.viewRank and "Testmodus Gildenleiter an" or "Testmodus Gildenleiter aus")
     end)
 end)

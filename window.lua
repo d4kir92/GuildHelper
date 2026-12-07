@@ -386,7 +386,11 @@ Window.GUILDLESSNAV = {
 }
 
 function Window:IsNavVisible(key)
-    if key == "management" then return GuildHelper.Bridge ~= nil and GuildHelper.Bridge:CanEdit() end
+    if key == "management" then
+        if GuildHelper:GetViewRank() then return GuildHelper:IsGuildOfficer() end
+
+        return GuildHelper:IsDeveloper() or (IsInGuild() and GuildHelper:IsGuildOfficer())
+    end
     if not IsInGuild() then return self.GUILDLESSNAV[key] == true end
 
     return true
@@ -858,6 +862,50 @@ function Window:CreateResizeGrip()
     self.grip = grip
 end
 
+function Window:CreateViewBar()
+    local bar = CreateFrame("Frame", nil, self.frame)
+    bar:SetPoint("BOTTOMLEFT", self.frame, "TOPLEFT", 0, 4)
+    bar:SetHeight(32)
+    Theme:Panel(bar, "panel", "border", 8)
+    local label = Theme:Text(bar, 12, "muted")
+    label:SetPoint("LEFT", bar, "LEFT", 10, 0)
+    Theme:SetTrans(label, "LID_VIEWAS")
+    local pill = GuildHelper.Members:CreateSelect(bar, "")
+    pill:SetPoint("LEFT", label, "RIGHT", 8, 0)
+    pill:SetScript("OnClick", function(button) Window:OpenViewMenu(button) end)
+    bar.label, bar.select = label, pill
+    self.viewBar = bar
+    self:UpdateViewBar()
+end
+
+function Window:GetViewLabel()
+    local current = GuildHelper:GetViewRank() or ""
+    for _, rank in ipairs(GuildHelper.VIEWRANKS) do
+        if rank.value == current then return GuildHelper:Trans(rank.label) end
+    end
+
+    return GuildHelper:Trans("LID_VIEWREAL")
+end
+
+function Window:OpenViewMenu(button)
+    local options = {}
+    for _, rank in ipairs(GuildHelper.VIEWRANKS) do
+        tinsert(options, {value = rank.value, label = GuildHelper:Trans(rank.label)})
+    end
+
+    GuildHelper.Members:OpenMenu(button, options, GuildHelper:GetViewRank() or "", function(value) GuildHelper:SetViewRank(value) end)
+end
+
+function Window:UpdateViewBar()
+    local bar = self.viewBar
+    if not bar then return end
+    local developer = GuildHelper:IsDeveloper()
+    bar:SetShown(developer)
+    if not developer then return end
+    GuildHelper.Members:SetPillText(bar.select, self:GetViewLabel())
+    bar:SetWidth(floor(bar.label:GetUnboundedStringWidth() + bar.select:GetWidth() + 30))
+end
+
 function Window:Create()
     local frame = self:CreateMainFrame()
     frame:SetSize(self.WIDTH, self.HEIGHT)
@@ -877,11 +925,13 @@ function Window:Create()
     self:CreateSidebar()
     self:CreateCloseButton()
     self:CreateResizeGrip()
+    self:CreateViewBar()
     self:ApplySize()
     frame:SetScript("OnShow", function()
         if GuildHelper.Notifications then GuildHelper.Notifications:Suppress() end
         Window:UpdateLogo()
         Window:UpdateGuildName()
+        Window:UpdateViewBar()
         Window:SelectPage(Window.current or GuildHelper:GetConfig("PAGE", "dashboard"))
         if GuildHelper.Settings then GuildHelper.Settings:ShowSetup() end
     end)
@@ -897,6 +947,7 @@ function Window:Create()
     Theme:OnRefresh(function()
         Window:UpdateLogo()
         Window:UpdateGuildName()
+        Window:UpdateViewBar()
     end)
 
     self.events = CreateFrame("Frame")

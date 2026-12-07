@@ -7,6 +7,7 @@ Bridge.PREFIX = "GHBridge"
 Bridge.TIMEOUT = 6
 Bridge.HELLO = 300
 Bridge.KEEP = 30 * 86400
+Bridge.OFFICERRANK = 1
 Bridge.status = "none"
 Bridge.guilds = {}
 Bridge.handlers = {}
@@ -33,18 +34,98 @@ function Bridge:GetLeader()
 end
 
 function Bridge:CanEdit()
-    if not IsInGuild() then return false end
-    if GuildHelper.testLeader then return true end
-    if IsGuildLeader then return IsGuildLeader() == true end
-    local leader = self:GetLeader()
-
-    return leader ~= nil and GuildHelper.Groups:IsSelfName(leader)
+    return GuildHelper:IsGuildLeader()
 end
 
 function Bridge:IsLeaderName(sender)
     local leader = self:GetLeader()
 
     return leader ~= nil and GuildHelper.Groups:Name(sender) == leader
+end
+
+function Bridge:GetOfficerRank()
+    local store = self:GetStore()
+
+    return store and store.officerRank or self.OFFICERRANK
+end
+
+function Bridge:IsRaidLocked()
+    local store = self:GetStore()
+
+    return store ~= nil and store.raidLock == true
+end
+
+function Bridge:GetRankIndex(name)
+    local Groups = GuildHelper.Groups
+    local key = Groups:Name(name)
+    if not key then return nil end
+    for index = 1, GetNumGuildMembers() or 0 do
+        local member, _, rank = GetGuildRosterInfo(index)
+        if GuildHelper:CanAccessValues(member, rank) and member and Groups:Name(member) == key then return rank end
+    end
+end
+
+function Bridge:IsOfficerName(sender)
+    if self:IsLeaderName(sender) then return true end
+    local rank = self:GetRankIndex(sender)
+
+    return rank ~= nil and rank <= self:GetOfficerRank()
+end
+
+function Bridge:GetRankName(rank)
+    local name = GuildControlGetRankName and GuildControlGetRankName(rank + 1)
+    if type(name) ~= "string" or name == "" or not GuildHelper:CanAccessValue(name) then return format("#%d", rank) end
+
+    return name
+end
+
+function Bridge:GetRankCount()
+    return GuildControlGetNumRanks and GuildControlGetNumRanks() or 0
+end
+
+function Bridge:GetOfficerRankNames()
+    local names = {}
+    for rank = 1, min(self:GetOfficerRank(), self:GetRankCount() - 1) do
+        tinsert(names, self:GetRankName(rank))
+    end
+
+    return #names > 0 and table.concat(names, ", ") or GuildHelper:Trans("LID_NONE")
+end
+
+function Bridge:BroadcastSettings()
+    local store = self:GetStore()
+    if not store or not store.settingsRevision or not GuildHelper:IsGuildOfficer() then return end
+    GuildHelper.Sync:Send(format("GS~%d~%d~%d", store.settingsRevision, self:GetOfficerRank(), store.raidLock and 1 or 0), "GS")
+end
+
+function Bridge:SaveSettings(officerRank, raidLock)
+    local store = self:GetStore()
+    if not store or not GuildHelper:IsGuildOfficer() then return end
+    if officerRank ~= self:GetOfficerRank() and not self:CanEdit() then return end
+    store.officerRank = officerRank
+    store.raidLock = raidLock or nil
+    store.settingsRevision = max(time(), (store.settingsRevision or 0) + 1)
+    self:BroadcastSettings()
+    self:UpdateVisible()
+    GuildHelper.Groups:Refresh()
+end
+
+function Bridge:OnSettingsMessage(message, sender)
+    if message == "GS~Q" then
+        if self:CanEdit() then self:BroadcastSettings() end
+
+        return
+    end
+    local revision, officerRank, raidLock = message:match("^GS~(%d+)~(%d+)~([01])$")
+    revision, officerRank = tonumber(revision), tonumber(officerRank)
+    local store = self:GetStore()
+    if not revision or not store then return end
+    self.settingsHeardAt = GetTime()
+    if revision <= (store.settingsRevision or 0) then return end
+    if not self:IsLeaderName(sender) and (officerRank ~= self:GetOfficerRank() or not self:IsOfficerName(sender)) then return end
+    store.settingsRevision, store.officerRank, store.raidLock = revision, officerRank, raidLock == "1" or nil
+    self:UpdateVisible()
+    GuildHelper.Groups:Refresh()
 end
 
 function Bridge:Validate(name, password)
@@ -222,10 +303,16 @@ end
 
 function Bridge:OnQuery()
     local store = self:GetStore()
-    if store and (store.rev or store.liveRepeatRevision) and self:CanEdit() then
+    if store and (store.rev or store.liveRepeatRevision or store.settingsRevision) and self:CanEdit() then
         C_Timer.After(random(3, 15), function()
             Bridge:Broadcast()
             Bridge:BroadcastLiveRepeat()
+            Bridge:BroadcastSettings()
+        end)
+    elseif store and store.settingsRevision and GuildHelper:IsGuildOfficer() then
+        local asked = GetTime()
+        C_Timer.After(random(20, 40), function()
+            if (Bridge.settingsHeardAt or 0) < asked then Bridge:BroadcastSettings() end
         end)
     end
 end
@@ -634,18 +721,58 @@ function Bridge:CreateButton(parent, label, width, action, primary)
     return button
 end
 
+function Bridge:CreatePanel(parent, height, title)
+    local panel = CreateFrame("Frame", nil, parent)
+    panel:SetSize(520, height)
+    Theme:Panel(panel, "panel", "border", 9)
+    local header = Theme:Text(panel, 11, "muted")
+    header:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -16)
+    Theme:SetTrans(header, title, true)
+
+    return panel
+end
+
+function Bridge:CreateInfoLine(panel, y)
+    local text = Theme:Text(panel, 12, "text")
+    text:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, y)
+    text:SetPoint("RIGHT", panel, "RIGHT", -18, 0)
+    text:SetJustifyH("LEFT")
+    text:SetWordWrap(true)
+
+    return text
+end
+
 function Bridge:Build(content, entry)
     Window:CreatePageTitle(content, entry.label)
-    local body = CreateFrame("Frame", nil, content)
-    body:SetAllPoints(content)
     local locked = Theme:Text(content, 14, "muted")
-    locked:SetPoint("TOPLEFT", content, "TOPLEFT", Window.PADDING, -80)
-    locked:SetPoint("RIGHT", content, "RIGHT", -Window.PADDING, 0)
     locked:SetJustifyH("LEFT")
     locked:SetWordWrap(true)
     Theme:SetTrans(locked, "LID_BRIDGENOPERMISSION")
+    local access = self:CreatePanel(content, 132, "LID_MANAGEMENTACCESS")
+    local accessLeader = self:CreateInfoLine(access, -38)
+    local accessOfficer = self:CreateInfoLine(access, -60)
+    local rankLabel = Theme:Text(access, 12, "muted")
+    rankLabel:SetPoint("TOPLEFT", access, "TOPLEFT", 18, -98)
+    Theme:SetTrans(rankLabel, "LID_MANAGEMENTOFFICERRANK")
+    local rankSelect = GuildHelper.Members:CreateSelect(access, "")
+    rankSelect:SetPoint("LEFT", rankLabel, "RIGHT", 10, 0)
+    rankSelect:SetScript("OnClick", function(button) Bridge:OpenRankMenu(button) end)
+    local officer = self:CreatePanel(content, 84, "LID_MANAGEMENTOFFICERSETTINGS")
+    officer:SetPoint("TOPLEFT", access, "BOTTOMLEFT", 0, -12)
+    local raidLock = GuildHelper.Settings:CreateCheck(officer)
+    raidLock:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -40)
+    raidLock:SetScript("OnClick", function() Bridge:SaveSettings(Bridge:GetOfficerRank(), not Bridge:IsRaidLocked()) end)
+    local raidLabel = Theme:Text(officer, 13, "text")
+    raidLabel:SetPoint("LEFT", raidLock, "RIGHT", 10, 0)
+    raidLabel:SetPoint("RIGHT", officer, "RIGHT", -18, 0)
+    raidLabel:SetJustifyH("LEFT")
+    raidLabel:SetWordWrap(true)
+    Theme:SetTrans(raidLabel, "LID_MANAGEMENTRAIDLOCK")
+    local body = CreateFrame("Frame", nil, content)
+    body:SetPoint("TOPLEFT", officer, "BOTTOMLEFT", 0, -12)
+    body:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
     local panel = CreateFrame("Frame", nil, body)
-    panel:SetPoint("TOPLEFT", body, "TOPLEFT", Window.PADDING, -80)
+    panel:SetPoint("TOPLEFT", body, "TOPLEFT", 0, 0)
     panel:SetSize(520, 300)
     Theme:Panel(panel, "panel", "border", 9)
     local header = Theme:Text(panel, 11, "muted")
@@ -692,6 +819,13 @@ function Bridge:Build(content, entry)
     Theme:SetTrans(repeatLabel, "LID_GROUPCHATREPEATENABLED")
     ui.body = body
     ui.locked = locked
+    ui.access = access
+    ui.accessLeader = accessLeader
+    ui.accessOfficer = accessOfficer
+    ui.rankLabel = rankLabel
+    ui.rankSelect = rankSelect
+    ui.officer = officer
+    ui.raidLock = raidLock
     ui.content = content
     self.ui = ui
     Window:BuildPlaceholder(body, entry, recruitment)
@@ -704,6 +838,15 @@ function Bridge:Build(content, entry)
     self:Update()
 end
 
+function Bridge:OpenRankMenu(button)
+    local options = {}
+    for rank = 1, max(1, self:GetRankCount() - 1) do
+        tinsert(options, {value = rank, label = self:GetRankName(rank)})
+    end
+
+    GuildHelper.Members:OpenMenu(button, options, self:GetOfficerRank(), function(value) Bridge:SaveSettings(value, Bridge:IsRaidLocked()) end)
+end
+
 function Bridge:SetButtonEnabled(button, enabled)
     button:SetEnabled(enabled)
     button:SetAlpha(enabled and 1 or 0.45)
@@ -714,8 +857,24 @@ function Bridge:Update()
     if ui == nil then return end
     local store = self:GetStore()
     local canEdit = self:CanEdit()
+    local officer = GuildHelper:IsGuildOfficer()
+    local top = -80
+    ui.access:SetPoint("TOPLEFT", ui.content, "TOPLEFT", Window.PADDING, top)
+    ui.locked:ClearAllPoints()
+    ui.locked:SetPoint("TOPLEFT", ui.content, "TOPLEFT", Window.PADDING, top)
+    ui.locked:SetPoint("RIGHT", ui.content, "RIGHT", -Window.PADDING, 0)
+    ui.locked:SetShown(not officer)
+    ui.access:SetShown(officer)
+    ui.officer:SetShown(officer)
+    if officer then
+        ui.accessLeader:SetText(format(GuildHelper:Trans("LID_MANAGEMENTACCESSLEADER"), self:GetRankName(0)))
+        ui.accessOfficer:SetText(format(GuildHelper:Trans("LID_MANAGEMENTACCESSOFFICER"), self:GetOfficerRankNames()))
+        ui.rankLabel:SetShown(canEdit)
+        ui.rankSelect:SetShown(canEdit)
+        if canEdit then GuildHelper.Members:SetPillText(ui.rankSelect, self:GetRankName(self:GetOfficerRank())) end
+        ui.raidLock:SetChecked(self:IsRaidLocked())
+    end
     ui.body:SetShown(canEdit)
-    ui.locked:SetShown(not canEdit)
     if not canEdit then
         ui.name:ClearFocus()
         ui.password:ClearFocus()
@@ -780,7 +939,10 @@ Bridge.events:SetScript("OnEvent", function(_, event, ...)
         local guild = sync:GetGuildKey()
         if guild ~= Bridge.repeatGuild then
             Bridge.repeatGuild = guild
-            if guild then sync:Send("GR~Q", "GR~Q", nil, guild) end
+            if guild then
+                sync:Send("GR~Q", "GR~Q", nil, guild)
+                sync:Send("GS~Q", "GS~Q", nil, guild)
+            end
         end
         if not IsInGuild() and Bridge.joined then
             Bridge:LeaveChannel(Bridge.joined)

@@ -85,7 +85,8 @@ function Bank:TrustedVersion(name)
 end
 
 function Bank:IsLeader()
-    if GuildHelper.testLeader then return true end
+    local view = GuildHelper:GetViewRank()
+    if view then return view == "leader" end
     local _, rank = self:Identity()
     return rank == 0
 end

@@ -21,7 +21,6 @@ Groups.raidModes = {
     {value = "S", label = "LID_RAIDPLANNED"}
 }
 Groups.pageModes = {groups = "L", raids = "R"}
-Groups.role = "DAMAGER"
 Groups.draft = {
     R = {note = ""},
     S = {note = "", TANK = 0, HEALER = 0, DAMAGER = 0, hour = 20, minute = 0},
@@ -53,6 +52,26 @@ Groups.RAIDCATEGORY = 3
 Groups.raidSizes = {[10] = true, [20] = true, [25] = true, [30] = true, [40] = true}
 Groups.ROW = 66
 Groups.roleOrder = {TANK = 1, HEALER = 2, DAMAGER = 3, NONE = 4}
+Groups.statuses = {
+    [0] = {name = "CALENDAR_STATUS_INVITED", color = "muted"},
+    [1] = {name = "CALENDAR_STATUS_ACCEPTED", color = "online", slot = true},
+    [2] = {name = "CALENDAR_STATUS_DECLINED", color = "muted"},
+    [3] = {name = "CALENDAR_STATUS_CONFIRMED", color = "online", slot = true},
+    [4] = {name = "CALENDAR_STATUS_OUT", color = "muted"},
+    [5] = {name = "CALENDAR_STATUS_STANDBY", color = "accent"},
+    [6] = {name = "CALENDAR_STATUS_SIGNEDUP", color = "text"},
+    [8] = {name = "CALENDAR_STATUS_TENTATIVE", color = "accent"}
+}
+Groups.statusMenu = {1, 2, 3, 4, 5, 6}
+Groups.moderatorMenu = {3, 4, 5, 8}
+Groups.CONFIRMED = 3
+Groups.SIGNEDUP = 6
+Groups.INVITED = 0
+Groups.MAXINVITETRIES = 3
+Groups.INVITEWAIT = 15
+Groups.CALENDARBUSY = 5
+Groups.statusOrder = {0, 1, 2, 3, 4, 5, 6, 8}
+Groups.answered = {[1] = true, [3] = true, [4] = true, [5] = true, [6] = true, [8] = true}
 Groups.WEEKDAYS = {"WEEKDAY_SUNDAY", "WEEKDAY_MONDAY", "WEEKDAY_TUESDAY", "WEEKDAY_WEDNESDAY", "WEEKDAY_THURSDAY", "WEEKDAY_FRIDAY", "WEEKDAY_SATURDAY"}
 function Groups:Name(name)
     if type(name) ~= "string" or name == "" or not GuildHelper:CanAccessValue(name) then return nil end
@@ -363,6 +382,8 @@ function Groups:AddActivity(list, key, name, size, low, high, mapID, journalID, 
     local raidSize = self:GetRaidSize(key)
     local option = {
         value = key,
+        name = name,
+        mapID = mapID,
         label = raidSize and format("%s (%d)", name, raidSize) or (range and format("%s (%s)", name, range) or name),
         level = level,
         maxLevel = level and type(high) == "number" and high >= level and high or nil,
@@ -1124,7 +1145,90 @@ function Groups:UpdatePlannedNeeds(entry)
     end
 end
 
+function Groups:UsesStatus(entry)
+    return entry ~= nil and entry.kind == "P" and self:GetListingMode(entry) == "S"
+end
+
+function Groups:GetStatus(applicant)
+    return applicant.status or (applicant.accepted and self.CONFIRMED or self.SIGNEDUP)
+end
+
+function Groups:GetStatusLabel(status)
+    local info = self.statuses[status]
+    if not info then return "" end
+
+    return _G[info.name] or GuildHelper:Trans(info.slot and "LID_GROUPACCEPTED" or "LID_GROUPSIGNED")
+end
+
+function Groups:FormatApplicantStatus(entry, applicant)
+    if entry.calendarTitle and not applicant.inCalendar then
+        local waiting = entry.calendarPlayer and "LID_GROUPINVITESENDING" or "LID_GROUPWAITSIGNUP"
+        local key = self:IsInvitePending(applicant) and waiting or "LID_GROUPNOTINCALENDAR"
+
+        return GuildHelper.Theme:GetHex("muted") .. GuildHelper:Trans(key) .. "|r"
+    end
+
+    return self:FormatStatus(self:GetStatus(applicant))
+end
+
+function Groups:FormatOwnStatus(mine)
+    if mine.status == self.INVITED then return GuildHelper.Theme:GetHex("muted") .. GuildHelper:Trans("LID_GROUPWAITSIGNUP") .. "|r" end
+
+    return self:FormatStatus(self:GetStatus(mine))
+end
+
+function Groups:FormatStatus(status)
+    local info = self.statuses[status]
+    if not info then return "" end
+
+    return GuildHelper.Theme:GetHex(info.color) .. self:GetStatusLabel(status) .. "|r"
+end
+
+function Groups:GetMenuStatuses(entry, applicant)
+    if not entry.calendarTitle then return self.statusMenu end
+    if not applicant.statusOptions then return self.moderatorMenu end
+    local allowed = {[self:GetStatus(applicant)] = true}
+    for _, status in ipairs(applicant.statusOptions) do allowed[status] = true end
+    local list = {}
+    for _, status in ipairs(self.statusOrder) do
+        if allowed[status] and self.statuses[status] then tinsert(list, status) end
+    end
+
+    return list
+end
+
+function Groups:GetStatusOptions(entry, applicant)
+    local options = {}
+    local full = not applicant.accepted and (entry[applicant.role] or 0) == 0
+    local waiting = not self:CanConfirm(entry, applicant)
+    for _, status in ipairs(self:GetMenuStatuses(entry, applicant)) do
+        local blocked = (full and self.statuses[status].slot) or (waiting and status == self.CONFIRMED)
+        tinsert(options, {value = status, label = self:FormatStatus(status), disabled = blocked or nil})
+    end
+
+    return options
+end
+
+function Groups:SetStatus(entry, applicant, status)
+    if not entry or not applicant or not self:UsesStatus(entry) or not self:IsOwn(entry) or not self.statuses[status] then return end
+    local slot = self.statuses[status].slot == true
+    if slot and not applicant.accepted and (entry[applicant.role] or 0) == 0 then return end
+    if not self:CanChangeStatus(entry, applicant) or (status == self.CONFIRMED and not self:CanConfirm(entry, applicant)) then return end
+    entry.slots = self:GetSlots(entry)
+    applicant.accepted = slot or nil
+    applicant.status = status
+    applicant.unread = nil
+    applicant.calendarPush = status
+    applicant.pushAt = GetTime()
+    self:UpdatePlannedNeeds(entry)
+    self:Broadcast(entry, true)
+    self:SyncCalendar(entry)
+    self:Refresh()
+end
+
 function Groups:Accept(entry, applicant)
+    if self:UsesStatus(entry) and entry.calendarTitle and applicant and not applicant.inCalendar then return self:InviteToCalendar(entry, applicant) end
+    if self:UsesStatus(entry) then return self:SetStatus(entry, applicant, self.CONFIRMED) end
     if not entry or not applicant or entry.kind ~= "P" or not self:IsOwn(entry) or applicant.accepted then return end
     if (entry[applicant.role] or 0) == 0 then return end
     entry.slots = self:GetSlots(entry)
@@ -1136,6 +1240,7 @@ function Groups:Accept(entry, applicant)
 end
 
 function Groups:Unaccept(entry, applicant)
+    if self:UsesStatus(entry) then return self:SetStatus(entry, applicant, self.SIGNEDUP) end
     if not entry or not applicant or entry.kind ~= "P" or not self:IsOwn(entry) or not applicant.accepted then return end
     entry.slots = self:GetSlots(entry)
     applicant.accepted = nil
@@ -1283,8 +1388,10 @@ function Groups:BroadcastSignups(entry)
     local header = "R~" .. entry.id .. "~" .. self.signupSerial .. "~"
     local chunks, payload = {}, ""
     for _, applicant in pairs(entry.applicants or {}) do
-        if (entry.kind == "P" or (applicant.expires or 0) > GetTime()) and (applicant.accepted or (entry[applicant.role] or 0) > 0) then
-            local record = "~" .. applicant.name .. "~" .. applicant.role .. (applicant.accepted and "!" or "")
+        local status = self:UsesStatus(entry) and applicant.status
+        if (entry.kind == "P" or (applicant.expires or 0) > GetTime()) and (applicant.accepted or status or (entry[applicant.role] or 0) > 0) then
+            local suffix = status and status ~= self:GetStatus({accepted = applicant.accepted}) and tostring(status) or ""
+            local record = "~" .. applicant.name .. "~" .. applicant.role .. (applicant.accepted and "!" or "") .. suffix
             if #header + #payload + #record > 235 then
                 chunks[#chunks + 1] = payload
                 payload = ""
@@ -1314,12 +1421,21 @@ function Groups:BroadcastOwn()
     end
 end
 
+function Groups:CanCreateRaids()
+    local Bridge = GuildHelper.Bridge
+
+    return not (Bridge and Bridge:IsRaidLocked()) or GuildHelper:IsGuildOfficer()
+end
+
 function Groups:Validate()
     if not self.guild then return false, "LID_NOGUILD" end
+    local editing = self:IsPlanned(self.mode) and self:GetCurrent() or self:GetOwnLive(self.mode)
+    if self:GetPageForMode(self.mode) == "raids" and not editing and not self:CanCreateRaids() then return false, "LID_GROUPRAIDLOCKED" end
     local draft = self.draft[self.mode]
     local activity = draft.activity and self:GetModeActivities(self.mode).map[draft.activity]
     if not activity then return false, self:IsOutdoor(self.mode) and "LID_GROUPCHOOSEACTIVITY" or "LID_GROUPCHOOSE" end
     if not self:IsPlanned(self.mode) then
+        self:SyncSoloRole(draft)
         if not self:IsOutdoor(self.mode) and self:IsSolo() and not GuildHelper.Specs:GetRole(draft.soloRole) then return false, "LID_GROUPCHOOSEROLE" end
         if self:Total(self:GetRecruitmentNeeds(self.mode, activity, draft.soloRole, nil, draft.reserved)) == 0 then return false, "LID_GROUPFULL" end
 
@@ -1353,6 +1469,7 @@ function Groups:Publish()
     local activity = self:GetModeActivities(self.mode).map[draft.activity]
     local entry = self:GetCurrent()
     local repost = self:IsManualRepost(entry)
+    local isNew = entry == nil
     if not entry then
         local stamp = time()
         local id
@@ -1375,6 +1492,7 @@ function Groups:Publish()
 
     if entry.kind == "L" then
         entry.soloRole = draft.soloRole
+        entry.soloChoice = draft.soloChoice
         entry.chatRepeatMinutes = draft.chatRepeatMinutes
     end
     entry.reserved = self:CopyReserved(draft.reserved)
@@ -1413,8 +1531,261 @@ function Groups:Publish()
         entry.lastChatText = nil
     end
     self:Broadcast(entry)
+    if isNew and self.mode == "S" and GuildHelper.Calendar then entry.calendarPending = true end
+    if not isNew and entry.calendarTitle and (entry.note ~= entry.calendarNote or entry.when ~= self:GetCalendarWhen(entry)) then entry.calendarUpdate = true end
     self:QueueAnnouncement(entry)
     self:TickAnnouncements()
+    local free = self.chatSendingAt ~= GetTime()
+    if entry.calendarPending and free then self:AddToCalendar(entry) end
+    if entry.calendarUpdate and free then self:UpdateCalendar(entry) end
+    self:Refresh()
+end
+
+function Groups:AddToCalendar(entry)
+    if not entry or not entry.calendarPending or not self:IsOwn(entry) or not GuildHelper.Calendar then return end
+    local activity = self:GetActivity(entry.activity)
+    local title = self:GetCalendarTitle(entry)
+    local ok, guild = GuildHelper.Calendar:CreateRaidEvent(title, activity and activity.mapID, entry.when, entry.note)
+    if ok then
+        entry.calendarPending = nil
+        entry.calendarTitle = guild and title or nil
+        entry.calendarPlayer = guild or nil
+        entry.calendarWhen, entry.calendarNote = entry.when, entry.note
+        if self.calendarSynced then self.calendarSynced[entry.key] = nil end
+    end
+    self:Refresh()
+end
+
+function Groups:GetCalendarWhen(entry)
+    return entry.calendarWhen or entry.when
+end
+
+function Groups:UpdateCalendar(entry, clicked)
+    if not entry or not entry.calendarUpdate or not entry.calendarTitle or not self:IsOwn(entry) or not GuildHelper.Calendar then return end
+    if GuildHelper.Calendar:UpdateRaidEvent(entry.calendarTitle, self:GetCalendarWhen(entry), entry.when, entry.note) then
+        entry.calendarUpdate = nil
+        entry.calendarWhen, entry.calendarNote = entry.when, entry.note
+    elseif clicked then
+        UIErrorsFrame:AddMessage(GuildHelper:Trans("LID_GROUPCALENDARBUSY"), 1, 0.3, 0.3)
+    end
+    self:Refresh()
+end
+
+function Groups:DeleteCalendar(entry)
+    if not entry or not entry.calendarTitle or not self:IsOwn(entry) or not GuildHelper.Calendar then return end
+    GuildHelper.Calendar:DeleteRaidEvent(entry.calendarTitle, self:GetCalendarWhen(entry), entry.owner)
+end
+
+function Groups:HoldCalendar()
+    local Calendar = GuildHelper.Calendar
+    if not Calendar then return end
+    local draft = self.draft.S
+    local entry = self.content and self.content:IsVisible() and self.mode == "S" and (self:Find(draft and draft.editing) or self:Find(self.selected))
+    if entry and entry.calendarTitle and self:IsOwn(entry) and (entry.calendarUpdate or entry.key == draft.editing) then
+        Calendar:Hold(entry.key, entry.calendarTitle, self:GetCalendarWhen(entry), entry.owner)
+    else
+        Calendar:Release()
+    end
+end
+
+function Groups:GetCalendarTitle(entry)
+    local activity = self:GetActivity(entry.activity)
+
+    return entry.calendarTitle or self:CleanText(activity and activity.name or entry.activityName, 31)
+end
+
+function Groups:BaseName(name)
+    local base = (name or ""):match("^([^%-]+)") or ""
+
+    return strlower(base:gsub("%s", ""))
+end
+
+function Groups:FindCalendarApplicant(entry, name)
+    local key = self:Name(name)
+    if not key or entry.applicants[key] then return key, key and entry.applicants[key] end
+    local base, found = self:BaseName(name), nil
+    for other, applicant in pairs(entry.applicants) do
+        if self:BaseName(applicant.name) == base then
+            if found then return key, nil end
+            found = other
+        end
+    end
+    if found then return found, entry.applicants[found] end
+
+    return key, nil
+end
+
+function Groups:HasCalendarWork(entry)
+    for _, applicant in pairs(entry.applicants or {}) do
+        if (applicant.calendarPush and GetTime() - (applicant.pushAt or 0) < self.INVITEWAIT * 2) or (entry.calendarPlayer and self:IsInvitePending(applicant)) then return true end
+    end
+
+    return false
+end
+
+function Groups:GetCalendarName(name)
+    local short, realm = (name or ""):match("^(.-)%-([^%-]+)$")
+    local own = (GetRealmName and GetRealmName() or ""):gsub("%s", "")
+    if short and short ~= "" and realm:gsub("%s", "") == own then return short end
+
+    return name
+end
+
+function Groups:GetMemberRole(name)
+    local Members = GuildHelper.Members
+    local member = Members:FindByName(name)
+    local data = member and Members:GetData(member)
+    local spec = data and data.specs and data.specs[1]
+
+    return spec and GuildHelper.Specs:GetRole(spec.role) and spec.role or "DAMAGER"
+end
+
+function Groups:CanConfirm(entry, applicant)
+    return not entry.calendarTitle or (applicant.inCalendar == true and self.answered[self:GetStatus(applicant)] == true)
+end
+
+function Groups:CanChangeStatus(entry, applicant)
+    if applicant.status == self.INVITED then return false end
+
+    return not entry.calendarTitle or applicant.inCalendar == true
+end
+
+function Groups:IsCalendarInvited(entry)
+    if not self:UsesStatus(entry) then return false end
+    local me = self:Self()
+    local mine = me and entry.applicants and entry.applicants[me]
+
+    return mine ~= nil and mine.status ~= nil
+end
+
+function Groups:AnnounceInvite(entry)
+    local text = format(GuildHelper:Trans("LID_GROUPINVITEDCHAT"), entry.name or "", self:GetActivityName(entry), self:FormatWhen(entry.when))
+    DEFAULT_CHAT_FRAME:AddMessage("|cff00ff96[GuildHelper]|r " .. text)
+end
+
+function Groups:InviteMember(entry, member)
+    if not entry or not member or not self:UsesStatus(entry) or not self:IsOwn(entry) then return false end
+    local key = member and self:Name(member.name)
+    if not key or self:IsSelfName(member.name) then return false end
+    entry.applicants = entry.applicants or {}
+    local applicant = entry.applicants[key]
+    if applicant then
+        if applicant.inCalendar or self:IsInvitePending(applicant) then return false end
+        self:InviteToCalendar(entry, applicant)
+
+        return true
+    end
+    entry.applicants[key] = {name = member.name, role = self:GetMemberRole(member.name)}
+    self:InviteToCalendar(entry, entry.applicants[key])
+
+    return true
+end
+
+function Groups:IsInvitePending(applicant)
+    return applicant.invite == true and (applicant.inviteTries or 0) < self.MAXINVITETRIES
+end
+
+function Groups:InviteToCalendar(entry, applicant)
+    if not entry or not applicant or self:IsInvitePending(applicant) or applicant.inCalendar or not self:IsOwn(entry) then return end
+    if applicant.accepted then
+        entry.slots = self:GetSlots(entry)
+        applicant.accepted = nil
+        self:UpdatePlannedNeeds(entry)
+    end
+    applicant.invite = true
+    applicant.inviteTries, applicant.inviteAt = nil, nil
+    applicant.status = self.INVITED
+    applicant.calendarPush = nil
+    applicant.unread = nil
+    self:Broadcast(entry, true)
+    self:SyncCalendar(entry)
+    self:Refresh()
+end
+
+function Groups:SyncCalendar(entry)
+    if not entry or not entry.calendarTitle or not self:IsOwn(entry) or not GuildHelper.Calendar then return false end
+    local ok = GuildHelper.Calendar:ReadRaidEvent(entry.calendarTitle, self:GetCalendarWhen(entry), entry.owner, function(invites) self:MergeCalendar(entry, invites) end, entry.key)
+    self.calendarSynced = self.calendarSynced or {}
+    if ok then self.calendarSynced[entry.key] = GetTime() end
+
+    return ok
+end
+
+function Groups:SyncOpenEvent()
+    local Calendar = GuildHelper.Calendar
+    if not Calendar then return end
+    for _, entry in pairs(self:GetPlanned() or {}) do
+        if entry.calendarTitle and self:IsOwn(entry) and Calendar:IsOpenRaidEvent(entry.calendarTitle, self:GetCalendarWhen(entry)) then
+            self:SyncCalendar(entry)
+
+            return
+        end
+    end
+end
+
+function Groups:TickCalendar(now)
+    self.calendarSynced = self.calendarSynced or {}
+    local oldest, oldestAt
+    for key, entry in pairs(self:GetPlanned() or {}) do
+        local at = self.calendarSynced[key] or 0
+        local interval = self:HasCalendarWork(entry) and self.CALENDARBUSY or self.PLANINTERVAL
+        if entry.calendarTitle and self:IsOwn(entry) and now - at >= interval and (not oldestAt or at < oldestAt) then oldest, oldestAt = entry, at end
+    end
+    if oldest then self:SyncCalendar(oldest) end
+end
+
+function Groups:MergeCalendar(entry, invites)
+    if not self:IsOwn(entry) or not self:Find(entry.key) then return end
+    entry.applicants = entry.applicants or {}
+    entry.slots = self:GetSlots(entry)
+    local seen, changed = {}, false
+    for _, invite in ipairs(invites) do
+        local key, applicant = self:FindCalendarApplicant(entry, invite.name)
+        if key then seen[key] = true end
+        if applicant and applicant.calendarPush then
+            if applicant.calendarPush == invite.status then
+                applicant.calendarPush = nil
+            elseif invite.status ~= self.INVITED and C_Calendar.EventSetInviteStatus then
+                pcall(C_Calendar.EventSetInviteStatus, invite.index, applicant.calendarPush)
+            end
+        elseif key and self.statuses[invite.status] then
+            if not applicant then
+                applicant = {name = invite.name, role = self:GetMemberRole(invite.name), calendar = true, unread = true}
+                entry.applicants[key] = applicant
+                changed = true
+                if GuildHelper.Notifications then GuildHelper.Notifications:Application(entry.key, key, invite.name) end
+            end
+            local slot = self.statuses[invite.status].slot == true
+            if applicant.status ~= invite.status or (applicant.accepted == true) ~= slot then
+                applicant.status = invite.status
+                applicant.accepted = slot or nil
+                changed = true
+            end
+        end
+        if applicant and invite.options then applicant.statusOptions = invite.options end
+    end
+
+    for key, applicant in pairs(entry.applicants) do
+        if seen[key] then
+            if not applicant.inCalendar or applicant.invite then changed = true end
+            applicant.inCalendar, applicant.invite, applicant.inviteTries = true, nil, nil
+        elseif applicant.calendar then
+            entry.applicants[key] = nil
+            changed = true
+        elseif applicant.inCalendar then
+            applicant.inCalendar, applicant.status, applicant.accepted, applicant.calendarPush = nil, nil, nil, nil
+            changed = true
+        elseif entry.calendarPlayer and self:IsInvitePending(applicant) and C_Calendar.EventInvite and GetTime() - (applicant.inviteAt or -self.INVITEWAIT) >= self.INVITEWAIT then
+            applicant.inviteTries = (applicant.inviteTries or 0) + 1
+            applicant.inviteAt = GetTime()
+            pcall(C_Calendar.EventInvite, self:GetCalendarName(applicant.name))
+            changed = changed or not self:IsInvitePending(applicant)
+        end
+    end
+
+    if not changed then return end
+    self:UpdatePlannedNeeds(entry)
+    self:Broadcast(entry, true)
     self:Refresh()
 end
 
@@ -1458,6 +1829,7 @@ function Groups:RestoreLiveEntry(entry, signupSerial)
     self.live[entry.key] = entry
     local draft = self.draft[mode]
     draft.activity, draft.note, draft.soloRole = entry.activity, entry.note, entry.soloRole
+    draft.soloChoice = entry.soloChoice or entry.soloRole
     draft.activities = self:GetActivityKeys(entry)
     draft.reserved = self:CopyReserved(entry.reserved) or {}
     entry.extraSignature = nil
@@ -1491,7 +1863,9 @@ function Groups:GetCurrent()
 end
 
 function Groups:CloseCurrent()
-    self:Close(self:GetCurrent())
+    local entry = self:GetCurrent()
+    self:DeleteCalendar(entry)
+    self:Close(entry)
 end
 
 function Groups:Request()
@@ -1509,6 +1883,7 @@ function Groups:SendApplication(entry)
         name = GuildHelper.Sync:GetOwnName() or UnitName("player"),
         role = entry.applied,
         accepted = previous and previous.accepted and previous.role == entry.applied or nil,
+        status = previous and previous.role == entry.applied and previous.status or nil,
         expires = entry.kind == "L" and GetTime() + self.TTL or nil
     }
     self:Send(table.concat({"A", entry.owner, entry.id, entry.applied}, "~"), "A" .. entry.key)
@@ -1521,8 +1896,57 @@ function Groups:Withdraw(entry)
     if entry.applicants then entry.applicants[self:Self()] = nil end
 end
 
+function Groups:GetChoiceSpec(choice)
+    local Specs = GuildHelper.Specs
+    if type(choice) == "number" then
+        local spec = Specs:GetOwn()[choice]
+
+        return spec and Specs:GetRole(spec.role) and spec or nil
+    end
+
+    return Specs:GetRole(choice) and {role = choice} or nil
+end
+
+function Groups:ResolveChoice(choice, fallback)
+    local spec = self:GetChoiceSpec(choice)
+    if spec then return choice, spec end
+    for slot = 1, #GuildHelper.Specs.SLOTS do
+        spec = self:GetChoiceSpec(slot)
+        if spec then return slot, spec end
+    end
+
+    return fallback, self:GetChoiceSpec(fallback)
+end
+
+function Groups:GetChoiceOptions()
+    local Specs = GuildHelper.Specs
+    local options = {}
+    for slot = 1, #Specs.SLOTS do
+        local spec = self:GetChoiceSpec(slot)
+        if spec then tinsert(options, {value = slot, label = GuildHelper:Trans(slot == 1 and "LID_MAINSPECSHORT" or "LID_SECONDSPECSHORT") .. ":  " .. Specs:Format(spec)}) end
+    end
+
+    tinsert(options, {header = true, label = GuildHelper:Trans("LID_GROUPCUSTOMROLE")})
+    for _, role in ipairs(Specs.ROLES) do
+        tinsert(options, {value = role.value, label = Specs:Format({role = role.value})})
+    end
+
+    return options
+end
+
+function Groups:SyncSoloRole(draft)
+    local choice, spec = self:ResolveChoice(draft.soloChoice)
+    draft.soloChoice = choice
+    draft.soloRole = spec and spec.role
+
+    return spec
+end
+
 function Groups:GetApplicationRole(entry)
-    return self:IsOutdoor(self:GetListingMode(entry)) and "DAMAGER" or self.role
+    if self:IsOutdoor(self:GetListingMode(entry)) then return "DAMAGER" end
+    local _, spec = self:ResolveChoice(self.roleChoice, "DAMAGER")
+
+    return spec.role
 end
 
 function Groups:Apply()
@@ -1531,8 +1955,10 @@ function Groups:Apply()
     if not entry or self:IsOwn(entry) then return end
     self.lastAction = GetTime()
     local role = self:GetApplicationRole(entry)
+    local calendar = self:UsesStatus(entry) and GuildHelper.Calendar
     if entry.applied then
         self:Withdraw(entry)
+        if calendar then calendar:RespondInvite(self:GetCalendarTitle(entry), entry.when, entry.owner, false) end
     elseif (entry[role] or 0) > 0 then
         if entry.kind == "L" then
             for _, other in pairs(self.live) do
@@ -1633,18 +2059,22 @@ function Groups:ReadSignupSnapshot(owner, parts)
 
     if not snapshot or snapshot.serial ~= serial or snapshot.next ~= index or snapshot.total ~= total then return false end
     for i = 7, #parts, 2 do
-        local name, role = parts[i], parts[i + 1]
-        local accepted = role:sub(-1) == "!"
-        if accepted then role = role:sub(1, -2) end
+        local name = parts[i]
+        local role, mark, digit = parts[i + 1]:match("^(%u+)(!?)(%d?)$")
+        local accepted = mark == "!"
+        local status = self.statuses[tonumber(digit)] and tonumber(digit) or nil
         local key = self:Name(name)
-        if key and GuildHelper.Specs:GetRole(role) and (accepted or (entry[role] or 0) > 0) then
+        if key and GuildHelper.Specs:GetRole(role) and (accepted or status or (entry[role] or 0) > 0) then
             if self:IsSelfName(name) then
                 snapshot.selfAccepted = accepted and role or nil
+                snapshot.selfStatus = status
+                snapshot.selfRole = role
             else
                 snapshot.applicants[key] = {
                     name = name,
                     role = role,
                     accepted = accepted or nil,
+                    status = status,
                     expires = entry.kind == "L" and GetTime() + self.TTL or nil
                 }
             end
@@ -1658,9 +2088,15 @@ function Groups:ReadSignupSnapshot(owner, parts)
     end
 
     local me = self:Self()
+    local invited = not entry.applied and snapshot.selfStatus == self.INVITED and snapshot.selfRole or nil
+    if invited and not entry.invitedRole then self:AnnounceInvite(entry) end
+    entry.invitedRole = invited
     if entry.applied and me and entry.applicants then
         local mine = entry.applicants[me]
-        if mine then mine.accepted = snapshot.selfAccepted ~= nil and snapshot.selfAccepted == mine.role or nil end
+        if mine then
+            mine.accepted = snapshot.selfAccepted ~= nil and snapshot.selfAccepted == mine.role or nil
+            mine.status = snapshot.selfStatus
+        end
         snapshot.applicants[me] = mine
     end
 
@@ -1735,13 +2171,22 @@ function Groups:ReadApplication(owner, sender, parts)
     local keepsAccepted = previous and previous.accepted and previous.role == parts[5]
     if parts[2] == "W" and #parts == 4 then
         entry.applicants[owner] = nil
-    elseif parts[2] == "A" and #parts == 5 and GuildHelper.Specs:GetRole(parts[5]) and (keepsAccepted or (entry[parts[5]] or 0) > 0) then
+    elseif parts[2] == "A" and #parts == 5 and GuildHelper.Specs:GetRole(parts[5]) and (keepsAccepted or (previous and previous.status and (previous.role == parts[5] or previous.invite)) or (entry[parts[5]] or 0) > 0) then
         local isNew = previous == nil
         local own = self:IsOwn(entry)
+        local keep = previous and (previous.role == parts[5] or previous.invite)
         entry.applicants[owner] = {
             name = sender,
             role = parts[5],
             accepted = keepsAccepted or nil,
+            status = keep and previous.status or nil,
+            calendarPush = keep and previous.calendarPush or nil,
+            invite = keep and previous.invite or nil,
+            inviteTries = keep and previous.inviteTries or nil,
+            inviteAt = keep and previous.inviteAt or nil,
+            pushAt = keep and previous.pushAt or nil,
+            statusOptions = keep and previous.statusOptions or nil,
+            inCalendar = keep and previous.inCalendar or nil,
             unread = own and (isNew or previous.unread) or nil,
             expires = entry.kind == "L" and GetTime() + self.TTL or nil
         }
@@ -1858,6 +2303,7 @@ function Groups:Tick()
         if self:IsOwn(entry) then self:TickOwnLive(entry, now) end
     end
     self:TickAnnouncements(true)
+    self:TickMassInvite(now)
     if not self.rosterReadyAt or now >= self.rosterReadyAt then self.dirty = nil end
     for key, entry in pairs(self.live) do
         if not self:IsOwn(entry) and (entry.expires or 0) <= now then
@@ -1882,7 +2328,11 @@ function Groups:Tick()
         end
     end
 
+    self:TickCalendar(now)
     for _, entry in ipairs(self:GetList()) do
+        if entry.applied and not self:IsOwn(entry) and self:IsCalendarInvited(entry) and GuildHelper.Calendar then
+            GuildHelper.Calendar:RespondInvite(self:GetCalendarTitle(entry), entry.when, entry.owner, true)
+        end
         if entry.applied then
             local interval = entry.kind == "L" and self.INTERVAL or self.PLANINTERVAL
             if entry.kind == "L" and (entry[entry.applied] or 0) == 0 then
@@ -1905,6 +2355,106 @@ end
 function Groups:Invite(applicant)
     if not applicant or not self:CanInvite() then return end
     GuildHelper.Members:InviteName(applicant.name)
+end
+
+Groups.PARTYINVITES = 4
+Groups.MASSINVITEWAIT = 120
+Groups.CONVERTWAIT = 2
+function Groups:IsInOwnGroup(name)
+    local base = self:BaseName(name)
+    if base == "" then return false end
+    for _, unit in ipairs(self:GetGroupUnits()) do
+        local unitName = UnitName(unit)
+        if type(unitName) == "string" and GuildHelper:CanAccessValue(unitName) and self:BaseName(unitName) == base then return true end
+    end
+
+    return false
+end
+
+function Groups:GetMassInviteNames(entry)
+    local names = {}
+    if not entry or not self:UsesStatus(entry) then return names end
+    local planning = self:SplitApplicants(entry)
+    for _, applicant in ipairs(planning) do
+        if not applicant.leader and not self:IsSelfName(applicant.name) and not self:IsInOwnGroup(applicant.name) then tinsert(names, applicant.name) end
+    end
+
+    return names
+end
+
+function Groups:IsMassInviting(entry)
+    return entry ~= nil and self.massInvite ~= nil and self.massInvite.key == entry.key
+end
+
+function Groups:CanMassInvite(entry)
+    return self:IsOwn(entry) and not self:IsMassInviting(entry) and self:CanInvite() and #self:GetMassInviteNames(entry) > 0
+end
+
+function Groups:ConvertGroupToRaid()
+    if C_PartyInfo and C_PartyInfo.ConvertToRaid then
+        C_PartyInfo.ConvertToRaid()
+    elseif ConvertToRaid then
+        ConvertToRaid()
+    end
+end
+
+function Groups:IsGroupLeader()
+    return IsInGroup() and UnitIsGroupLeader("player") == true
+end
+
+function Groups:MassInvite(entry)
+    if not self:IsOwn(entry) or not self:CanInvite() then return 0 end
+    local names = self:GetMassInviteNames(entry)
+    if #names == 0 then return 0 end
+    local queue, now = {}, 0
+    if IsInRaid() or (IsInGroup() and not self:IsGroupLeader()) then
+        for _, name in ipairs(names) do
+            GuildHelper.Members:InviteName(name)
+        end
+    else
+        local free = IsInGroup() and 0 or self.PARTYINVITES
+        for index, name in ipairs(names) do
+            if index <= free then
+                GuildHelper.Members:InviteName(name)
+            else
+                tinsert(queue, name)
+            end
+        end
+        now = GetTime()
+        if IsInGroup() then self:ConvertGroupToRaid() end
+        self.massInvite = {
+            key = entry.key,
+            queue = queue,
+            expires = now + self.MASSINVITEWAIT,
+            convertAt = now + self.CONVERTWAIT
+        }
+    end
+
+    DEFAULT_CHAT_FRAME:AddMessage("|cff00ff96[GuildHelper]|r " .. format(GuildHelper:Trans(#queue > 0 and "LID_GROUPMASSINVITEWAIT" or "LID_GROUPMASSINVITED"), #names - #queue, #queue))
+    self:Refresh()
+
+    return #names - #queue
+end
+
+function Groups:TickMassInvite(now)
+    local job = self.massInvite
+    if not job then return end
+    if now >= job.expires or not self:Find(job.key) then
+        self.massInvite = nil
+        self:Refresh()
+        return
+    end
+    if InCombatLockdown() then return end
+    if IsInRaid() then
+        self.massInvite = nil
+        for _, name in ipairs(job.queue) do
+            if not self:IsInOwnGroup(name) then GuildHelper.Members:InviteName(name) end
+        end
+        self:Refresh()
+    elseif self:IsGroupLeader() and now >= job.convertAt then
+        job.convertAt = now + self.CONVERTWAIT
+        self:ConvertGroupToRaid()
+    end
 end
 
 function Groups:Needs(entry)
@@ -1946,6 +2496,7 @@ function Groups:SetMode(mode)
     self.mode = mode
     self.pageModes[self:GetPageForMode(mode)] = mode
     self.selected = nil
+    self.detailOpen = nil
     if GuildHelper.Members.menu then GuildHelper.Members.menu:Hide() end
     self:SyncNote()
     self:Refresh()
@@ -1975,10 +2526,7 @@ function Groups:NewDraft()
     local draft = self.draft[self.mode]
     draft.editing = nil
     draft.note = ""
-    for _, item in ipairs(self:GetDraftReserved(draft)) do
-        if item.took then draft[item.role] = (draft[item.role] or 0) + 1 end
-    end
-    draft.reserved = {}
+    self:ClearDraftReserved(draft)
     self:SyncNote()
     self:Refresh()
 end
@@ -1987,10 +2535,56 @@ function Groups:SyncNote()
     if self.noteBox then self.noteBox:SetText(self.draft[self.mode].note or "") end
 end
 
-function Groups:Select(entry)
+function Groups:Select(entry, open)
     self.selected = entry.key
+    if open and self:UsesDetailView() then self.detailOpen = true end
     if self:IsOwn(entry) and entry.kind == "P" then self:LoadDraft(entry) end
     self:Refresh()
+end
+
+function Groups:UsesDetailView()
+    return self:GetPageForMode(self.mode) == "raids"
+end
+
+function Groups:CloseDetail()
+    self.detailOpen = nil
+    self:Refresh()
+end
+
+function Groups:IsDetailFull()
+    return self.detailOpen == true and self:UsesDetailView() and self:Find(self.selected) ~= nil
+end
+
+function Groups:LayoutPage()
+    local body, bottom = self.detail:GetParent(), GuildHelper.Members.BOTTOM
+    local split = self:UsesDetailView()
+    local full = self:IsDetailFull()
+    if not full then self.detailOpen = nil end
+    self.form:SetShown(not full)
+    self.list:SetShown(not full)
+    self.detail:SetShown(not split or full)
+    self.detailBack:SetShown(full)
+    self.detailTitle:SetPoint("RIGHT", self.detail, "RIGHT", full and -130 or -14, 0)
+    self.detail:ClearAllPoints()
+    self.form:ClearAllPoints()
+    self.list:ClearAllPoints()
+    if full then
+        self.detail:SetPoint("TOPLEFT", body, "TOPLEFT", 0, 0)
+        self.detail:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, bottom)
+    elseif split then
+        self.form:SetPoint("TOPLEFT", body, "TOPLEFT", 0, 0)
+        self.form:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, 0)
+        self.list:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -12)
+        self.list:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, bottom)
+    else
+        self.detail:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, 0)
+        self.detail:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, bottom)
+        self.detail:SetWidth(self.DETAILWIDTH)
+        self.form:SetPoint("TOPLEFT", body, "TOPLEFT", 0, 0)
+        self.form:SetPoint("TOPRIGHT", self.detail, "TOPLEFT", -12, 0)
+        self.list:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -12)
+        self.list:SetPoint("BOTTOMRIGHT", self.detail, "BOTTOMLEFT", -12, 0)
+    end
 end
 
 function Groups:OpenListing(entry)
@@ -1999,7 +2593,7 @@ function Groups:OpenListing(entry)
     Window:SelectPage(self:GetPageForMode(mode))
     Window.frame:Show()
     self:SetMode(mode)
-    self:Select(entry)
+    self:Select(entry, true)
 end
 
 function Groups:Text(parent, key, x, y, size, color)
@@ -2076,21 +2670,12 @@ function Groups:BuildReservations(form)
     self.reserveBox:SetScript("OnTextChanged", function(box)
         self.reservePlaceholder:SetShown(box:GetText() == "")
         self:UpdateReserveAdd()
-        self:UpdateReserveSuggest()
     end)
     self.reserveBox:SetScript("OnEnterPressed", function() self:AddReservation() end)
-    self.reserveBox:HookScript("OnEditFocusGained", function() self:UpdateReserveSuggest() end)
-    self.reserveBox:HookScript("OnEditFocusLost", function()
-        if not self.reserveSuggest:IsMouseOver() then self.reserveSuggest:Hide() end
+    self.reserveSuggest = self:CreateSuggest(self.reserveBox, function() return self:GetReservedKeys() end, function(member)
+        self.reserveBox:SetText(member.short)
+        self:AddReservation()
     end)
-    self.reserveSuggest = CreateFrame("Frame", nil, self.reserveBox)
-    self.reserveSuggest:SetPoint("TOPLEFT", self.reserveBox, "BOTTOMLEFT", 0, -2)
-    self.reserveSuggest:SetWidth(240)
-    self.reserveSuggest:SetFrameStrata("DIALOG")
-    self.reserveSuggest:EnableMouse(true)
-    Theme:Panel(self.reserveSuggest, "card", "border", 6)
-    self.reserveSuggest.rows = {}
-    self.reserveSuggest:Hide()
     self.reserveAdd = Members:CreateButton(form, "LID_GROUPRESERVE")
     self.reserveAdd:SetPoint("TOPLEFT", self.reserveBox, "TOPRIGHT", 8, 0)
     self.reserveAdd:SetPoint("BOTTOMLEFT", self.reserveBox, "BOTTOMRIGHT", 8, 0)
@@ -2100,13 +2685,36 @@ function Groups:BuildReservations(form)
 end
 
 Groups.RESERVESUGGEST = 6
-function Groups:ReserveMatches(query)
-    local taken, list = {}, {}
+function Groups:CreateSuggest(box, getTaken, onPick)
+    local list = CreateFrame("Frame", nil, box)
+    list:SetPoint("TOPLEFT", box, "BOTTOMLEFT", 0, -2)
+    list:SetWidth(240)
+    list:SetFrameStrata("DIALOG")
+    list:EnableMouse(true)
+    GuildHelper.Theme:Panel(list, "card", "border", 6)
+    list.rows, list.box, list.getTaken, list.onPick = {}, box, getTaken, onPick
+    list:Hide()
+    box:HookScript("OnTextChanged", function() self:UpdateSuggest(list) end)
+    box:HookScript("OnEditFocusGained", function() self:UpdateSuggest(list) end)
+    box:HookScript("OnEditFocusLost", function()
+        if not list:IsMouseOver() then list:Hide() end
+    end)
+
+    return list
+end
+
+function Groups:GetReservedKeys()
+    local taken = {}
     for _, item in ipairs(self:GetDraftReserved(self.draft[self.mode])) do
         local key = self:Name(item.name)
         if key then taken[key] = true end
     end
 
+    return taken
+end
+
+function Groups:SuggestMatches(query, taken)
+    local list = {}
     for _, member in ipairs(GuildHelper.Members.list or {}) do
         local short = member.short
         local lower = type(short) == "string" and GuildHelper:CanAccessValue(short) and strlower(short)
@@ -2127,9 +2735,12 @@ function Groups:ReserveMatches(query)
     return list
 end
 
-function Groups:ReserveSuggestRow(index)
+function Groups:ReserveMatches(query)
+    return self:SuggestMatches(query, self:GetReservedKeys())
+end
+
+function Groups:SuggestRow(list, index)
     local Theme = GuildHelper.Theme
-    local list = self.reserveSuggest
     local row = list.rows[index]
     if row then return row end
     row = CreateFrame("Button", nil, list)
@@ -2147,23 +2758,21 @@ function Groups:ReserveSuggestRow(index)
     row:SetScript("OnLeave", function(button) button.hover:SetShown(false) end)
     row:SetScript("OnClick", function(button)
         list:Hide()
-        self.reserveBox:SetText(button.name)
-        self:AddReservation()
+        list.onPick(button.member)
     end)
     list.rows[index] = row
 
     return row
 end
 
-function Groups:UpdateReserveSuggest()
-    local list = self.reserveSuggest
-    if not list then return end
-    local query = strlower(strtrim(self.reserveBox:GetText() or ""))
-    if query == "" or not self.reserveBox:HasFocus() or not self.reserveBox:IsVisible() then return list:Hide() end
-    local matches = self:ReserveMatches(query)
+function Groups:UpdateSuggest(list)
+    local box = list.box
+    local query = strlower(strtrim(box:GetText() or ""))
+    if query == "" or not box:HasFocus() or not box:IsVisible() then return list:Hide() end
+    local matches = self:SuggestMatches(query, list.getTaken())
     for index, match in ipairs(matches) do
-        local row = self:ReserveSuggestRow(index)
-        row.name = match.member.short
+        local row = self:SuggestRow(list, index)
+        row.member = match.member
         row.text:SetText(GuildHelper.Members:ColoredName(match.member))
         row.text:SetAlpha(match.member.online and 1 or 0.6)
         row:Show()
@@ -2180,9 +2789,34 @@ function Groups:UpdateReserveAdd()
     self.reserveAdd:SetEnabled(self.reserveCanAdd == true and #list < self.MAXRESERVED and self:CleanText(self.reserveBox:GetText(), 48) ~= "")
 end
 
+function Groups:ClearDraftReserved(draft)
+    for _, item in ipairs(self:GetDraftReserved(draft)) do
+        if item.took then draft[item.role] = (draft[item.role] or 0) + 1 end
+    end
+    draft.reserved = {}
+end
+
+function Groups:SetReservationsShown(shown)
+    self.reserveLabel:SetShown(shown)
+    self.reserveBox:SetShown(shown)
+    self.reserveAdd:SetShown(shown)
+    if not shown then
+        self.reserveRolePill:Hide()
+        self.reserveSuggest:Hide()
+        for _, chip in ipairs(self.reserveChips) do chip:Hide() end
+    end
+end
+
 function Groups:LayoutReservations(y, outdoor, canAdd)
     local Members, Specs = GuildHelper.Members, GuildHelper.Specs
     local form = self.form
+    local raid = self:GetPageForMode(self.mode) == "raids"
+    self:SetReservationsShown(not raid)
+    if raid then
+        if #self:GetDraftReserved(self.draft[self.mode]) > 0 then self:ClearDraftReserved(self.draft[self.mode]) end
+
+        return 0
+    end
     self.reserveCanAdd = canAdd
     self.reserveLabel:SetPoint("TOPLEFT", form, "TOPLEFT", 14, y)
     self.reserveRolePill:ClearAllPoints()
@@ -2288,10 +2922,10 @@ function Groups:BuildForm(content)
     self.soloRolePill:SetPoint("LEFT", self.liveNeeds, "RIGHT", 16, 0)
     self.soloRolePill:SetScript("OnClick", function(button)
         local draft = self.draft[self.mode]
-        local options = GuildHelper.Specs:GetRoleOptions()
-        table.remove(options, 1)
-        Members:OpenMenu(button, options, draft.soloRole, function(value)
-            draft.soloRole = value
+        self:SyncSoloRole(draft)
+        Members:OpenMenu(button, self:GetChoiceOptions(), draft.soloChoice, function(value)
+            draft.soloChoice = value
+            self:SyncSoloRole(draft)
             self:Refresh()
         end)
     end)
@@ -2381,12 +3015,60 @@ function Groups:BuildForm(content)
     self.status:SetJustifyV("TOP")
 end
 
+function Groups:BuildInviteBox()
+    local Theme = GuildHelper.Theme
+    self.inviteBox = self:CreateBox(self.detail, 48)
+    self.inviteBox:SetWidth(170)
+    self.invitePlaceholder = Theme:Text(self.inviteBox, 13, "muted")
+    self.invitePlaceholder:SetPoint("LEFT", self.inviteBox, "LEFT", Theme:IsNative() and 2 or 8, 0)
+    Theme:SetTrans(self.invitePlaceholder, "LID_GROUPINVITENAME")
+    self.inviteBox:SetScript("OnTextChanged", function(box)
+        self.invitePlaceholder:SetShown(box:GetText() == "")
+        self.inviteMemberButton:SetEnabled(strtrim(box:GetText() or "") ~= "")
+    end)
+    self.inviteBox:SetScript("OnEnterPressed", function() self:InviteFromBox() end)
+    self.inviteSuggest = self:CreateSuggest(self.inviteBox, function() return self:GetApplicantKeys() end, function(member) self:InviteFromBox(member) end)
+    self.inviteMemberButton = GuildHelper.Members:CreateButton(self.detail, "LID_GROUPINVITEMEMBER")
+    self.inviteMemberButton:SetSize(100, 24)
+    self.inviteMemberButton:SetEnabled(false)
+    self.inviteMemberButton:SetScript("OnClick", function() self:InviteFromBox() end)
+end
+
+function Groups:GetApplicantKeys()
+    local taken = {}
+    local entry = self:Find(self.selected)
+    for key in pairs(entry and entry.applicants or {}) do taken[key] = true end
+
+    return taken
+end
+
+function Groups:InviteFromBox(member)
+    local entry = self:Find(self.selected)
+    local text = strtrim(self.inviteBox:GetText() or "")
+    if not member and text ~= "" then
+        member = GuildHelper.Members:FindByName(text)
+        local matches = not member and self:SuggestMatches(strlower(text), self:GetApplicantKeys())
+        if matches and #matches == 1 then member = matches[1].member end
+    end
+    if self:InviteMember(entry, member) then
+        self.inviteBox:SetText("")
+        self.inviteBox:ClearFocus()
+    elseif text ~= "" or member then
+        UIErrorsFrame:AddMessage(GuildHelper:Trans("LID_GROUPINVITEFAILED"), 1, 0.3, 0.3)
+    end
+end
+
 function Groups:BuildDetail(content)
     local Members, Dashboard = GuildHelper.Members, GuildHelper.Dashboard
     self.detail = Dashboard:CreateCard(content, "LID_GROUPDETAIL")
     self.detail:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, 0)
     self.detail:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, Members.BOTTOM)
-    self.detail:SetWidth(320)
+    self.detail:SetWidth(self.DETAILWIDTH)
+    self.detailBack = Members:CreateButton(self.detail, "LID_GROUPBACK")
+    self.detailBack:SetPoint("TOPRIGHT", self.detail, "TOPRIGHT", -10, -8)
+    self.detailBack:SetWidth(110)
+    self.detailBack:SetScript("OnClick", function() self:CloseDetail() end)
+    self.detailBack:Hide()
     self.detailTitle = self:Text(self.detail, nil, 14, -34, 14, "text")
     self.detailTitle:SetPoint("RIGHT", self.detail, "RIGHT", -14, 0)
     self.detailTitle:SetWordWrap(true)
@@ -2403,19 +3085,30 @@ function Groups:BuildDetail(content)
     self.rolePill = Members:CreateSelect(self.detail, "")
     self.rolePill:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -158)
     self.rolePill:SetScript("OnClick", function(button)
-        local options = GuildHelper.Specs:GetRoleOptions()
-        table.remove(options, 1)
-        Members:OpenMenu(button, options, self.role, function(value)
-            self.role = value
+        Members:OpenMenu(button, self:GetChoiceOptions(), self:ResolveChoice(self.roleChoice, "DAMAGER"), function(value)
+            self.roleChoice = value
             local entry = self:Find(self.selected)
-            if entry and entry.applied and (entry[value] or 0) > 0 then
-                entry.applied = value
+            local role = entry and self:GetApplicationRole(entry)
+            if entry and entry.applied and entry.applied ~= role and (entry[role] or 0) > 0 then
+                entry.applied = role
                 self:SendApplication(entry)
             end
             self:Refresh()
         end)
     end)
 
+    self.calendarButton = Members:CreateButton(self.detail, "LID_GROUPADDCALENDAR", true)
+    self.calendarButton:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -158)
+    self.calendarButton:SetWidth(200)
+    self.calendarButton:SetScript("OnClick", function()
+        local entry = self:Find(self.selected)
+        if entry and entry.calendarPending then
+            self:AddToCalendar(entry)
+        else
+            self:UpdateCalendar(entry, true)
+        end
+    end)
+    self:BuildInviteBox()
     self.apply = Members:CreateButton(self.detail, "LID_GROUPAPPLY", true)
     self.apply:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -194)
     self.apply:SetWidth(140)
@@ -2437,7 +3130,22 @@ function Groups:BuildDetail(content)
     self.roster:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 6, -156)
     self.roster:SetPoint("TOPRIGHT", self.detail, "TOPRIGHT", -6, -156)
     self.roster:SetHeight(110)
+    self.planning = Dashboard:CreateList(Dashboard:CreateCard(self.detail, "LID_GROUPRAIDPLAN"))
+    self.planning:Hide()
+    self.planningRows = {}
+    self.massInviteButton = GuildHelper.Members:CreateButton(self.planning, "LID_GROUPMASSINVITE", true)
+    self.massInviteButton:SetPoint("TOPRIGHT", self.planning, "TOPRIGHT", -10, -6)
+    self.massInviteButton:SetSize(130, 24)
+    self.massInviteButton:SetScript("OnClick", function() self:MassInvite(self:Find(self.selected)) end)
+    self.massInviteButton:Hide()
     self.requests = Dashboard:CreateList(Dashboard:CreateCard(self.detail, "LID_GROUPAPPLICANTS"))
+    for _, widget in ipairs({self.inviteMemberButton, self.inviteBox}) do
+        widget:SetParent(self.requests)
+        widget:SetFrameLevel(self.requests:GetFrameLevel() + 5)
+    end
+    self.inviteMemberButton:SetPoint("TOPRIGHT", self.requests, "TOPRIGHT", -10, -6)
+    self.inviteBox:SetPoint("TOPRIGHT", self.inviteMemberButton, "TOPLEFT", -8, 0)
+    self.inviteBox:SetHeight(24)
     self.requests:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 6, -156)
     self.requests:SetPoint("BOTTOMRIGHT", self.detail, "BOTTOMRIGHT", -6, 6)
     self.requestRows = {}
@@ -2484,6 +3192,7 @@ function Groups:Build(content)
     self.list = Dashboard:CreateList(Dashboard:CreateCard(body, "LID_GROUPLIST"))
     self.list.scrollPage = function(delta) self:ScrollPage(delta) end
     self.requests.scrollPage = self.list.scrollPage
+    self.planning.scrollPage = self.list.scrollPage
     self.roster.scrollPage = self.list.scrollPage
     GuildHelper.Feedback:AddThumb(self.list.scroll, -4)
     GuildHelper.Feedback:AddThumb(self.roster.scroll, -4)
@@ -2503,6 +3212,7 @@ function Groups:Build(content)
     end
 
     content.OnPageHide = function()
+        if GuildHelper.Calendar then GuildHelper.Calendar:Release() end
         self.noteBox:ClearFocus()
         self.reserveBox:ClearFocus()
         for _, box in ipairs(self.countBoxes) do
@@ -2568,27 +3278,79 @@ function Groups:RefreshRoster(entry)
     Dashboard:FinishList(self.roster, max(1, count))
 end
 
-function Groups:RefreshRequests(entry)
-    local names = {}
-    for name in pairs(entry.applicants or {}) do
-        tinsert(names, name)
+Groups.REQUESTROW = 46
+Groups.DETAILWIDTH = 320
+function Groups:IsRaidPlanned(entry, applicant)
+    return self:UsesStatus(entry) and applicant.status == self.CONFIRMED
+end
+
+function Groups:GetLeaderApplicant(entry)
+    local member = GuildHelper.Members:FindByName(entry.name or entry.owner)
+    local data = member and GuildHelper.Members:GetData(member)
+    local spec = data and data.specs and data.specs[1]
+    local role = spec and GuildHelper.Specs:GetRole(spec.role) and spec.role or nil
+
+    return {name = entry.name or entry.owner, role = role, status = self.CONFIRMED, leader = true}
+end
+
+function Groups:SplitApplicants(entry)
+    local planning, rest = {}, {}
+    if entry and self:UsesStatus(entry) then tinsert(planning, self:GetLeaderApplicant(entry)) end
+    for _, applicant in pairs(entry and entry.applicants or {}) do
+        tinsert(self:IsRaidPlanned(entry, applicant) and planning or rest, applicant)
     end
 
-    table.sort(names, function(a, b)
-        local acceptedA, acceptedB = entry.applicants[a].accepted and true or false, entry.applicants[b].accepted and true or false
+    table.sort(planning, function(a, b)
+        if (a.leader == true) ~= (b.leader == true) then return a.leader == true end
+        local roleA, roleB = self.roleOrder[a.role or "NONE"] or 9, self.roleOrder[b.role or "NONE"] or 9
+        if roleA ~= roleB then return roleA < roleB end
+
+        return strlower(a.name or "") < strlower(b.name or "")
+    end)
+    table.sort(rest, function(a, b)
+        local acceptedA, acceptedB = a.accepted and true or false, b.accepted and true or false
         if acceptedA ~= acceptedB then return acceptedA end
 
-        return a < b
+        return strlower(a.name or "") < strlower(b.name or "")
     end)
+
+    return planning, rest
+end
+
+function Groups:RefreshRequests(entry, planning, rest)
+    if not planning then planning, rest = self:SplitApplicants(entry) end
+    self:FillRequests(self.planning, self.planningRows, entry, planning, "LID_GROUPRAIDPLANEMPTY", true)
+    self:FillRequests(self.requests, self.requestRows, entry, rest, "LID_GROUPNOAPPLICANTS")
+end
+
+function Groups:GetApplicantSpec(applicant, member)
+    local data = member and GuildHelper.Members:GetData(member)
+    for slot = 1, 2 do
+        local spec = data and data.specs and data.specs[slot]
+        if spec and spec.role == applicant.role and type(spec.spec) == "string" and spec.spec ~= "" then return spec end
+    end
+
+    return nil
+end
+
+function Groups:FormatApplicantSpec(applicant, member)
+    local spec = self:GetApplicantSpec(applicant, member)
+    if spec then return GuildHelper.Specs:FormatIcons(spec) end
+    if not applicant.role then return nil end
+
+    return GuildHelper.Specs:FormatIcons({role = applicant.role})
+end
+
+function Groups:FillRequests(list, rows, entry, applicants, emptyKey, planningList)
     local own = self:IsOwn(entry)
     local canInvite = own and self:CanInvite()
-    local rowHeight = 58
-    for index, name in ipairs(names) do
-        local row = self.requestRows[index]
+    local rowHeight = self.REQUESTROW
+    for index, applicant in ipairs(applicants) do
+        local row = rows[index]
         if not row then
-            row = CreateFrame("Frame", nil, self.requests.body)
-            row:SetPoint("TOPLEFT", self.requests.body, "TOPLEFT", 0, -(index - 1) * rowHeight)
-            row:SetPoint("TOPRIGHT", self.requests.body, "TOPRIGHT", 0, -(index - 1) * rowHeight)
+            row = CreateFrame("Frame", nil, list.body)
+            row:SetPoint("TOPLEFT", list.body, "TOPLEFT", 0, -(index - 1) * rowHeight)
+            row:SetPoint("TOPRIGHT", list.body, "TOPRIGHT", 0, -(index - 1) * rowHeight)
             row:SetHeight(rowHeight)
             row.stripe = row:CreateTexture(nil, "BACKGROUND")
             row.stripe:SetAllPoints(row)
@@ -2599,63 +3361,96 @@ function Groups:RefreshRequests(entry)
             row.undo = GuildHelper.Members:CreateButton(row, "LID_GROUPUNACCEPT")
             row.undo:SetPoint("RIGHT", row.button, "LEFT", -6, 0)
             row.undo:SetScript("OnClick", function() self:Unaccept(row.entry, row.applicant) end)
+            row.statusPill = GuildHelper.Members:CreateSelect(row, "")
+            row.statusPill:SetPoint("RIGHT", row.button, "LEFT", -6, 0)
+            row.statusPill:SetScript("OnClick", function(button)
+                GuildHelper.Members:OpenMenu(button, self:GetStatusOptions(row.entry, row.applicant), self:GetStatus(row.applicant), function(value)
+                    self:SetStatus(row.entry, row.applicant, value)
+                end)
+            end)
             row.text = self:Text(row, nil, 8, 0, 12, "text")
             row.text:ClearAllPoints()
             row.text:SetPoint("LEFT", row, "LEFT", 8, 0)
-            row.text:SetPoint("RIGHT", row.button, "LEFT", -6, 0)
+            row.text:SetPoint("RIGHT", row, "RIGHT", -8, 0)
             row.text:SetWordWrap(true)
             row.text:SetJustifyV("MIDDLE")
             row.text:SetHeight(rowHeight - 6)
             row.button:SetScript("OnClick", function()
-                if row.entry and row.entry.kind == "P" and not row.applicant.accepted then
+                if row.entry and row.needsAccept then
                     self:Accept(row.entry, row.applicant)
                 else
                     self:Invite(row.applicant)
                 end
             end)
-            self.requestRows[index] = row
+            rows[index] = row
         end
 
-        local applicant = entry.applicants[name]
         row.applicant, row.entry = applicant, entry
-        local role = self:IsOutdoor(self:GetListingMode(entry)) and "" or GuildHelper.Specs:Format({role = applicant.role}) or ""
-        if applicant.accepted then
-            local status = GuildHelper.Theme:GetHex("online") .. GuildHelper:Trans("LID_GROUPACCEPTED") .. "|r"
+        local member = GuildHelper.Members:FindByName(applicant.name)
+        local role = self:IsOutdoor(self:GetListingMode(entry)) and "" or self:FormatApplicantSpec(applicant, member) or ""
+        local usesStatus = self:UsesStatus(entry)
+        if applicant.leader then
+            local status = GuildHelper.Theme:GetHex("online") .. GuildHelper:Trans("LID_GROUPRAIDLEADER") .. "|r"
+            role = role ~= "" and role .. "  -  " .. status or status
+        elseif applicant.accepted or usesStatus then
+            local status = usesStatus and self:FormatApplicantStatus(entry, applicant) or GuildHelper.Theme:GetHex("online") .. GuildHelper:Trans("LID_GROUPACCEPTED") .. "|r"
             role = role ~= "" and role .. "  -  " .. status or status
         end
-        local member = GuildHelper.Members:FindByName(applicant.name)
         local details = role ~= "" and "\n" .. role or ""
-        if member and (member.zone or "") ~= "" then details = details .. "\n" .. GuildHelper.Theme:GetHex("muted") .. member.zone .. "|r" end
+        local zone = member and (member.zone or "") ~= "" and "  " .. GuildHelper.Theme:GetHex("muted") .. member.zone .. "|r" or ""
         local label = applicant.name
         if member then
             local r, g, b = GuildHelper.Members:GetClassColor(member)
             label = self:LevelTag(member.level, member) .. GuildHelper.Members:StatusIcon(member) .. format("|cff%02x%02x%02x", r * 255, g * 255, b * 255) .. label .. "|r"
         end
-        row.text:SetText(label .. details)
+        row.text:SetText(label .. zone .. details)
 
-        local needsAccept = entry.kind == "P" and not applicant.accepted
+        local outside = usesStatus and entry.calendarTitle ~= nil and not applicant.inCalendar
+        local needsAccept = entry.kind == "P" and (not applicant.accepted or outside)
+        row.needsAccept = needsAccept
         GuildHelper.Theme:SetTrans(row.button.text, needsAccept and "LID_GROUPACCEPT" or GuildHelper.Members:GetInviteLabel())
-        if needsAccept then
-            row.button:SetEnabled(own and (entry[applicant.role] or 0) > 0)
+        if outside then
+            row.button:SetEnabled(own and not self:IsInvitePending(applicant) and (applicant.accepted or (entry[applicant.role] or 0) > 0))
+        elseif needsAccept then
+            row.button:SetEnabled(own and (entry[applicant.role] or 0) > 0 and (not usesStatus or self:CanConfirm(entry, applicant)))
         else
             row.button:SetEnabled(canInvite)
         end
-        local canUndo = own and entry.kind == "P" and applicant.accepted and true or false
+        local showStatus = own and usesStatus and not outside and not applicant.leader
+        local canUndo = not showStatus and own and entry.kind == "P" and applicant.accepted and not applicant.leader and true or false
+        local showButton = not applicant.leader and (planningList or needsAccept or not usesStatus)
+        row.button:SetShown(showButton)
         row.undo:SetShown(canUndo)
-        row.text:SetPoint("RIGHT", canUndo and row.undo or row.button, "LEFT", -6, 0)
+        row.statusPill:SetShown(showStatus)
+        if showStatus then
+            GuildHelper.Members:SetPillText(row.statusPill, self:GetStatusLabel(self:GetStatus(applicant)))
+            row.statusPill:SetEnabled(self:CanChangeStatus(entry, applicant))
+        end
+        local side = (showStatus and row.statusPill) or (canUndo and row.undo) or nil
+        if side then
+            side:ClearAllPoints()
+            if showButton then
+                side:SetPoint("RIGHT", row.button, "LEFT", -6, 0)
+            else
+                side:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+            end
+        end
+        local controls = showButton and row.button:GetWidth() or 0
+        if side then controls = controls + side:GetWidth() + (showButton and 6 or 0) end
+        row.text:SetPoint("RIGHT", row, "RIGHT", -(controls + (controls > 0 and 12 or 8)), 0)
         row:Show()
     end
 
-    for index = #names + 1, #self.requestRows do
-        self.requestRows[index]:Hide()
+    for index = #applicants + 1, #rows do
+        rows[index]:Hide()
     end
 
-    if not self.requests.empty then
-        self.requests.empty = self:Text(self.requests.body, "LID_GROUPNOAPPLICANTS", 8, -5)
-        self.requests.empty:SetPoint("RIGHT", self.requests.body, "RIGHT", -8, 0)
+    if not list.empty then
+        list.empty = self:Text(list.body, emptyKey, 8, -5)
+        list.empty:SetPoint("RIGHT", list.body, "RIGHT", -8, 0)
     end
-    self.requests.empty:SetShown(#names == 0)
-    self.requests.body:SetHeight(max(30, #names * rowHeight))
+    list.empty:SetShown(#applicants == 0)
+    list.body:SetHeight(max(30, #applicants * rowHeight))
 end
 
 function Groups:RefreshForm()
@@ -2664,6 +3459,7 @@ function Groups:RefreshForm()
     local raid = self:GetPageForMode(self.mode) == "raids"
     local draft = self.draft[self.mode]
     if planned and not draft.day then draft.day = tonumber(date("%H")) < draft.hour and 0 or 1 end
+    if not planned then self:SyncSoloRole(draft) end
     GuildHelper.Theme:SetTrans(self.pageTitle, raid and "LID_RAIDS" or "LID_GROUPFINDER")
     for mode, pill in pairs(self.modePills) do
         pill:SetShown(self:GetPageForMode(mode) == self:GetPageForMode(self.mode))
@@ -2707,7 +3503,7 @@ function Groups:RefreshForm()
     local showSoloRole = not planned and not outdoor and self:IsSolo()
     self.soloRolePill:SetShown(showSoloRole)
     if showSoloRole then
-        Members:SetPillText(self.soloRolePill, GuildHelper.Specs:Format({role = draft.soloRole}) or GuildHelper:Trans("LID_GROUPCHOOSEROLE"))
+        Members:SetPillText(self.soloRolePill, GuildHelper.Specs:Format(self:SyncSoloRole(draft)) or GuildHelper:Trans("LID_GROUPCHOOSEROLE"))
     end
     if not planned then
         local needs = outdoor and tostring(self:Total(counts)) or self:Needs(counts)
@@ -2778,7 +3574,7 @@ function Groups:GetRow(index)
     row.note:SetWordWrap(false)
     row:SetScript("OnClick", function(sel)
         local entry = self:Find(sel.key)
-        if entry then self:Select(entry) end
+        if entry then self:Select(entry, true) end
     end)
 
     self.rows[index] = row
@@ -2827,6 +3623,10 @@ function Groups:RefreshList()
         if entry.applied then
             local role = self:IsOutdoor(self:GetListingMode(entry)) and "" or " " .. GuildHelper.Specs:Format({role = entry.applied})
             info = info .. "   " .. GuildHelper:Trans("LID_GROUPSIGNED") .. role
+            local mine = self:UsesStatus(entry) and entry.applicants and entry.applicants[self:Self() or ""]
+            if mine then info = info .. "  " .. self:FormatOwnStatus(mine) end
+        elseif entry.invitedRole then
+            info = info .. "   " .. GuildHelper.Theme:GetHex("online") .. GuildHelper:Trans("LID_GROUPINVITEDYOU") .. "|r"
         end
 
         row.info:SetText(info)
@@ -2860,26 +3660,60 @@ function Groups:RefreshDetail()
     end
     self.rolePill:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -158 - rosterOffset)
     self.apply:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -194 - rosterOffset)
+    local showCalendar = own and (entry.calendarPending or entry.calendarUpdate) == true
+    local showInvite = own and self:UsesStatus(entry)
+    local ownTop = 158
+    self.calendarButton:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -ownTop - rosterOffset)
+    self.calendarButton:SetShown(showCalendar)
+    if showCalendar then
+        GuildHelper.Theme:SetTrans(self.calendarButton.text, entry.calendarPending and "LID_GROUPADDCALENDAR" or "LID_GROUPUPDATECALENDAR")
+        ownTop = ownTop + 38
+    end
+    self.inviteBox:SetShown(showInvite)
+    self.inviteMemberButton:SetShown(showInvite)
+    if not showInvite then self.inviteSuggest:Hide() end
+    local planning, rest = self:SplitApplicants(entry)
+    local showPlanning = entry ~= nil and self:UsesStatus(entry)
+    self.planning:SetShown(showPlanning)
+    self.massInviteButton:SetShown(showPlanning and own)
+    if showPlanning and own then
+        GuildHelper.Theme:SetTrans(self.massInviteButton.text, self:IsMassInviting(entry) and "LID_GROUPMASSINVITING" or "LID_GROUPMASSINVITE")
+        self.massInviteButton:SetEnabled(self:CanMassInvite(entry))
+    end
     self.requests:SetShown(entry ~= nil)
     self.requests:ClearAllPoints()
-    local requestsTop = (own and 156 or 236) + rosterOffset
-    self.requests:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 6, -requestsTop)
+    local requestsTop = (own and ownTop - 2 or 236) + rosterOffset
+    local columns = showPlanning and self:IsDetailFull()
+    self.planning:ClearAllPoints()
+    if columns then
+        self.planning:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 6, -requestsTop)
+        self.planning:SetPoint("BOTTOMRIGHT", self.detail, "BOTTOM", -4, 6)
+        self.requests:SetPoint("TOPLEFT", self.detail, "TOP", 4, -requestsTop)
+    elseif showPlanning then
+        local height = 42 + max(30, #planning * self.REQUESTROW)
+        self.planning:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 6, -requestsTop)
+        self.planning:SetPoint("TOPRIGHT", self.detail, "TOPRIGHT", -6, -requestsTop)
+        self.planning:SetHeight(height)
+        requestsTop = requestsTop + height + 8
+    end
+    if not columns then self.requests:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 6, -requestsTop) end
     self.requests:SetPoint("BOTTOMRIGHT", self.detail, "BOTTOMRIGHT", -6, 6)
-    self.pageMinHeight = max(700, requestsTop + 106 + GuildHelper.Members.BOTTOM)
+    self.pageMinHeight = max(columns and 560 or 700, requestsTop + (columns and 240 or 106) + GuildHelper.Members.BOTTOM)
     self.pageScroll:GetScrollChild():SetHeight(max(self.pageMinHeight, self.pageScroll:GetHeight()))
     self.rolePill:SetShown(foreign and not self:IsOutdoor(self:GetListingMode(entry)))
     self.apply:SetShown(foreign)
     self.whisper:SetShown(foreign)
     if entry then
-        self:RefreshRequests(entry)
+        self:RefreshRequests(entry, planning, rest)
         if own then
             for _, applicant in pairs(entry.applicants or {}) do applicant.unread = nil end
         end
     end
     if not foreign then return end
     local applied = entry.applied
-    GuildHelper.Members:SetPillText(self.rolePill, GuildHelper.Specs:Format({
-        role = applied or self.role
+    local _, spec = self:ResolveChoice(self.roleChoice, "DAMAGER")
+    GuildHelper.Members:SetPillText(self.rolePill, GuildHelper.Specs:Format((applied == nil or applied == spec.role) and spec or {
+        role = applied
     }))
 
     self.rolePill:SetEnabled(true)
@@ -2889,10 +3723,12 @@ end
 
 function Groups:Refresh()
     if self.content and self.content:IsVisible() and self.list then
+        self:LayoutPage()
         self:RefreshForm()
         self:RefreshList()
         self:RefreshDetail()
     end
+    self:HoldCalendar()
     for page, count in pairs(self:CountUnread()) do
         GuildHelper.Window:UpdateNavCount(page, count)
     end

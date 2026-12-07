@@ -9,6 +9,12 @@ local Calendar = {
     },
 }
 GuildHelper.Calendar = Calendar
+Calendar.INVITED = 0
+Calendar.DECLINED = 2
+Calendar.NOTSIGNEDUP = 7
+Calendar.RESPONDDELAY = 30
+Calendar.OPENSYNCDELAY = 2
+Calendar.RAIDTYPES = {PLAYER = true, GUILD_EVENT = true}
 
 function Calendar:HasAPI()
     return C_Calendar ~= nil and C_Calendar.GetMonthInfo ~= nil and C_Calendar.GetNumDayEvents ~= nil and C_Calendar.GetDayEvent ~= nil
@@ -17,6 +23,247 @@ end
 function Calendar:InitWoW()
     if self:HasAPI() and not self.wowOpened then
         self.wowOpened = not C_Calendar.OpenCalendar or pcall(C_Calendar.OpenCalendar)
+    end
+end
+
+function Calendar:GetServerOffset()
+    local now = C_DateAndTime and C_DateAndTime.GetCurrentCalendarTime and C_DateAndTime.GetCurrentCalendarTime()
+    if not now or not now.year then return 0 end
+    local server = time({year = now.year, month = now.month, day = now.monthDay, hour = now.hour, min = now.minute, sec = 0})
+
+    return floor((server - time()) / 900 + 0.5) * 900
+end
+
+function Calendar:FindTexture(eventType, title, mapID)
+    if not C_Calendar.EventGetTextures then return nil end
+    for index, info in ipairs(C_Calendar.EventGetTextures(eventType) or {}) do
+        if (mapID and info.mapId == mapID) or info.title == title then return index end
+    end
+
+    return nil
+end
+
+function Calendar:CreateRaidEvent(title, mapID, when, note)
+    if not self:HasAPI() or not C_Calendar.CreatePlayerEvent or not C_Calendar.AddEvent or not when or when <= 0 then return false end
+    self:InitWoW()
+    local stamp = date("*t", when + self:GetServerOffset())
+    local raidType = Enum and Enum.CalendarEventType and Enum.CalendarEventType.Raid or 0
+    local ok, err = pcall(function()
+        C_Calendar.CreatePlayerEvent()
+        C_Calendar.EventSetTitle(title)
+        C_Calendar.EventSetType(raidType)
+        C_Calendar.EventSetDate(stamp.month, stamp.day, stamp.year)
+        C_Calendar.EventSetTime(stamp.hour, stamp.min)
+        if note and note ~= "" then C_Calendar.EventSetDescription(note) end
+        local texture = self:FindTexture(raidType, title, mapID)
+        if texture then C_Calendar.EventSetTextureID(texture) end
+        C_Calendar.AddEvent()
+    end)
+    if not ok then geterrorhandler()(err) end
+
+    return ok, IsInGuild()
+end
+
+function Calendar:FindRaidEvent(title, when, creator)
+    if not self:HasAPI() or not when or when <= 0 then return nil end
+    self:InitWoW()
+    local okBase, base = pcall(C_Calendar.GetMonthInfo, 0)
+    if not okBase or not base then return nil end
+    local stamp = date("*t", when + self:GetServerOffset())
+    local offset = (stamp.year - base.year) * 12 + stamp.month - base.month
+    local okCount, count = pcall(C_Calendar.GetNumDayEvents, offset, stamp.day)
+    local only, onlyIndex, matches = nil, nil, 0
+    for index = 1, okCount and count or 0 do
+        local okEvent, info = pcall(C_Calendar.GetDayEvent, offset, stamp.day, index)
+        local start = okEvent and info and info.startTime
+        local sameTime = start and self.RAIDTYPES[info.calendarType] and start.hour == stamp.hour and start.minute == stamp.min
+        if sameTime and (info.title == title or (creator and info.invitedBy and Groups:Name(info.invitedBy) == creator)) then return offset, stamp.day, index, info end
+        if sameTime then only, onlyIndex, matches = info, index, matches + 1 end
+    end
+
+    if matches == 1 and creator and not Groups:IsSelfName(creator) then return offset, stamp.day, onlyIndex, only end
+
+    return nil
+end
+
+function Calendar:IsSignUpEvent(info)
+    return Enum.CalendarInviteType ~= nil and info.inviteType == Enum.CalendarInviteType.Signup
+end
+
+function Calendar:GetResponse(info, accept)
+    local status = info.inviteStatus
+    if status == self.NOTSIGNEDUP then return accept and C_Calendar.ContextMenuEventSignUp or nil end
+    if accept then return status == self.INVITED and C_Calendar.ContextMenuInviteAvailable or nil end
+    if status == self.DECLINED then return nil end
+
+    return self:IsSignUpEvent(info) and C_Calendar.ContextMenuInviteRemove or C_Calendar.ContextMenuInviteDecline
+end
+
+function Calendar:RespondInvite(title, when, creator, accept)
+    if not C_Calendar.ContextMenuSelectEvent or (CalendarFrame and CalendarFrame:IsShown()) then return false end
+    local offset, day, index, info = self:FindRaidEvent(title, when, creator)
+    if not offset or info.modStatus == "CREATOR" then return false end
+    local respond = self:GetResponse(info, accept)
+    if not respond then return false end
+    local key = format("%s|%s|%s", title, tostring(when), tostring(accept))
+    self.responded = self.responded or {}
+    local now = GetTime()
+    if self.responded[key] and now - self.responded[key] < self.RESPONDDELAY then return false end
+    self.responded[key] = now
+    local ok, err = pcall(function()
+        C_Calendar.ContextMenuSelectEvent(offset, day, index)
+        respond()
+    end)
+    if not ok then geterrorhandler()(err) end
+
+    return ok
+end
+
+function Calendar:GetStatusOptions(inviteIndex)
+    if not C_Calendar.EventGetStatusOptions then return nil end
+    local ok, list = pcall(C_Calendar.EventGetStatusOptions, inviteIndex)
+    if not ok or type(list) ~= "table" then return nil end
+    local options = {}
+    for _, option in ipairs(list) do
+        if type(option.status) == "number" then tinsert(options, option.status) end
+    end
+
+    return options
+end
+
+function Calendar:ReadInvites(onRead)
+    local total = C_Calendar.GetNumInvites() or 0
+    if total == 0 then return end
+    local invites = {}
+    for inviteIndex = 1, total do
+        local info = C_Calendar.EventGetInvite(inviteIndex)
+        if info and type(info.name) == "string" and info.name ~= "" and not info.inviteIsMine then
+            tinsert(invites, {index = inviteIndex, name = info.name, status = info.inviteStatus, options = self:GetStatusOptions(inviteIndex)})
+        end
+    end
+    onRead(invites)
+end
+
+function Calendar:ReadRaidEvent(title, when, creator, onRead, key)
+    if not C_Calendar.GetNumInvites or not C_Calendar.EventGetInvite then return false end
+    if self:IsOpenRaidEvent(title, when) then
+        self:ReadInvites(onRead)
+
+        return true
+    end
+    local offset, day, index = self:FindRaidEvent(title, when, creator)
+    if not offset then return false end
+
+    return self:OpenRaidEvent(offset, day, index, function() self:ReadInvites(onRead) end, key)
+end
+
+function Calendar:DeleteRaidEvent(title, when, creator)
+    if not C_Calendar.ContextMenuSelectEvent or not C_Calendar.ContextMenuEventRemove then return false end
+    local offset, day, index, info = self:FindRaidEvent(title, when, creator)
+    if not offset or info.modStatus ~= "CREATOR" then return false end
+    self:Release()
+    local ok, err = pcall(function()
+        C_Calendar.ContextMenuSelectEvent(offset, day, index)
+        C_Calendar.ContextMenuEventRemove()
+    end)
+    if not ok then geterrorhandler()(err) end
+
+    return ok
+end
+
+function Calendar:Hold(key, title, when, creator)
+    if self.held == key then return end
+    self:Release()
+    local offset, day, index = self:FindRaidEvent(title, when, creator)
+    if offset and self:OpenRaidEvent(offset, day, index, function()
+        self.heldReady = true
+
+        return true
+    end, key) then
+        self.held = key
+    end
+end
+
+function Calendar:Release()
+    if not self.held then return end
+    self.held, self.heldReady = nil, nil
+    self.openAction = nil
+    if C_Calendar.CloseEvent and not (CalendarFrame and CalendarFrame:IsShown()) then C_Calendar.CloseEvent() end
+end
+
+function Calendar:IsOpenRaidEvent(title, when)
+    if not C_Calendar.IsEventOpen or not C_Calendar.IsEventOpen() or not C_Calendar.GetEventInfo then return false end
+    local info = C_Calendar.GetEventInfo()
+    local start = info and info.time
+    local stamp = date("*t", when + self:GetServerOffset())
+    if not start or info.title ~= title or start.year ~= stamp.year or start.month ~= stamp.month or start.monthDay ~= stamp.day then return false end
+
+    return start.hour == stamp.hour and start.minute == stamp.min and (not C_Calendar.EventCanEdit or C_Calendar.EventCanEdit())
+end
+
+function Calendar:UpdateRaidEvent(title, oldWhen, when, note)
+    if not C_Calendar.UpdateEvent or not self:IsOpenRaidEvent(title, oldWhen) then return false end
+    local stamp = date("*t", when + self:GetServerOffset())
+    local ok, err = pcall(function()
+        C_Calendar.EventSetDescription(note or "")
+        C_Calendar.EventSetDate(stamp.month, stamp.day, stamp.year)
+        C_Calendar.EventSetTime(stamp.hour, stamp.min)
+        C_Calendar.UpdateEvent()
+    end)
+    if not ok then geterrorhandler()(err) end
+    self:Release()
+
+    return ok
+end
+
+function Calendar:OpenRaidEvent(offset, day, index, action, key)
+    if self.held then
+        if self.held ~= key or not self.heldReady or (CalendarFrame and CalendarFrame:IsShown()) then return false end
+        local ok, err = pcall(action)
+        if not ok then geterrorhandler()(err) end
+
+        return true
+    end
+    if CalendarFrame and CalendarFrame:IsShown() then return false end
+    if self.openAction and GetTime() < self.openUntil then return false end
+    if C_Calendar.IsEventOpen and C_Calendar.IsEventOpen() and C_Calendar.CloseEvent then C_Calendar.CloseEvent() end
+    local ok, opened = pcall(C_Calendar.OpenEvent, offset, day, index)
+    if not ok or opened == false then return false end
+    self.openAction, self.openUntil, self.openReady = action, GetTime() + 6, nil
+
+    return true
+end
+
+function Calendar:RunOpenAction()
+    local action = self.openAction
+    if not action then return end
+    self.openAction, self.openReady = nil, nil
+    local ok, keep = pcall(action)
+    if not ok then geterrorhandler()(keep) end
+    if not (ok and keep) and C_Calendar.CloseEvent then C_Calendar.CloseEvent() end
+end
+
+function Calendar:QueueOpenSync()
+    if self.openSyncQueued then return end
+    self.openSyncQueued = true
+    C_Timer.After(self.OPENSYNCDELAY, function()
+        self.openSyncQueued = nil
+        Groups:SyncOpenEvent()
+    end)
+end
+
+function Calendar:OnOpenEvent(event, complete)
+    if not self.openAction then
+        if CalendarFrame and CalendarFrame:IsShown() then self:QueueOpenSync() end
+
+        return
+    end
+    if event == "CALENDAR_OPEN_EVENT" then
+        self.openReady = true
+        local action = self.openAction
+        C_Timer.After(2, function() if self.openReady and self.openAction == action then self:RunOpenAction() end end)
+    elseif self.openReady and complete ~= false then
+        self:RunOpenAction()
     end
 end
 
@@ -367,5 +614,10 @@ for _, event in ipairs({"CALENDAR_UPDATE_EVENT_LIST", "CALENDAR_UPDATE_GUILD_EVE
     end
 end
 frame:SetScript("OnEvent", function() Calendar:QueueRefresh() end)
+local openFrame = CreateFrame("Frame")
+for _, event in ipairs({"CALENDAR_OPEN_EVENT", "CALENDAR_UPDATE_INVITE_LIST"}) do
+    if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(event) then openFrame:RegisterEvent(event) end
+end
+openFrame:SetScript("OnEvent", function(_, event, arg) Calendar:OnOpenEvent(event, arg) end)
 frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 C_Timer.NewTicker(30, function() Calendar:UpdateNavCount() end)

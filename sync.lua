@@ -895,6 +895,11 @@ function Sync:OnMessage(message, channel, sender)
 
         return
     end
+    if strsub(message, 1, 3) == "GS~" and GuildHelper.Bridge then
+        GuildHelper.Bridge:OnSettingsMessage(message, sender)
+
+        return
+    end
     if strsub(message, 1, 2) == "F~" and GuildHelper.Groups then
         GuildHelper.Groups:OnMessage(message, sender)
 
