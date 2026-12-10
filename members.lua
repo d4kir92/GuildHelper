@@ -953,6 +953,77 @@ function Members:GetMenuSearch()
     return search
 end
 
+function Members:IsLargeCards()
+    return GuildHelper:GetConfig("MENULARGECARDS", false) == true
+end
+
+function Members:StyleMenuSizeButton()
+    local button = self.menu and self.menu.sizeButton
+    if not button then return end
+    local active = self:IsLargeCards()
+    Theme:SetKey(button.fill, active and "pillActive" or (button:IsMouseOver() and "hover" or "control"))
+    Theme:SetKey(button.border, active and "accent" or "border")
+    Theme:SetKey(button.icon, active and "accent" or (button:IsMouseOver() and "text" or "muted"))
+end
+
+function Members:GetMenuSizeButton()
+    local menu = self:GetMenu()
+    if menu.sizeButton then return menu.sizeButton end
+    local button = CreateFrame("Button", nil, menu)
+    button:SetSize(26, 26)
+    button:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -9, -5)
+    button.fill, button.border = Theme:Panel(button, "control", "border", 7)
+    button.icon = Theme:Icon(button, "picture", 16, "muted")
+    button.icon:SetPoint("CENTER", button, "CENTER", 0, 0)
+    button:SetScript("OnEnter", function(sel)
+        Members:StyleMenuSizeButton()
+        GameTooltip:SetOwner(sel, "ANCHOR_RIGHT")
+        GameTooltip:SetText(GuildHelper:Trans("LID_LARGECARDS"))
+        GameTooltip:Show()
+    end)
+
+    button:SetScript("OnLeave", function()
+        Members:StyleMenuSizeButton()
+        GameTooltip:Hide()
+    end)
+
+    button:SetScript("OnClick", function()
+        GuildHelper:SetConfig("MENULARGECARDS", not Members:IsLargeCards())
+        Members:StyleMenuSizeButton()
+        Members:ApplyMenuLayout()
+        Members:FilterMenu(menu.search and menu.search:GetText() or "")
+        for i, option in ipairs(menu.options) do
+            if not option.header and Members:IsMenuSelected(option.value) then
+                menu.offset = max(0, min(i - floor(menu.visible / 2), #menu.options - menu.visible))
+                break
+            end
+        end
+
+        Members:RenderMenu()
+    end)
+
+    menu.sizeButton = button
+
+    return button
+end
+
+function Members:ApplyMenuLayout()
+    local menu = self.menu
+    local options = menu.allOptions
+    local large = options.cards and self:IsLargeCards()
+    menu.artWidth = large and 176 or 88
+    menu.artHeight = large and 100 or 50
+    menu.rowHeight = options.cards and menu.artHeight + 8 or 24
+    menu.maxVisible = options.cards and (large and 5 or 7) or self.MENUROWS
+    local width = 140
+    for _, option in ipairs(options) do
+        menu.measure:SetText(option.label)
+        width = max(width, menu.measure:GetStringWidth() + (option.texture and menu.artWidth + 38 or 36) + (option.count and 30 or 0) + (menu.multi and 28 or 0))
+    end
+
+    menu:SetWidth(min(width, large and 520 or 420))
+end
+
 function Members:GetMenuToggle()
     local menu = self:GetMenu()
     if menu.toggleRow then return menu.toggleRow end
@@ -1103,16 +1174,8 @@ function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchab
     menu.multi = type(current) == "table"
     menu.current = current
     menu.onSelect = onSelect
-    menu.rowHeight = options.cards and 58 or 24
-    menu.maxVisible = options.cards and 7 or self.MENUROWS
-    menu.visible = min(#options, menu.maxVisible)
     menu.toggle = toggle
     menu.top = (searchable and 32 or 0) + (toggle and 28 or 0)
-    menu.offset = 0
-    for i, option in ipairs(options) do
-        if not option.header and self:IsMenuSelected(option.value) and menu.offset == 0 then menu.offset = max(0, min(i - floor(menu.visible / 2), #options - menu.visible)) end
-    end
-
     if not menu.measure then
         menu.measure = Theme:Text(menu, 12.5)
         menu.measure:Hide()
@@ -1139,18 +1202,25 @@ function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchab
         end)
     end
 
-    local width = 140
-    for _, option in ipairs(options) do
-        menu.measure:SetText(option.label)
-        width = max(width, menu.measure:GetStringWidth() + (option.texture and 126 or 36) + (option.count and 30 or 0) + (menu.multi and 28 or 0))
+    self:ApplyMenuLayout()
+    menu.visible = min(#options, menu.maxVisible)
+    menu.offset = 0
+    for i, option in ipairs(options) do
+        if not option.header and self:IsMenuSelected(option.value) and menu.offset == 0 then menu.offset = max(0, min(i - floor(menu.visible / 2), #options - menu.visible)) end
     end
 
-    menu:SetSize(min(width, 420), menu.top + menu.visible * menu.rowHeight + 10)
+    menu:SetHeight(menu.top + menu.visible * menu.rowHeight + 10)
+    local sizable = searchable == true and options.cards == true
     if menu.search or searchable then
         local search = self:GetMenuSearch()
         search.box:SetShown(searchable == true)
+        search.box:SetPoint("TOPRIGHT", menu, "TOPRIGHT", sizable and -39 or -9, -5)
         search:SetText("")
         search.placeholder:Show()
+    end
+    if menu.sizeButton or sizable then
+        self:GetMenuSizeButton():SetShown(sizable)
+        self:StyleMenuSizeButton()
     end
     if menu.toggleRow or toggle then
         local row = self:GetMenuToggle()
@@ -1228,12 +1298,13 @@ function Members:RenderMenu()
         button:SetHeight(menu.rowHeight - (menu.options.cards and 3 or 0))
         button:SetPoint("TOPLEFT", menu, "TOPLEFT", 5, y)
         button:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -9, y)
+        button.art:SetSize(menu.artWidth, menu.artHeight)
         button.art:SetTexture(option.texture)
         button.art:SetTexCoord(unpack(option.texCoords or {0, 1, 0, 1}))
         button.art:SetShown(option.texture ~= nil)
         button.text:SetWordWrap(menu.options.cards == true)
         button.text:SetMaxLines(menu.options.cards and 2 or 1)
-        button.text:SetPoint("LEFT", button, "LEFT", option.texture and 100 or 10, 0)
+        button.text:SetPoint("LEFT", button, "LEFT", option.texture and menu.artWidth + 12 or 10, 0)
         button.header = option.header == true
         button:SetEnabled(not option.disabled)
         button.value = option.value
