@@ -389,6 +389,7 @@ function Groups:AddActivity(list, key, name, size, low, high, mapID, journalID, 
         name = name,
         mapID = mapID,
         label = raidSize and format("%s (%d)", name, raidSize) or (range and format("%s (%s)", name, range) or name),
+        info = raidSize and (range and format("%s · %s", range, format(GuildHelper:Trans("LID_LOGPLAYERS"), raidSize)) or format(GuildHelper:Trans("LID_LOGPLAYERS"), raidSize)) or range,
         level = level,
         maxLevel = level and type(high) == "number" and high >= level and high or nil,
         size = (type(size) == "number" and size > 0) and size or 5

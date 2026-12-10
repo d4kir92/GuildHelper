@@ -10,6 +10,7 @@ Members.COLUMNMENUROW = 28
 Members.TABLETOP = 108
 Members.BOTTOM = 21
 Members.MENUROWS = 16
+Members.CARDASPECT = 88 / 50
 Members.NAMEX = 15
 Members.MINNAME = 140
 Members.NOTEWIDTH = 170
@@ -1011,17 +1012,84 @@ function Members:ApplyMenuLayout()
     local menu = self.menu
     local options = menu.allOptions
     local large = options.cards and self:IsLargeCards()
-    menu.artWidth = large and 176 or 88
-    menu.artHeight = large and 100 or 50
-    menu.rowHeight = options.cards and menu.artHeight + 8 or 24
+    menu.large = large
+    menu.rowHeight = options.cards and (large and 108 or 58) or 24
     menu.maxVisible = options.cards and (large and 5 or 7) or self.MENUROWS
-    local width = 140
+    local width = options.cards and (large and 440 or 300) or 140
+    local scale = large and 1.2 or 1
     for _, option in ipairs(options) do
-        menu.measure:SetText(option.label)
-        width = max(width, menu.measure:GetStringWidth() + (option.texture and menu.artWidth + 38 or 36) + (option.count and 30 or 0) + (menu.multi and 28 or 0))
+        menu.measure:SetText(options.cards and not option.header and (option.name or option.label) or option.label)
+        local extra = options.cards and 24 or (option.texture and 126 or 36)
+        width = max(width, menu.measure:GetStringWidth() * scale + extra + ((option.count or menu.multi) and 30 or 0))
     end
 
-    menu:SetWidth(min(width, large and 520 or 420))
+    menu:SetWidth(min(width, large and 560 or 420))
+end
+
+function Members:GetCardCoords(coords, width, height)
+    local left, right, top, bottom = unpack(coords or {0, 1, 0, 1})
+    local aspect = width / max(1, height)
+    if aspect >= self.CARDASPECT then
+        local span = (bottom - top) * self.CARDASPECT / aspect
+        local center = (top + bottom) / 2
+
+        return left, right, center - span / 2, center + span / 2
+    end
+
+    local span = (right - left) * aspect / self.CARDASPECT
+    local center = (left + right) / 2
+
+    return center - span / 2, center + span / 2, top, bottom
+end
+
+function Members:SetCardFont(text, size)
+    text:SetFont(Theme:GetFont(), size, "")
+    text:SetShadowOffset(1, -1)
+    text:SetShadowColor(0, 0, 0, 1)
+end
+
+function Members:RenderMenuCard(button, option, right)
+    local menu = self.menu
+    if not button.shade then
+        button.shade = button:CreateTexture(nil, "ARTWORK", nil, 1)
+        button.shade:SetAllPoints(button.art)
+        button.shade:SetColorTexture(0, 0, 0, 0.35)
+        button.cardName = button:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        button.cardName:SetJustifyH("LEFT")
+        button.cardName:SetWordWrap(false)
+        button.cardInfo = button:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        button.cardInfo:SetJustifyH("LEFT")
+        button.cardInfo:SetWordWrap(false)
+    end
+
+    local large = menu.large
+    local pad = large and 10 or 8
+    button.art:ClearAllPoints()
+    button.art:SetPoint("TOPLEFT", button, "TOPLEFT", 2, -2)
+    button.art:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -2, 2)
+    local width = menu:GetWidth() - 18
+    local height = menu.rowHeight - 7
+    button.art:SetTexCoord(self:GetCardCoords(option.texCoords, width, height))
+    button.art:SetDesaturated(option.disabled == true)
+    button.shade:SetShown(option.texture ~= nil)
+    self:SetCardFont(button.cardName, large and 15 or 12.5)
+    self:SetCardFont(button.cardInfo, large and 13 or 11)
+    button.cardName:ClearAllPoints()
+    button.cardName:SetPoint("TOPLEFT", button, "TOPLEFT", pad, -pad + 2)
+    button.cardName:SetPoint("RIGHT", button, "RIGHT", right, 0)
+    button.cardInfo:ClearAllPoints()
+    button.cardInfo:SetPoint("BOTTOMLEFT", button, "BOTTOMLEFT", pad, pad - 2)
+    button.cardInfo:SetPoint("RIGHT", button, "RIGHT", right, 0)
+    button.cardName:SetText(option.name or option.label)
+    button.cardInfo:SetText(option.info or "")
+    local alpha = option.disabled and 0.55 or 1
+    if option.color then
+        button.cardName:SetTextColor(option.color.r, option.color.g, option.color.b, alpha)
+    else
+        button.cardName:SetTextColor(1, 1, 1, alpha)
+    end
+
+    button.cardInfo:SetTextColor(0.9, 0.9, 0.9, alpha)
 end
 
 function Members:GetMenuToggle()
@@ -1276,12 +1344,12 @@ function Members:RenderMenu()
             button.text:SetWordWrap(false)
             button:SetScript("OnEnter", function(sel)
                 if sel.header then return end
-                if menu.options.cards and not sel.selected then Theme:SetKey(sel.bg, "hover") end
+                if sel.card and not sel.selected then Theme:SetKey(sel.bg, "muted") end
                 sel.bg:SetShown(true)
             end)
             button:SetScript("OnLeave", function(sel)
-                if menu.options.cards and not sel.header and not sel.selected then Theme:SetKey(sel.bg, "panel") end
-                sel.bg:SetShown(sel.selected or (menu.options.cards and not sel.header))
+                if sel.card and not sel.selected then Theme:SetKey(sel.bg, "border") end
+                sel.bg:SetShown(sel.selected or sel.card)
             end)
             button:SetScript("OnClick", function(sel)
                 if sel.header then return end
@@ -1298,13 +1366,25 @@ function Members:RenderMenu()
         button:SetHeight(menu.rowHeight - (menu.options.cards and 3 or 0))
         button:SetPoint("TOPLEFT", menu, "TOPLEFT", 5, y)
         button:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -9, y)
-        button.art:SetSize(menu.artWidth, menu.artHeight)
+        button.card = menu.options.cards == true and not option.header
         button.art:SetTexture(option.texture)
-        button.art:SetTexCoord(unpack(option.texCoords or {0, 1, 0, 1}))
         button.art:SetShown(option.texture ~= nil)
+        if not button.card then
+            button.art:ClearAllPoints()
+            button.art:SetPoint("LEFT", button, "LEFT", 4, 0)
+            button.art:SetSize(88, 50)
+            button.art:SetTexCoord(unpack(option.texCoords or {0, 1, 0, 1}))
+            button.art:SetDesaturated(false)
+        end
+        if button.shade then
+            button.shade:SetShown(false)
+            button.cardName:SetShown(button.card)
+            button.cardInfo:SetShown(button.card)
+        end
+        button.text:SetShown(not button.card)
         button.text:SetWordWrap(menu.options.cards == true)
         button.text:SetMaxLines(menu.options.cards and 2 or 1)
-        button.text:SetPoint("LEFT", button, "LEFT", option.texture and menu.artWidth + 12 or 10, 0)
+        button.text:SetPoint("LEFT", button, "LEFT", option.texture and 100 or 10, 0)
         button.header = option.header == true
         button:SetEnabled(not option.disabled)
         button.value = option.value
@@ -1312,6 +1392,7 @@ function Members:RenderMenu()
         local counted = (option.count or 0) > 0
         if counted and not button.countBadge then
             button.countBadge = Theme:Icon(button, "circle", 18, "online")
+            button.countBadge:SetDrawLayer("ARTWORK", 3)
             button.countBadge:SetPoint("RIGHT", button, "RIGHT", -6, 0)
             button.countText = Theme:Text(button, 11, "window")
             button.countText:SetPoint("CENTER", button.countBadge, "CENTER")
@@ -1328,6 +1409,9 @@ function Members:RenderMenu()
         button.box:SetShown(checkable)
         button.box:SetChecked(checkable and self:IsMenuSelected(option.value))
         button.text:SetPoint("RIGHT", button, "RIGHT", (counted or checkable) and -32 or -4, 0)
+        if button.card then
+            self:RenderMenuCard(button, option, (counted or checkable) and -32 or -8)
+        end
         if option.color then
             button.text:SetTextColor(option.color.r, option.color.g, option.color.b)
         else
@@ -1335,8 +1419,12 @@ function Members:RenderMenu()
         end
 
         button.selected = not button.header and self:IsMenuSelected(option.value)
-        Theme:SetKey(button.bg, button.selected and "pillActive" or (menu.options.cards and "panel" or "hover"))
-        button.bg:SetShown(button.selected or (menu.options.cards and not button.header))
+        if button.card then
+            Theme:SetKey(button.bg, button.selected and "accent" or (button:IsMouseOver() and not option.disabled and "muted" or "border"))
+        else
+            Theme:SetKey(button.bg, button.selected and "pillActive" or "hover")
+        end
+        button.bg:SetShown(button.selected or button.card)
         button:Show()
     end
 
