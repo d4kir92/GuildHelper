@@ -83,4 +83,5 @@ eventicons.lua
 calendar.lua
 bridge.lua
 guildlog.lua
+raidhistory.lua
 feedbackshare.lua

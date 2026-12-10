@@ -27,6 +27,7 @@ SyncDebug.ROWS = {
     {"events", "Events (EV)"},
     {"requests", "Wanted & Giveaway (RQ)"},
     {"guildlog", "Guild log (GL)"},
+    {"raidhistory", "Raid history (RH)"},
     {"bank", "Guild bank (BK)"},
     {"groups", "Groups (F)"},
     {"orders", "Crafting orders (O)"},

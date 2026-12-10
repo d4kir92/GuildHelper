@@ -18,7 +18,8 @@ Groups.modes = {
 }
 Groups.raidModes = {
     {value = "R", label = "LID_RAIDLIVE"},
-    {value = "S", label = "LID_RAIDPLANNED"}
+    {value = "S", label = "LID_RAIDPLANNED"},
+    {value = "H", label = "LID_RAIDHISTORY"}
 }
 Groups.pageModes = {groups = "L", raids = "R"}
 Groups.draft = {
@@ -261,7 +262,11 @@ function Groups:IsPlanned(mode)
 end
 
 function Groups:GetPageForMode(mode)
-    return (mode == "R" or mode == "S") and "raids" or "groups"
+    return (mode == "R" or mode == "S" or mode == "H") and "raids" or "groups"
+end
+
+function Groups:IsHistoryMode()
+    return self.mode == "H"
 end
 
 function Groups:GetRaidSize(key)
@@ -2630,6 +2635,7 @@ function Groups:SetMode(mode)
     self.selected = nil
     self.detailOpen = nil
     if GuildHelper.Members.menu then GuildHelper.Members.menu:Hide() end
+    if mode == "H" and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Request() end
     self:SyncNote()
     self:Refresh()
 end
@@ -2664,7 +2670,8 @@ function Groups:NewDraft()
 end
 
 function Groups:SyncNote()
-    if self.noteBox then self.noteBox:SetText(self.draft[self.mode].note or "") end
+    local draft = self.draft[self.mode]
+    if self.noteBox and draft then self.noteBox:SetText(draft.note or "") end
 end
 
 function Groups:Select(entry, open)
@@ -2688,6 +2695,16 @@ function Groups:IsDetailFull()
 end
 
 function Groups:LayoutPage()
+    if self:IsHistoryMode() then
+        self.detailOpen = nil
+        if self.pageScroll then self.pageScroll:Hide() end
+        if GuildHelper.RaidHistory and self.content then GuildHelper.RaidHistory:Show(self.content) end
+
+        return
+    end
+
+    if GuildHelper.RaidHistory then GuildHelper.RaidHistory:Hide() end
+    if self.pageScroll then self.pageScroll:Show() end
     local body, bottom = self.detail:GetParent(), GuildHelper.Members.BOTTOM
     local split = self:UsesDetailView()
     local full = self:IsDetailFull()
@@ -3349,12 +3366,14 @@ function Groups:Build(content)
         Members:ScanIfNeeded()
         Members:RequestRoster()
         self:Request()
+        if self:IsHistoryMode() and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Request() end
         self:SyncNote()
         self:Refresh()
     end
 
     content.OnPageHide = function()
         if GuildHelper.Calendar then GuildHelper.Calendar:Release() end
+        if GuildHelper.RaidHistory then GuildHelper.RaidHistory:ClearFocus() end
         self.noteBox:ClearFocus()
         self.reserveBox:ClearFocus()
         for _, box in ipairs(self.countBoxes) do
@@ -3613,9 +3632,6 @@ function Groups:RefreshForm()
     local Members = GuildHelper.Members
     local planned = self:IsPlanned(self.mode)
     local raid = self:GetPageForMode(self.mode) == "raids"
-    local draft = self.draft[self.mode]
-    if planned and not draft.day then draft.day = tonumber(date("%H")) < draft.hour and 0 or 1 end
-    if not planned then self:SyncSoloRole(draft) end
     GuildHelper.Theme:SetTrans(self.pageTitle, raid and "LID_RAIDS" or "LID_GROUPFINDER")
     for mode, pill in pairs(self.modePills) do
         pill:SetShown(self:GetPageForMode(mode) == self:GetPageForMode(self.mode))
@@ -3623,8 +3639,17 @@ function Groups:RefreshForm()
     for _, mode in ipairs(raid and self.raidModes or self.modes) do
         local pill = self.modePills[mode.value]
         Members:SetPillActive(pill, self.mode == mode.value)
-        Members:SetPillCount(pill, GuildHelper:Trans(mode.label), #self:GetList(mode.value))
+        local count = mode.value == "H" and (GuildHelper.RaidHistory and GuildHelper.RaidHistory:CountRuns() or 0) or #self:GetList(mode.value)
+        Members:SetPillCount(pill, GuildHelper:Trans(mode.label), count)
     end
+    if self:IsHistoryMode() then
+        self.hint:SetText(GuildHelper:Trans("LID_RAIDHISTHINT"))
+
+        return
+    end
+    local draft = self.draft[self.mode]
+    if planned and not draft.day then draft.day = tonumber(date("%H")) < draft.hour and 0 or 1 end
+    if not planned then self:SyncSoloRole(draft) end
     local outdoor = self:IsOutdoor(self.mode)
     local activityLabel = self.mode == "Q" and "LID_GROUPQUEST" or (self.mode == "Z" and "LID_ZONE" or "LID_GROUPACTIVITY")
     self.activityLabel:SetText(GuildHelper:Trans(activityLabel))
@@ -3886,8 +3911,12 @@ function Groups:Refresh()
     if self.content and self.content:IsVisible() and self.list then
         self:LayoutPage()
         self:RefreshForm()
-        self:RefreshList()
-        self:RefreshDetail()
+        if self:IsHistoryMode() then
+            if GuildHelper.RaidHistory then GuildHelper.RaidHistory:Refresh() end
+        else
+            self:RefreshList()
+            self:RefreshDetail()
+        end
     end
     self:HoldCalendar()
     for page, count in pairs(self:CountUnread()) do

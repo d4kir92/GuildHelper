@@ -16,7 +16,7 @@ Sync.stats = {}
 Sync.pump = CreateFrame("Frame")
 Sync.pumpTimer = false
 Sync.EMPTYPROFS = {}
-Sync.GUILDTABLES = {"MEMBERDATA", "FEEDBACK", "ORDERS", "EVENTS", "GROUPS", "BRIDGE", "BRIDGEDATA", "MAINS", "ONLINEHISTORY", "ACCOUNTCHARS"}
+Sync.GUILDTABLES = {"MEMBERDATA", "FEEDBACK", "ORDERS", "EVENTS", "GROUPS", "BRIDGE", "BRIDGEDATA", "MAINS", "ONLINEHISTORY", "ACCOUNTCHARS", "RAIDHISTORY"}
 Sync.CHARTABLES = {"FEEDBACKUNREAD", "GROUPSVIEWED", "BANK"}
 Sync.migrated = {}
 Sync.guildKeyCache = {}
@@ -699,7 +699,7 @@ function Sync:DropTarget(prefix, target)
     return dropped
 end
 
-Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", BR = "bridge", GR = "bridge", F = "groups"}
+Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", BR = "bridge", GR = "bridge", F = "groups"}
 Sync.CATEGORYKINDS = {I = "info", S = "specs", T = "specs", M = "specs", A = "account", R = "avatar", V = "version", L = "layer", H = "history", P = "recipes", Q = "query", O = "orders"}
 function Sync:GetCategory(prefix, message)
     local map = GuildHelper.GuildMap
@@ -853,9 +853,16 @@ function Sync:ScheduleInfo(delay)
 end
 
 function Sync:OnMessage(message, channel, sender)
-    if (channel ~= "GUILD" and channel ~= "WHISPER") or type(message) ~= "string" or type(sender) ~= "string" then return end
+    if (channel ~= "GUILD" and channel ~= "WHISPER" and channel ~= "RAID") or type(message) ~= "string" or type(sender) ~= "string" then return end
     if not GuildHelper:CanAccessValues(message, sender) then
         self:Trace("Gildennachricht vom Client gesperrt")
+
+        return
+    end
+    if channel == "RAID" then
+        if strsub(message, 1, 5) == "RH~R~" and GuildHelper.RaidHistory then
+            GuildHelper.RaidHistory:OnMessage(message, sender, channel)
+        end
 
         return
     end
@@ -882,6 +889,11 @@ function Sync:OnMessage(message, channel, sender)
     end
     if strsub(message, 1, 3) == "GL~" and GuildHelper.Log then
         GuildHelper.Log:OnMessage(message, sender)
+
+        return
+    end
+    if strsub(message, 1, 3) == "RH~" and GuildHelper.RaidHistory then
+        GuildHelper.RaidHistory:OnMessage(message, sender, channel)
 
         return
     end
