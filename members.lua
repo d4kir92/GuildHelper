@@ -1013,9 +1013,9 @@ function Members:ApplyMenuLayout()
     local options = menu.allOptions
     local large = options.cards and self:IsLargeCards()
     menu.large = large
-    menu.rowHeight = options.cards and (large and 108 or 58) or 24
-    menu.maxVisible = options.cards and (large and 5 or 7) or self.MENUROWS
-    local width = options.cards and (large and 440 or 300) or 140
+    menu.rowHeight = options.cards and 58 or 24
+    menu.maxVisible = options.cards and (large and 4 or 7) or self.MENUROWS
+    local width = options.cards and (large and 360 or 300) or 140
     local scale = large and 1.2 or 1
     for _, option in ipairs(options) do
         menu.measure:SetText(options.cards and not option.header and (option.name or option.label) or option.label)
@@ -1023,7 +1023,9 @@ function Members:ApplyMenuLayout()
         width = max(width, menu.measure:GetStringWidth() * scale + extra + ((option.count or menu.multi) and 30 or 0))
     end
 
-    menu:SetWidth(min(width, large and 560 or 420))
+    width = min(width, large and 400 or 420)
+    if large then menu.rowHeight = floor((width - 18) * 9 / 21 + 0.5) + 7 end
+    menu:SetWidth(width)
 end
 
 function Members:GetCardCoords(coords, width, height)
