@@ -443,6 +443,7 @@ function Mail:Open()
     frame.status:SetText("")
     self.selected = nil
     self.open = true
+    if GuildHelper.Requests then GuildHelper.Requests:Request() end
     self:Watch(MailFrame)
     self:Watch(_G.DaylightUIMail)
     self:Place()

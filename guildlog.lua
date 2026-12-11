@@ -181,7 +181,7 @@ function Log:Notify(entry)
             table.sort(list, function(a, b) return a.time > b.time end)
             view = self:MergeClears(list)[1] or entry
         end
-        Notifications:LogEntry(self:FormatEntry(view), setting)
+        Notifications:LogEntry(self:FormatEntry(view), setting, self:LegacyCongratsText(view))
     end)
 end
 
@@ -624,6 +624,37 @@ function Log:OnAchievement(id)
     local _, classFile = UnitClass("player")
     self:Add("legacy", own, id, stamp, true, {class = classFile})
     self:Send("legacy", id, stamp)
+end
+
+function Log:LegacyCongratsText(entry)
+    if not entry or entry.kind ~= "legacy" then return nil end
+    local player = entry.display or strsplit("-", entry.full or entry.name or "")
+    player = Groups:CleanText(player, 64)
+    if player == "" then return nil end
+    local title, link
+    if GetAchievementInfo then
+        local ok, _, name = pcall(GetAchievementInfo, entry.value)
+        if ok and type(name) == "string" and name ~= "" then title = name end
+    end
+    if title and GetAchievementLink then
+        local okLink, value = pcall(GetAchievementLink, entry.value)
+        if okLink and type(value) == "string" and value ~= "" then link = value end
+    end
+    if link then
+        local text = format(GuildHelper:Trans("LID_LOGLEGACYCONGRATS"), link, player)
+        if #text <= 255 then return text end
+    end
+    if title then
+        local text = format(GuildHelper:Trans("LID_LOGLEGACYCONGRATS"), title, player)
+        if #text <= 255 then return text end
+        local base = format(GuildHelper:Trans("LID_LOGLEGACYCONGRATS"), "", player)
+        local room = max(0, 255 - #base)
+        if room > 0 then return format(GuildHelper:Trans("LID_LOGLEGACYCONGRATS"), Groups:CleanText(title, room), player) end
+    end
+    local fallback = format(GuildHelper:Trans("LID_LOGLEGACYCONGRATSGENERIC"), player)
+    if #fallback <= 255 then return fallback end
+
+    return nil
 end
 
 function Log:GetLegacyPoints(id)

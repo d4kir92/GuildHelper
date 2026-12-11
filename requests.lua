@@ -1,6 +1,6 @@
 local _, GuildHelper = ...
 local Sync, Groups, Feedback = GuildHelper.Sync, GuildHelper.Groups, GuildHelper.Feedback
-local Requests = {pending = {}, replay = {}, query = "", filter = "all"}
+local Requests = {pending = {}, replay = {}, heardAt = {}, query = "", filter = "all"}
 Requests.RETENTION = 30 * 86400
 Requests.MAXOPEN = 10
 Requests.MAXQUANTITY = 9999
@@ -17,8 +17,8 @@ function Requests:GetStore()
     local guild = Sync:GetGuildKey()
     if guild ~= self.guild then
         self.guild = guild
-        self.pending, self.replay = {}, {}
-        self.lastRequest, self.replayAt = nil, nil
+        self.pending, self.replay, self.heardAt = {}, {}, {}
+        self.lastRequest, self.replayAt, self.replayRefillAt = nil, nil, nil
         self.selected, self.draft = nil, nil
     end
 
@@ -114,7 +114,27 @@ function Requests:RecordKey(row)
     return row.id
 end
 
-function Requests:Merge(row)
+function Requests:SameAuthor(first, second)
+    if not first or not second then return false end
+    if first == second then return true end
+    if GuildHelper:IsForever() or first:sub(-1) == "-" or second:sub(-1) == "-" then
+        return strsplit("-", first) == strsplit("-", second)
+    end
+
+    return false
+end
+
+function Requests:ScheduleCorrection(row, window)
+    if not row or row.kind ~= "Q" then return end
+    local now = GetTime()
+    if self.heardAt[row.id] and now - self.heardAt[row.id] < (window or 30) then return end
+    if self.replay[row.id] and self:Pack(self.replay[row.id]) == self:Pack(row) then return end
+    self.replay[row.id] = row
+    local target = now + random(5, 30) / 10
+    if not self.replayAt or target < self.replayAt then self.replayAt = target end
+end
+
+function Requests:Merge(row, remote)
     local store = self:GetStore()
     if not store or not self:IsFresh(row.revision) then return end
     local bucket = store[row.id]
@@ -124,33 +144,72 @@ function Requests:Merge(row)
     end
 
     bucket.comments = bucket.comments or {}
-    local current
+    local current, helperKey
     if row.kind == "H" then
-        if bucket.request and bucket.request.author == row.author then return end
-        current = bucket.helpers[row.author]
+        if bucket.request and self:SameAuthor(bucket.request.author, row.author) then return end
+        if bucket.request and bucket.request.status ~= "O" then
+            if row.revision >= bucket.request.revision then
+                if remote then self:ScheduleCorrection(bucket.request, 2) end
+
+                return
+            elseif bucket.request.status == "X" then
+                if remote then self:ScheduleCorrection(bucket.request, 30) end
+
+                return
+            end
+        end
+
+        helperKey = row.author
+        current = bucket.helpers[helperKey]
+        if not current then
+            for key, entry in pairs(bucket.helpers) do
+                if self:SameAuthor(key, row.author) then
+                    helperKey, current = key, entry
+                    break
+                end
+            end
+        end
     elseif row.kind == "C" then
+        if bucket.request and bucket.request.status == "X" then
+            if remote then self:ScheduleCorrection(bucket.request, row.revision >= bucket.request.revision and 2 or 30) end
+
+            return
+        end
+
         current = bucket.comments[row.cid]
-        if current and current.author ~= row.author then return end
+        if current and not self:SameAuthor(current.author, row.author) then return end
     else
         current = bucket.request
-        if current and current.author ~= row.author then return end
-        if current and current.status == "X" and row.status ~= "X" then return end
+        if current and not self:SameAuthor(current.author, row.author) then return end
+        if current and current.status == "X" and row.status ~= "X" then
+            if remote then self:ScheduleCorrection(current, 2) end
+
+            return
+        end
     end
 
     if current and (current.revision > row.revision or (current.revision == row.revision and self:Pack(current) >= self:Pack(row))) then
-        if self:Pack(current) == self:Pack(row) then self.replay[self:RecordKey(row)] = nil end
+        local same = self:Pack(current) == self:Pack(row)
+        if same then
+            self.replay[self:RecordKey(row)] = nil
+            if remote and row.kind == "Q" then self.heardAt[row.id] = GetTime() end
+        elseif remote and row.kind == "Q" then
+            self:ScheduleCorrection(current, 2)
+        end
 
         return
     end
 
     self.replay[self:RecordKey(row)] = nil
     if row.kind == "H" then
+        if helperKey and helperKey ~= row.author then bucket.helpers[helperKey] = nil end
         bucket.helpers[row.author] = row
     elseif row.kind == "C" then
         bucket.comments[row.cid] = row
         if not current then self:NotifyComment(row, bucket) end
     else
         bucket.request = row
+        if remote then self.heardAt[row.id] = GetTime() end
     end
 
     self:Changed()
@@ -179,6 +238,7 @@ function Requests:Send(row)
     end
 
     local token = GuildHelper.Events:NewId()
+    if row.kind == "Q" then self.heardAt[row.id] = GetTime() end
     for index, part in ipairs(parts) do
         Sync:Send(format("RQ~%s~%d~%d~%s", token, index, #parts, part), nil, nil, self.guild)
     end
@@ -189,7 +249,15 @@ function Requests:Author()
 end
 
 function Requests:IsOwn(row)
-    return row ~= nil and Groups:IsSelfName(row.author)
+    if not row then return false end
+    if Groups:IsSelfName(row.author) then return true end
+    for key in pairs(Groups:GetSelfKeys()) do
+        if self:SameAuthor(row.author, key) then return true end
+    end
+    local events = GuildHelper.Events
+    if events and events.IsOwn then return events:IsOwn(row) end
+
+    return false
 end
 
 function Requests:Get(id)
@@ -200,8 +268,8 @@ function Requests:Get(id)
 end
 
 function Requests:IsHelping(bucket)
-    for author, helper in pairs(bucket and bucket.helpers or {}) do
-        if helper.state == "1" and Groups:IsSelfName(author) then return true end
+    for _, helper in pairs(bucket and bucket.helpers or {}) do
+        if helper.state == "1" and self:IsOwn(helper) then return true end
     end
 
     return false
@@ -246,7 +314,7 @@ function Requests:IsSubscribed(bucket)
     if subscribed ~= nil then return subscribed end
     if self:IsOwn(row) or self:IsHelping(bucket) then return true end
     for _, comment in pairs(bucket.comments or {}) do
-        if Groups:IsSelfName(comment.author) then return true end
+        if self:IsOwn(comment) then return true end
     end
 
     return false
@@ -280,13 +348,14 @@ end
 
 function Requests:NotifyComment(comment, bucket)
     local notifications = GuildHelper.Notifications
-    if not notifications or not bucket.request or Groups:IsSelfName(comment.author) then return end
+    if not notifications or not bucket.request or bucket.request.status == "X" or self:IsOwn(comment) then return end
     if comment.revision < (notifications.started or 0) - 60 or not self:IsSubscribed(bucket) then return end
     notifications:RequestComment(comment)
 end
 
 function Requests:Open(id)
-    if not self:Get(id) then return end
+    local row = self:Get(id)
+    if not row or row.status == "X" then return end
     self.draft, self.selected = nil, id
     GuildHelper.Window.frame:Show()
     GuildHelper.Window:SelectPage("requests")
@@ -312,6 +381,7 @@ function Requests:SetStatus(id, status)
     local copy = {}
     for key, value in pairs(row) do copy[key] = value end
     copy.status, copy.revision = status, max(GetServerTime(), row.revision + 1)
+    if status == "X" then copy.text = "" end
     if self:Merge(copy) then self:Send(copy) end
 end
 
@@ -321,6 +391,14 @@ function Requests:Help(id, helping)
     local name, author = self:Author()
     if not author then return end
     local previous = bucket.helpers[author]
+    if not previous then
+        for _, entry in pairs(bucket.helpers) do
+            if self:SameAuthor(entry.author, author) then
+                previous = entry
+                break
+            end
+        end
+    end
     local helper = {kind = "H", id = id, name = name, author = author, state = helping and "1" or "0",
         revision = max(GetServerTime(), previous and previous.revision + 1 or 0)}
     if self:Merge(helper) then self:Send(helper) end
@@ -379,9 +457,18 @@ function Requests:OnMessage(message, sender)
     if not store or Groups:IsSelfName(sender) then return end
     local digest = message:match("^RQ~Q~(%d+~%d+)$")
     if digest then
-        if not self.replayAt and digest ~= self:Digest(store) then
-            self.replayAt = GetTime() + random(20, 90) / 10
-            self.replay = self:Shareable(store)
+        if digest ~= self:Digest(store) then
+            local now = GetTime()
+            if not self.replayAt then
+                self.replayAt = now + random(20, 90) / 10
+                self.replay = self:Shareable(store)
+                self.replayRefillAt = now
+            elseif not self.replayRefillAt or now - self.replayRefillAt >= 15 then
+                self.replayRefillAt = now
+                for key, row in pairs(self:Shareable(store)) do
+                    if not self.replay[key] then self.replay[key] = row end
+                end
+            end
         end
 
         return
@@ -403,7 +490,24 @@ function Requests:OnMessage(message, sender)
     if pending.received < count then return end
     self.pending[key] = nil
     local row = self:Unpack(table.concat(pending, "", 1, count))
-    if row then self:Merge(row) end
+    if row then self:Merge(row, true) end
+end
+
+function Requests:NextReplay()
+    local bestKey, bestRow
+    for key, row in pairs(self.replay) do
+        if not bestRow then
+            bestKey, bestRow = key, row
+        elseif (row.kind == "Q") ~= (bestRow.kind == "Q") then
+            if row.kind == "Q" then bestKey, bestRow = key, row end
+        elseif row.revision ~= bestRow.revision then
+            if row.revision > bestRow.revision then bestKey, bestRow = key, row end
+        elseif key > bestKey then
+            bestKey, bestRow = key, row
+        end
+    end
+
+    return bestKey, bestRow
 end
 
 function Requests:Tick()
@@ -414,14 +518,13 @@ function Requests:Tick()
     end
 
     if not self.replayAt or now < self.replayAt or #Sync.queue > 0 then return end
-    local key, row = next(self.replay)
+    local key, row = self:NextReplay()
     if not key then
         self.replayAt = nil
 
         return
     end
 
-    if row.kind ~= "Q" and self.replay[row.id] then key, row = row.id, self.replay[row.id] end
     self.replay[key] = nil
     self:Send(row)
 end

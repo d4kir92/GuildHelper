@@ -434,7 +434,9 @@ function Requests:Refresh()
     for _, pill in ipairs(page.filterPills) do Members:SetPillActive(pill, pill.key == self.filter) end
     local selected, bucket
     if self.selected then selected, bucket = self:Get(self.selected) end
-    if selected and not self:Matches(selected) then selected = nil end
+    if selected and not self:Matches(selected) then
+        self.selected, selected = nil, nil
+    end
     if not selected and not self.draft and entries[1] then
         self.selected = entries[1].key
         selected, bucket = self:Get(self.selected)
