@@ -354,7 +354,7 @@ function Notifications:GetDebugSamples()
         local definition = Log.types[logEntry.kind]
         sample.log = Log:FormatEntry(logEntry):gsub("|H.-|h(.-)|h", "%1")
         sample.logSetting = "NOTIFYLOG" .. strupper(definition.filter or logEntry.kind)
-        sample.logCongrats = Log:LegacyCongratsText(logEntry)
+        sample.logCongrats = Log:CongratsText(logEntry)
     else
         sample.log = format(GuildHelper:Trans("LID_LOGLEVEL"), sample.author, UnitLevel("player") or 1)
         sample.logSetting = "NOTIFYLOGLEVEL"
@@ -368,13 +368,26 @@ function Notifications:GetDebugSamples()
     end
     if legacyEntry and Log then
         sample.legacy = Log:FormatEntry(legacyEntry):gsub("|H.-|h(.-)|h", "%1")
-        sample.legacyCongrats = Log:LegacyCongratsText(legacyEntry)
+        sample.legacyCongrats = Log:CongratsText(legacyEntry)
+    end
+    if Log then
+        for _, clearKind in ipairs({"dungeon", "raid"}) do
+            local clearEntry
+            for _, entry in pairs(logStore and logStore.entries or {}) do
+                if entry.kind == clearKind and (not clearEntry or (entry.time or 0) > (clearEntry.time or 0)) then clearEntry = entry end
+            end
+            if not clearEntry then
+                clearEntry = {kind = clearKind, display = sample.author, name = sample.author, value = 1, instanceName = sample.activity}
+            end
+            sample[clearKind] = Log:FormatEntry(clearEntry):gsub("|H.-|h(.-)|h", "%1")
+            sample[clearKind .. "Congrats"] = Log:CongratsText(clearEntry)
+        end
     end
 
     return sample
 end
 
-Notifications.DEBUGTYPES = {"NEWLIVE", "NEWPLANNED", "NEWIDEA", "NEWBUG", "LOG", "LEGACY", "APPLICATION", "COMMENT", "REPOST"}
+Notifications.DEBUGTYPES = {"NEWLIVE", "NEWPLANNED", "NEWIDEA", "NEWBUG", "LOG", "LEGACY", "DUNGEON", "RAID", "APPLICATION", "COMMENT", "REPOST"}
 function Notifications:Debug(kind)
     kind = strupper(kind or "")
     local list = {}
@@ -393,9 +406,10 @@ function Notifications:Debug(kind)
         if value == "LOG" then
             notice.title, notice.text, notice.setting, notice.page = GuildHelper:Trans("LID_GUILDLOG"), sample.log, sample.logSetting, "log"
             if sample.logCongrats then notice.action, notice.congrats = "LID_NOTIFICATIONCONGRATS", sample.logCongrats end
-        elseif value == "LEGACY" then
-            notice.title, notice.text, notice.setting, notice.page = GuildHelper:Trans("LID_GUILDLOG"), sample.legacy or sample.log, "NOTIFYLOGLEGACY", "log"
-            if sample.legacyCongrats then notice.action, notice.congrats = "LID_NOTIFICATIONCONGRATS", sample.legacyCongrats end
+        elseif value == "LEGACY" or value == "DUNGEON" or value == "RAID" then
+            local key = strlower(value)
+            notice.title, notice.text, notice.setting, notice.page = GuildHelper:Trans("LID_GUILDLOG"), sample[key] or sample.log, "NOTIFYLOG" .. value, "log"
+            if sample[key .. "Congrats"] then notice.action, notice.congrats = "LID_NOTIFICATIONCONGRATS", sample[key .. "Congrats"] end
         elseif value == "APPLICATION" then
             notice.title, notice.page, notice.setting = GuildHelper:Trans("LID_NOTIFICATIONAPPLICATION"), "groups", "NOTIFYAPPLICATION"
             notice.text = sample.author .. "\n" .. sample.activity

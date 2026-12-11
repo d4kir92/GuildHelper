@@ -181,7 +181,7 @@ function Log:Notify(entry)
             table.sort(list, function(a, b) return a.time > b.time end)
             view = self:MergeClears(list)[1] or entry
         end
-        Notifications:LogEntry(self:FormatEntry(view), setting, self:LegacyCongratsText(view))
+        Notifications:LogEntry(self:FormatEntry(view), setting, self:CongratsText(view))
     end)
 end
 
@@ -626,8 +626,39 @@ function Log:OnAchievement(id)
     self:Send("legacy", id, stamp)
 end
 
-function Log:LegacyCongratsText(entry)
-    if not entry or entry.kind ~= "legacy" then return nil end
+function Log:ClearCongratsText(entry)
+    local instance = Groups:CleanText(self:ClearName(entry) or "", 120)
+    if instance == "" then return nil end
+    if entry.members and #entry.members > 1 then
+        local text = format(GuildHelper:Trans("LID_LOGCLEARCONGRATSGROUP"), instance)
+        if #text <= 255 then return text end
+        local base = format(GuildHelper:Trans("LID_LOGCLEARCONGRATSGROUP"), "")
+        local room = max(0, 255 - #base)
+        if room > 0 then return format(GuildHelper:Trans("LID_LOGCLEARCONGRATSGROUP"), Groups:CleanText(instance, room)) end
+
+        return nil
+    end
+    local member = entry.members and entry.members[1] or entry
+    local player = Groups:CleanText(member.display or strsplit("-", member.full or member.name or ""), 64)
+    if player == "" then
+        local text = format(GuildHelper:Trans("LID_LOGCLEARCONGRATSGROUP"), instance)
+        if #text <= 255 then return text end
+
+        return nil
+    end
+    local text = format(GuildHelper:Trans("LID_LOGCLEARCONGRATS"), instance, player)
+    if #text <= 255 then return text end
+    local base = format(GuildHelper:Trans("LID_LOGCLEARCONGRATS"), "", player)
+    local room = max(0, 255 - #base)
+    if room > 0 then return format(GuildHelper:Trans("LID_LOGCLEARCONGRATS"), Groups:CleanText(instance, room), player) end
+
+    return nil
+end
+
+function Log:CongratsText(entry)
+    if not entry then return nil end
+    if entry.kind == "dungeon" or entry.kind == "raid" then return self:ClearCongratsText(entry) end
+    if entry.kind ~= "legacy" then return nil end
     local player = entry.display or strsplit("-", entry.full or entry.name or "")
     player = Groups:CleanText(player, 64)
     if player == "" then return nil end
