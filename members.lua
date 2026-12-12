@@ -637,6 +637,15 @@ function Members:GetSortValue(member, key)
     return member.key
 end
 
+function Members:IsValidSortKey(key)
+    if type(key) ~= "string" then return false end
+    for _, column in ipairs(self.COLUMNS) do
+        if column.key == key then return true end
+    end
+
+    return false
+end
+
 function Members:LoadFilter()
     local saved = GuildHelper:GetConfig("MEMBERFILTER", {})
     self.filter.class = saved.class
@@ -644,6 +653,8 @@ function Members:LoadFilter()
     self.filter.onlineOnly = saved.onlineOnly ~= false
     self.filter.hideAlts = saved.hideAlts == true
     self.filter.ownGuild = saved.ownGuild == true
+    self.sortKey = self:IsValidSortKey(saved.sortKey) and saved.sortKey or "name"
+    self.sortAsc = saved.sortAsc ~= false
 end
 
 function Members:SaveFilter()
@@ -653,6 +664,8 @@ function Members:SaveFilter()
         onlineOnly = self.filter.onlineOnly,
         hideAlts = self.filter.hideAlts,
         ownGuild = self.filter.ownGuild,
+        sortKey = self.sortKey,
+        sortAsc = self.sortAsc,
     })
 end
 

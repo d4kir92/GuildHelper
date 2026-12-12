@@ -3366,7 +3366,7 @@ function Groups:Build(content)
         Members:ScanIfNeeded()
         Members:RequestRoster()
         self:Request()
-        if self:IsHistoryMode() and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Request() end
+        if self:GetPageForMode(self.mode) == "raids" and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Request() end
         self:SyncNote()
         self:Refresh()
     end

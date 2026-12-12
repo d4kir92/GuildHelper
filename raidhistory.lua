@@ -15,13 +15,31 @@ local RaidHistory = {
     REPLAYDAYS = 30,
     REPLAYMAXRUNS = 25,
     REQUESTCOOLDOWN = 120,
+    LOGINREQUESTDELAY = 14,
     DELETEDKEEP = 30 * 86400,
+    MINGUILDCOUNT = 5,
+    MINGUILDMIN = 2,
     COLUMN = 330,
     RUNROW = 64,
     BOSSROW = 26,
     LOOTROW = 26,
     QUALITYFILTERS = {3, 4, 5},
     QUALITYLABELS = {[3] = "LID_RAIDHISTQ3", [4] = "LID_RAIDHISTQ4", [5] = "LID_RAIDHISTQ5"},
+    CLASSCODES = {
+        WARRIOR = "WA",
+        PALADIN = "PA",
+        HUNTER = "HU",
+        ROGUE = "RO",
+        PRIEST = "PR",
+        DEATHKNIGHT = "DK",
+        SHAMAN = "SH",
+        MAGE = "MA",
+        WARLOCK = "WL",
+        MONK = "MO",
+        DRUID = "DR",
+        DEMONHUNTER = "DH",
+        EVOKER = "EV"
+    },
     QUALITYHEX = {
         ["9d9d9d"] = 0,
         ["ffffff"] = 1,
@@ -50,6 +68,11 @@ local RaidHistory = {
 }
 
 GuildHelper.RaidHistory = RaidHistory
+
+RaidHistory.CODECLASSES = {}
+for classFile, code in pairs(RaidHistory.CLASSCODES) do
+    RaidHistory.CODECLASSES[code] = classFile
+end
 
 function RaidHistory:Now()
     return GetServerTime and GetServerTime() or time()
@@ -131,6 +154,33 @@ function RaidHistory:CleanField(text, limit)
     end
 
     return text
+end
+
+function RaidHistory:CleanPlayerField(text, limit)
+    if type(text) ~= "string" then return "" end
+    text = text:gsub("[~|,:;%c\r\n]", " ")
+    text = strtrim(text:gsub("%s+", " "))
+    if limit and #text > limit then
+        text = Feedback and Feedback.Cut and Feedback:Cut(text, limit) or strsub(text, 1, limit)
+    end
+
+    return text
+end
+
+function RaidHistory:EncodeClass(classFile)
+    if type(classFile) ~= "string" or classFile == "" then return "" end
+    if self.CLASSCODES[classFile] then return self.CLASSCODES[classFile] end
+    if classFile:match("^%u+$") then return classFile end
+
+    return ""
+end
+
+function RaidHistory:DecodeClass(code)
+    if type(code) ~= "string" or code == "" then return nil end
+    if self.CODECLASSES[code] then return self.CODECLASSES[code] end
+    if code:match("^%u+$") then return code end
+
+    return nil
 end
 
 function RaidHistory:GetInstance()
@@ -316,33 +366,118 @@ function RaidHistory:ColorPlayer(name, classFile)
     return short
 end
 
-function RaidHistory:CollectRaidPlayers(run)
-    if not run then return end
-    run.players = run.players or {}
-    local function addUnit(unit)
+function RaidHistory:GetOwnGuildInfo()
+    if not GetGuildInfo then return nil, nil end
+    local ok, guildName, _, _, guildRealm = pcall(GetGuildInfo, "player")
+    if not ok or not GuildHelper:CanAccessValues(guildName, guildRealm) or type(guildName) ~= "string" or guildName == "" then
+        return nil, nil
+    end
+
+    return guildName, type(guildRealm) == "string" and guildRealm or ""
+end
+
+function RaidHistory:IsRaidUnitInGuild(unit, myGuild, myRealm, fullName, guid)
+    if UnitIsUnit and UnitIsUnit(unit, "player") then return true end
+    if UnitIsInMyGuild then
+        local ok, inGuild = pcall(UnitIsInMyGuild, unit)
+        if ok and GuildHelper:CanAccessValue(inGuild) and inGuild == true then return true end
+    end
+
+    if GetGuildInfo and myGuild then
+        local ok, unitGuild, _, _, unitRealm = pcall(GetGuildInfo, unit)
+        if ok and GuildHelper:CanAccessValues(unitGuild, unitRealm) and unitGuild == myGuild
+            and (not myRealm or myRealm == "" or not unitRealm or unitRealm == "" or unitRealm == myRealm) then
+            return true
+        end
+    end
+
+    if type(guid) == "string" and GuildHelper:CanAccessValue(guid) and guid ~= "" then
+        if #Members.list == 0 then Members:ScanIfNeeded() end
+        for _, member in ipairs(Members.list) do
+            if member.guid and member.guid == guid then return true end
+        end
+    end
+
+    if fullName and self:FindGuildMember(fullName) then return true end
+
+    return false
+end
+
+function RaidHistory:ScanRaidComposition()
+    local total, guildCount = 0, 0
+    local seen, guildPlayers = {}, {}
+    local myGuild, myRealm = self:GetOwnGuildInfo()
+    local function inspectUnit(unit)
         if not UnitExists or not UnitExists(unit) then return end
         local name, realm = UnitName(unit)
         local _, classFile = UnitClass(unit)
         if not GuildHelper:CanAccessValues(name, realm, classFile) or type(name) ~= "string" or name == "" then return end
         local full = realm and realm ~= "" and (name .. "-" .. realm) or name
         local key = Groups:Name(full)
-        if not key then return end
-        local existing = run.players[key]
-        if not existing then
-            run.players[key] = {name = self:ShortPlayerName(name) or name, class = type(classFile) == "string" and classFile or nil}
-        elseif not existing.class and type(classFile) == "string" then
-            existing.class = classFile
+        if not key or seen[key] then return end
+        seen[key] = true
+        total = total + 1
+        local guid = UnitGUID and UnitGUID(unit)
+        if self:IsRaidUnitInGuild(unit, myGuild, myRealm, full, guid) then
+            guildCount = guildCount + 1
+            guildPlayers[key] = {
+                name = self:ShortPlayerName(name) or name,
+                class = type(classFile) == "string" and classFile ~= "" and classFile or nil
+            }
         end
     end
 
-    addUnit("player")
     if IsInRaid and IsInRaid() then
         local count = GetNumGroupMembers and GetNumGroupMembers() or 0
-        for index = 1, count do addUnit("raid" .. index) end
+        for index = 1, count do inspectUnit("raid" .. index) end
+        inspectUnit("player")
     elseif IsInGroup and IsInGroup() then
+        inspectUnit("player")
         local count = GetNumGroupMembers and GetNumGroupMembers() or 0
-        for index = 1, count - 1 do addUnit("party" .. index) end
+        for index = 1, count - 1 do inspectUnit("party" .. index) end
+    else
+        inspectUnit("player")
     end
+
+    return total, guildCount, guildPlayers
+end
+
+function RaidHistory:IsGuildRaid()
+    local total, guildCount = self:ScanRaidComposition()
+
+    return guildCount >= self.MINGUILDMIN and (guildCount >= self.MINGUILDCOUNT or guildCount * 2 >= total)
+end
+
+function RaidHistory:AddPlayerToRun(run, name, classFile)
+    if not run then return false end
+    local cleanName = self:CleanPlayerField(self:ShortPlayerName(name) or name, 40)
+    local key = cleanName ~= "" and Groups:Name(cleanName) or nil
+    if not key then return false end
+    classFile = type(classFile) == "string" and classFile:match("^%u+$") and classFile or nil
+    run.players = run.players or {}
+    local existing = run.players[key]
+    if not existing then
+        run.players[key] = {name = cleanName, class = classFile}
+
+        return true
+    elseif classFile and not existing.class then
+        existing.class = classFile
+
+        return true
+    end
+
+    return false
+end
+
+function RaidHistory:CollectRaidPlayers(run)
+    if not run then return false end
+    local _, _, guildPlayers = self:ScanRaidComposition()
+    local changed = false
+    for _, player in pairs(guildPlayers) do
+        if self:AddPlayerToRun(run, player.name, player.class) then changed = true end
+    end
+
+    return changed
 end
 
 function RaidHistory:CurrentGroupKeys()
@@ -432,9 +567,10 @@ end
 
 function RaidHistory:EnsureRun(instanceID, instanceName, difficultyID, now)
     local store = self:GetStore()
-    if not store then return nil end
+    if not store then return nil, false end
     local run = self:FindActiveRun(store, instanceID, difficultyID, now)
     if not run then
+        if not self:IsGuildRaid() then return nil, false end
         local id = self:MakeRunId(store, now, instanceID, difficultyID)
         run = {
             id = id,
@@ -459,9 +595,9 @@ function RaidHistory:EnsureRun(instanceID, instanceName, difficultyID, now)
         if now > (run.updated or 0) then run.updated = now end
     end
 
-    self:CollectRaidPlayers(run)
+    local playersChanged = self:CollectRaidPlayers(run)
 
-    return run
+    return run, playersChanged
 end
 
 function RaidHistory:AnnounceRaidRun(run)
@@ -621,10 +757,12 @@ function RaidHistory:AddLootToRun(run, data)
 
     run.loot[key] = entry
     run.players = run.players or {}
-    if not run.players[playerKey] then
+    if run.players[playerKey] then
+        if classFile and not run.players[playerKey].class then
+            run.players[playerKey].class = classFile
+        end
+    elseif self:FindGuildMember(player) then
         run.players[playerKey] = {name = player, class = classFile}
-    elseif classFile and not run.players[playerKey].class then
-        run.players[playerKey].class = classFile
     end
 
     if stamp < (run.started or stamp) then run.started = stamp end
@@ -717,6 +855,58 @@ function RaidHistory:PackLoot(run, item)
     return msg
 end
 
+function RaidHistory:PackPlayers(run)
+    local messages = {}
+    if not run or type(run.players) ~= "table" then return messages end
+    local list = {}
+    for _, player in pairs(run.players) do
+        local name = self:CleanPlayerField(player.name or "", 40)
+        local key = name ~= "" and Groups:Name(name) or nil
+        if key then
+            tinsert(list, {key = key, name = name, code = self:EncodeClass(player.class)})
+        end
+    end
+
+    if #list == 0 then return messages end
+    table.sort(list, function(a, b)
+        if a.key ~= b.key then return a.key < b.key end
+
+        return a.name < b.name
+    end)
+
+    local chunkIdx = 1
+    local prefix = format("RH~P~%s~%d~%d~%d~%d~", run.id, run.instanceID or 0, run.difficultyID or 0, run.started or 0, chunkIdx)
+    local buf = ""
+    for _, entry in ipairs(list) do
+        local token = entry.code ~= "" and (entry.name .. ":" .. entry.code) or entry.name
+        local nextBuf = buf == "" and token or (buf .. "," .. token)
+        if #prefix + #nextBuf > 250 and buf ~= "" then
+            tinsert(messages, prefix .. buf)
+            chunkIdx = chunkIdx + 1
+            prefix = format("RH~P~%s~%d~%d~%d~%d~", run.id, run.instanceID or 0, run.difficultyID or 0, run.started or 0, chunkIdx)
+            buf = token
+        else
+            buf = nextBuf
+        end
+    end
+
+    if buf ~= "" then
+        if #prefix + #buf > 250 then
+            buf = self:CleanPlayerField(buf, max(1, 250 - #prefix))
+        end
+
+        tinsert(messages, prefix .. buf)
+    end
+
+    return messages
+end
+
+function RaidHistory:SchedulePlayersSend(run)
+    for index, msg in ipairs(self:PackPlayers(run)) do
+        self:ScheduleSend("P:" .. run.id .. ":" .. index, msg)
+    end
+end
+
 function RaidHistory:ScheduleSend(sendKey, message)
     if not self.guild or type(message) ~= "string" or #message > 255 then return end
     local leader = UnitIsGroupLeader and UnitIsGroupLeader("player")
@@ -796,6 +986,10 @@ function RaidHistory:ShareableRecords(store)
             local pKey = Groups:Name(item.player) or ""
             records["L:" .. run.id .. ":" .. pKey .. ":" .. tostring(item.itemID) .. ":" .. tostring(item.seq or 1)] = self:PackLoot(run, item)
         end
+
+        for pIndex, pMsg in ipairs(self:PackPlayers(run)) do
+            records["P:" .. run.id .. ":" .. pIndex] = pMsg
+        end
     end
 
     return records
@@ -821,11 +1015,20 @@ function RaidHistory:Request()
     Sync:Send("RH~Q~" .. self:Digest(store), "RH~Q", nil, self.guild)
 end
 
+function RaidHistory:ScheduleLoginRequest()
+    if self.loginRequestPending then return end
+    self.loginRequestPending = true
+    C_Timer.After(self.LOGINREQUESTDELAY, function()
+        RaidHistory.loginRequestPending = nil
+        RaidHistory:Request()
+    end)
+end
+
 function RaidHistory:OnBossKill(encounterID, encounterName)
     local instanceID, instanceName, difficultyID = self:GetInstance()
     if not instanceID then return end
     local now = self:Now()
-    local run = self:EnsureRun(instanceID, instanceName, difficultyID, now)
+    local run, playersChanged = self:EnsureRun(instanceID, instanceName, difficultyID, now)
     if not run then return end
     local cleanName = self:CleanField(encounterName or "", 48)
     local boss, added = self:AddBossToRun(run, encounterID, cleanName, now)
@@ -839,6 +1042,10 @@ function RaidHistory:OnBossKill(encounterID, encounterName)
     if added and boss then
         self:ScheduleSend("H:" .. run.id, self:PackHeader(run))
         self:ScheduleSend("B:" .. run.id .. ":" .. self:BossKey(boss.id, boss.name), self:PackBoss(run, boss))
+        self:SchedulePlayersSend(run)
+        self:Changed()
+    elseif playersChanged and self:HasContent(run) then
+        self:SchedulePlayersSend(run)
         self:Changed()
     end
 end
@@ -871,7 +1078,7 @@ function RaidHistory:RecordLocalLoot(itemID, link, quality, count, playerName, c
     if not playerKey then return end
     local now = self:Now()
     count = max(1, floor(tonumber(count) or 1))
-    local run = self:EnsureRun(instanceID, instanceName, difficultyID, now)
+    local run, playersChanged = self:EnsureRun(instanceID, instanceName, difficultyID, now)
     if not run then return end
 
     local dedupeKey = playerKey .. ":" .. itemID .. ":" .. count
@@ -934,6 +1141,10 @@ function RaidHistory:RecordLocalLoot(itemID, link, quality, count, playerName, c
     if added then
         self:ScheduleSend("H:" .. run.id, self:PackHeader(run))
         self:ScheduleSend("L:" .. run.id .. ":" .. playerKey .. ":" .. itemID .. ":" .. (entry.seq or 1), self:PackLoot(run, entry))
+        self:SchedulePlayersSend(run)
+        self:Changed()
+    elseif playersChanged and self:HasContent(run) then
+        self:SchedulePlayersSend(run)
         self:Changed()
     end
 end
@@ -999,11 +1210,13 @@ end
 
 function RaidHistory:OnRaidMessage(message, sender)
     if Groups:IsSelfName(sender) then return end
+    if not self:FindGuildMember(sender) then return end
     local runId, instanceID, difficultyID, started = message:match("^RH~R~([^~]+)~(%d+)~(%d+)~(%d+)$")
     if not runId or #runId > 40 then return end
     instanceID, difficultyID, started = tonumber(instanceID), tonumber(difficultyID), tonumber(started)
     local currentInstance, currentName, currentDiff = self:GetInstance()
     if not currentInstance or currentInstance ~= instanceID or currentDiff ~= difficultyID then return end
+    if not self:IsGuildRaid() then return end
     local store = self:GetStore()
     if not store or store.deleted[runId] then return end
     local now = self:Now()
@@ -1159,6 +1372,8 @@ function RaidHistory:OnMessage(message, sender, channel)
             local keepId, dropId = mergeId < runId and mergeId or runId, mergeId < runId and runId or mergeId
             self:MergeRuns(store, keepId, dropId)
             targetId = keepId
+        elseif mergeId then
+            self.mergedInto[runId] = mergeId
         end
 
         local run = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, stamp)
@@ -1201,10 +1416,46 @@ function RaidHistory:OnMessage(message, sender, channel)
             local keepId, dropId = mergeId < runId and mergeId or runId, mergeId < runId and runId or mergeId
             self:MergeRuns(store, keepId, dropId)
             targetId = keepId
+        elseif mergeId then
+            self.mergedInto[runId] = mergeId
         end
 
         local run = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, stamp)
         local _, changed = self:AddLootToRun(run, lootData)
+        if changed then
+            self:Prune(store)
+            self:Changed()
+        end
+
+        return
+    end
+
+    if kind == "RH~P~" then
+        local runId, instanceID, difficultyID, started, chunkIdx, list = message:match("^RH~P~([^~]+)~(%d+)~(%d+)~(%d+)~(%d+)~(.+)$")
+        instanceID, difficultyID, started, chunkIdx = tonumber(instanceID), tonumber(difficultyID), tonumber(started), tonumber(chunkIdx)
+        if not runId or #runId > 40 or not instanceID or instanceID <= 0 or not chunkIdx or chunkIdx <= 0 or not self:IsValidStamp(started) then return end
+        if store.deleted[runId] then return end
+        local targetId = self.mergedInto[runId] or runId
+        local keys = {"P:" .. runId .. ":" .. chunkIdx}
+        if targetId ~= runId then tinsert(keys, "P:" .. targetId .. ":" .. chunkIdx) end
+        for _, pKey in ipairs(keys) do
+            self.replay[pKey] = nil
+            local pending = self.pendingSend[pKey]
+            if pending then
+                local pendingList = pending.message:match("^RH~P~[^~]+~%d+~%d+~%d+~%d+~(.+)$")
+                if pendingList == list then self.pendingSend[pKey] = nil end
+            end
+        end
+
+        local run = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, started)
+        local changed = false
+        for token in list:gmatch("[^,]+") do
+            local name, code = token:match("^([^:]+):?(.*)$")
+            if name and name ~= "" and self:AddPlayerToRun(run, name, self:DecodeClass(code)) then
+                changed = true
+            end
+        end
+
         if changed then
             self:Prune(store)
             self:Changed()
@@ -1315,6 +1566,10 @@ function RaidHistory:MatchesQuery(run, query)
             local itemName = self:GetItemDisplay(item)
             if strlower(itemName or ""):find(query, 1, true) then return true, true end
         end
+    end
+
+    for _, player in pairs(run.players or {}) do
+        if strlower(player.name or ""):find(query, 1, true) then return true, false end
     end
 
     return false, false
@@ -1444,8 +1699,18 @@ function RaidHistory:ShowPlayersTooltip(owner, run)
     table.sort(list, function(a, b) return (a.name or "") < (b.name or "") end)
     GameTooltip:SetOwner(owner, "ANCHOR_BOTTOMRIGHT")
     GameTooltip:SetText(format(GuildHelper:Trans("LID_RAIDHISTPLAYERS"), #list))
-    for _, player in ipairs(list) do
-        GameTooltip:AddLine(self:ColorPlayer(player.name, player.class), 1, 1, 1)
+    if #list > 15 and GameTooltip.AddDoubleLine then
+        local half = ceil(#list / 2)
+        for index = 1, half do
+            local left = self:ColorPlayer(list[index].name, list[index].class)
+            local rightPlayer = list[index + half]
+            local right = rightPlayer and self:ColorPlayer(rightPlayer.name, rightPlayer.class) or ""
+            GameTooltip:AddDoubleLine(left, right, 1, 1, 1, 1, 1, 1)
+        end
+    else
+        for _, player in ipairs(list) do
+            GameTooltip:AddLine(self:ColorPlayer(player.name, player.class), 1, 1, 1)
+        end
     end
 
     GameTooltip:Show()
@@ -2010,7 +2275,7 @@ GuildHelper.Window:OnRebuild(function() RaidHistory.panel = nil end)
 GuildHelper.Theme:OnRefresh(function() RaidHistory:Refresh() end)
 
 RaidHistory.events = CreateFrame("Frame")
-for _, event in ipairs({"PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_GUILD_UPDATE", "CHAT_MSG_LOOT", "GET_ITEM_INFO_RECEIVED", "ENCOUNTER_START", "ENCOUNTER_END", "BOSS_KILL", "ENCOUNTER_LOOT_RECEIVED"}) do
+for _, event in ipairs({"PLAYER_LOGIN", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_GUILD_UPDATE", "GROUP_ROSTER_UPDATE", "CHAT_MSG_LOOT", "GET_ITEM_INFO_RECEIVED", "ENCOUNTER_START", "ENCOUNTER_END", "BOSS_KILL", "ENCOUNTER_LOOT_RECEIVED"}) do
     if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(event) then
         RaidHistory.events:RegisterEvent(event)
     end
@@ -2046,11 +2311,26 @@ RaidHistory.events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg
             local store = RaidHistory:GetStore()
             local existing = store and RaidHistory:FindActiveRun(store, instanceID, difficultyID, RaidHistory:Now())
             if existing then
-                RaidHistory:CollectRaidPlayers(existing)
+                local changed = RaidHistory:CollectRaidPlayers(existing)
                 RaidHistory:AnnounceRaidRun(existing)
+                if changed and RaidHistory:HasContent(existing) then
+                    RaidHistory:SchedulePlayersSend(existing)
+                    RaidHistory:Changed()
+                end
+            end
+        end
+    elseif event == "GROUP_ROSTER_UPDATE" then
+        local instanceID, _, difficultyID = RaidHistory:GetInstance()
+        if instanceID then
+            local store = RaidHistory:GetStore()
+            local existing = store and RaidHistory:FindActiveRun(store, instanceID, difficultyID, RaidHistory:Now())
+            if existing and RaidHistory:CollectRaidPlayers(existing) and RaidHistory:HasContent(existing) then
+                RaidHistory:SchedulePlayersSend(existing)
+                RaidHistory:Changed()
             end
         end
     elseif event == "PLAYER_GUILD_UPDATE" or event == "PLAYER_LOGIN" then
         RaidHistory:GetStore()
+        RaidHistory:ScheduleLoginRequest()
     end
 end)
