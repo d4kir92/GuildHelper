@@ -517,6 +517,8 @@ GuildHelper:AddTrans("ruRU", "LID_SHOWILVL", "Показывать уровен�
 GuildHelper:AddTrans("ruRU", "LID_SHOWILVLDESC", "Показывает столбец уровня предметов в списке участников и карточку уровня предметов в подробностях участника.")
 GuildHelper:AddTrans("ruRU", "LID_SHOWMINIMAP", "Кнопка у миникарты")
 GuildHelper:AddTrans("ruRU", "LID_SHOWMINIMAPDESC", "Показать или скрыть кнопку GuildHelper у миникарты.")
+GuildHelper:AddTrans("ruRU", "LID_SORTPRIMARYHINT", "ЛКМ: сортировка")
+GuildHelper:AddTrans("ruRU", "LID_SORTSECONDARYHINT", "ПКМ или Shift+клик: 2-я сортировка")
 GuildHelper:AddTrans("ruRU", "LID_SPECS", "Специализации")
 GuildHelper:AddTrans("ruRU", "LID_STRONGCLASSCOLORS", "Более насыщенные цвета классов")
 GuildHelper:AddTrans("ruRU", "LID_SUGGESTINVITE", "Предложить")

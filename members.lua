@@ -113,6 +113,8 @@ Members.offset = 0
 Members.numVisible = 0
 Members.sortKey = "name"
 Members.sortAsc = true
+Members.sortKey2 = nil
+Members.sortAsc2 = true
 Members.filter = {
     text = "",
     class = nil,
@@ -655,6 +657,8 @@ function Members:LoadFilter()
     self.filter.ownGuild = saved.ownGuild == true
     self.sortKey = self:IsValidSortKey(saved.sortKey) and saved.sortKey or "name"
     self.sortAsc = saved.sortAsc ~= false
+    self.sortKey2 = self:IsValidSortKey(saved.sortKey2) and saved.sortKey2 ~= self.sortKey and saved.sortKey2 or nil
+    self.sortAsc2 = saved.sortAsc2 ~= false
 end
 
 function Members:SaveFilter()
@@ -666,6 +670,8 @@ function Members:SaveFilter()
         ownGuild = self.filter.ownGuild,
         sortKey = self.sortKey,
         sortAsc = self.sortAsc,
+        sortKey2 = self.sortKey2,
+        sortAsc2 = self.sortAsc2,
     })
 end
 
@@ -687,20 +693,42 @@ function Members:ApplyFilter()
 
     local key = self.sortKey
     local asc = self.sortAsc
+    local key2 = self.sortKey2 ~= key and self.sortKey2 or nil
+    local asc2 = self.sortAsc2
     local values = self.sortValues or {}
     self.sortValues = values
     wipe(values)
+    local values2 = key2 and (self.sortValues2 or {}) or nil
+    if values2 then
+        self.sortValues2 = values2
+        wipe(values2)
+    end
+
     for _, member in ipairs(self.view) do
         values[member] = self:GetSortValue(member, key)
+        if values2 then values2[member] = self:GetSortValue(member, key2) end
     end
 
     table.sort(self.view, function(a, b)
         local va = values[a]
         local vb = values[b]
-        if va == vb then return a.key < b.key end
-        if asc then return va < vb end
+        if va ~= vb then
+            if asc then return va < vb end
 
-        return va > vb
+            return va > vb
+        end
+
+        if values2 then
+            local va2 = values2[a]
+            local vb2 = values2[b]
+            if va2 ~= vb2 then
+                if asc2 then return va2 < vb2 end
+
+                return va2 > vb2
+            end
+        end
+
+        return a.key < b.key
     end)
 
     self:Update()
@@ -1868,10 +1896,40 @@ function Members:UpdateFilters()
     self:SetPillText(self.columnsPill, GuildHelper:Trans("LID_COLUMNS"))
     self:SetPillText(self.addPill, "+ " .. GuildHelper:Trans("LID_ADDMEMBER"))
     self:SetPillActive(self.columnsPill, self.columnMenu ~= nil and self.columnMenu:IsShown())
+    local hasSecond = self.sortKey2 ~= nil and self.sortKey2 ~= self.sortKey
     for _, header in ipairs(self.headers) do
-        local active = header.column.key == self.sortKey
-        Theme:SetKey(header.text, active and "accent" or "muted")
+        local key = header.column.key
+        local primary = key == self.sortKey
+        local secondary = hasSecond and key == self.sortKey2
+        local colorKey = primary and "accent" or (secondary and "text" or "muted")
+        Theme:SetKey(header.text, colorKey)
         header.text:SetText(strupper(GuildHelper:Trans(header.column.label)))
+        if header.arrow then
+            if primary or secondary then
+                local asc
+                if primary then
+                    asc = self.sortAsc
+                else
+                    asc = self.sortAsc2
+                end
+
+                header.arrow:SetTexture(Theme.MEDIA .. (asc and "arrowup" or "arrowdown"))
+                Theme:SetKey(header.arrow, colorKey)
+                header.arrow:Show()
+            else
+                header.arrow:Hide()
+            end
+        end
+
+        if header.order then
+            if hasSecond and (primary or secondary) then
+                Theme:SetKey(header.order, colorKey)
+                header.order:SetText(primary and "1" or "2")
+                header.order:Show()
+            else
+                header.order:Hide()
+            end
+        end
     end
 end
 
@@ -2295,19 +2353,54 @@ function Members:CreateTable(content)
     for _, column in ipairs(self.COLUMNS) do
         local header = CreateFrame("Button", nil, panel)
         header:SetHeight(self.HEADERHEIGHT)
+        header:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         header.column = column
         header.text = Theme:Text(header, 11, "muted")
         header.text:SetPoint("LEFT", header, "LEFT", 0, 0)
-        header:SetScript("OnClick", function()
-            if Members.sortKey == column.key then
+        header.arrow = Theme:Icon(header, "arrowup", 8, "accent")
+        header.arrow:SetPoint("LEFT", header.text, "RIGHT", 2, 0)
+        header.arrow:Hide()
+        header.order = Theme:Text(header, 9, "accent")
+        header.order:SetPoint("LEFT", header.arrow, "RIGHT", 1, 0)
+        header.order:Hide()
+        header:SetScript("OnClick", function(_, button)
+            local secondary = button == "RightButton" or (IsShiftKeyDown and IsShiftKeyDown())
+            if secondary then
+                if Members.sortKey == column.key then
+                    Members.sortKey2 = nil
+                    Members.sortAsc2 = true
+                elseif Members.sortKey2 == column.key then
+                    if Members.sortAsc2 then
+                        Members.sortAsc2 = false
+                    else
+                        Members.sortKey2 = nil
+                        Members.sortAsc2 = true
+                    end
+                else
+                    Members.sortKey2 = column.key
+                    Members.sortAsc2 = true
+                end
+            elseif Members.sortKey == column.key then
                 Members.sortAsc = not Members.sortAsc
             else
                 Members.sortKey = column.key
                 Members.sortAsc = true
+                if Members.sortKey2 == column.key then
+                    Members.sortKey2 = nil
+                    Members.sortAsc2 = true
+                end
             end
 
             Members:ApplyFilter()
         end)
+        header:SetScript("OnEnter", function(sel)
+            GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+            GameTooltip:SetText(GuildHelper:Trans(column.label))
+            GameTooltip:AddLine(GuildHelper:Trans("LID_SORTPRIMARYHINT"), 0.85, 0.85, 0.85, true)
+            GameTooltip:AddLine(GuildHelper:Trans("LID_SORTSECONDARYHINT"), 0.85, 0.85, 0.85, true)
+            GameTooltip:Show()
+        end)
+        header:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
         tinsert(self.headers, header)
         self.headerByKey[column.key] = header
