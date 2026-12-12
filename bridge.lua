@@ -150,21 +150,92 @@ function Bridge:GetChannelID(name)
     return 0
 end
 
+function Bridge:IsChannelRestricted()
+    if InCombatLockdown and InCombatLockdown() then return true end
+    if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then return true end
+    local restricted = C_RestrictedActions and C_RestrictedActions.IsAddOnRestrictionActive
+    if restricted and Enum and Enum.AddOnRestrictionType then
+        for _, value in pairs(Enum.AddOnRestrictionType) do
+            if restricted(value) then return true end
+        end
+    end
+
+    return false
+end
+
+function Bridge:ClearPendingLeave(name)
+    if not self.pendingLeaves or type(name) ~= "string" then return end
+    for channel in pairs(self.pendingLeaves) do
+        if self:IsChannel(channel, name) then self.pendingLeaves[channel] = nil end
+    end
+end
+
+function Bridge:FlushDeferred()
+    if self:IsChannelRestricted() then return end
+    if self.pendingLeaves then
+        local leaves = self.pendingLeaves
+        self.pendingLeaves = nil
+        for channel in pairs(leaves) do
+            self:LeaveChannel(channel)
+        end
+    end
+
+    if self.pendingHides then
+        local hides = self.pendingHides
+        self.pendingHides = nil
+        for channel in pairs(hides) do
+            self:HideChannel(channel)
+        end
+    end
+
+    if self.pendingPasswords then
+        local passwords = self.pendingPasswords
+        self.pendingPasswords = nil
+        for channel, password in pairs(passwords) do
+            if SetChannelPassword and self:GetChannelID(channel) > 0 then pcall(SetChannelPassword, channel, password) end
+        end
+    end
+
+    if self.pendingApply then
+        self.pendingApply = nil
+        self:ApplyConfig()
+    end
+end
+
 function Bridge:JoinChannel(name, password)
+    if name == nil or self:IsChannelRestricted() then return false end
     local join = JoinTemporaryChannel or JoinChannelByName
     if join == nil then return false end
+    self:ClearPendingLeave(name)
 
     return pcall(join, name, password)
 end
 
 function Bridge:LeaveChannel(name)
-    if name and LeaveChannelByName and self:GetChannelID(name) > 0 then
-        pcall(LeaveChannelByName, name)
+    if not name or not LeaveChannelByName or self:GetChannelID(name) <= 0 then return false end
+    if self:IsChannelRestricted() then
+        self.pendingLeaves = self.pendingLeaves or {}
+        self.pendingLeaves[name] = true
+
+        return false
     end
+
+    self:ClearPendingLeave(name)
+    pcall(LeaveChannelByName, name)
+
+    return true
 end
 
 function Bridge:HideChannel(name)
-    local remove = ChatFrame_RemoveChannel or (ChatFrameUtil and ChatFrameUtil.RemoveChannel)
+    if name == nil then return end
+    if self:IsChannelRestricted() then
+        self.pendingHides = self.pendingHides or {}
+        self.pendingHides[name] = true
+
+        return
+    end
+
+    local remove = ChatFrame_RemoveChannel or (ChatFrameUtil and ChatFrameUtil.RemoveChannel) or (ChatFrameMixin and ChatFrameMixin.RemoveChannel)
     if remove == nil then return end
     for index = 1, NUM_CHAT_WINDOWS or 10 do
         local frame = _G["ChatFrame" .. index]
@@ -179,14 +250,25 @@ end
 
 function Bridge:Attempt(name, password, manual)
     if self.pending then return end
-    if self.joined and self:IsChannel(self.joined, name) and self:GetChannelID(name) > 0 then
+    if self:GetChannelID(name) > 0 then
         self.pending = {
             name = name,
             password = password,
+            previous = self.joined,
             manual = manual
         }
 
         self:Finish(true)
+
+        return
+    end
+
+    if self:IsChannelRestricted() then
+        if not manual then
+            self.pendingApply = true
+        else
+            self:SetStatus("failed")
+        end
 
         return
     end
@@ -231,10 +313,19 @@ function Bridge:Finish(success, reason)
     end
 
     if pending.previous and not self:IsChannel(pending.previous, pending.name) then self:LeaveChannel(pending.previous) end
+    self:ClearPendingLeave(pending.name)
     self.joined = pending.name
     self:HideChannel(pending.name)
     if pending.manual then
-        if SetChannelPassword then pcall(SetChannelPassword, pending.name, pending.password) end
+        if SetChannelPassword then
+            if self:IsChannelRestricted() then
+                self.pendingPasswords = self.pendingPasswords or {}
+                self.pendingPasswords[pending.name] = pending.password
+            else
+                pcall(SetChannelPassword, pending.name, pending.password)
+            end
+        end
+
         self:SaveConfig(pending.name, pending.password)
         self:Broadcast()
     end
@@ -931,9 +1022,15 @@ Bridge.events:RegisterEvent("GUILD_ROSTER_UPDATE")
 Bridge.events:RegisterEvent("CHAT_MSG_CHANNEL")
 Bridge.events:RegisterEvent("CHAT_MSG_CHANNEL_NOTICE_USER")
 Bridge.events:RegisterEvent("CHAT_MSG_ADDON")
+Bridge.events:RegisterEvent("PLAYER_REGEN_ENABLED")
+if C_EventUtils and C_EventUtils.IsEventValid and C_EventUtils.IsEventValid("ADDON_RESTRICTION_STATE_CHANGED") then
+    pcall(Bridge.events.RegisterEvent, Bridge.events, "ADDON_RESTRICTION_STATE_CHANGED")
+end
 Bridge.events:SetScript("OnEvent", function(_, event, ...)
     if event == "PLAYER_LOGIN" then
         Bridge:Init()
+    elseif event == "PLAYER_REGEN_ENABLED" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
+        Bridge:FlushDeferred()
     elseif event == "PLAYER_GUILD_UPDATE" then
         local sync = GuildHelper.Sync
         local guild = sync:GetGuildKey()

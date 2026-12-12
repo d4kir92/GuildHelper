@@ -112,6 +112,13 @@ function Share:GetChannelID()
 end
 
 function Share:UpdateMembership()
+    if GuildHelper.Bridge:IsChannelRestricted() then
+        self.pendingMembership = true
+
+        return
+    end
+
+    self.pendingMembership = nil
     if GuildHelper:IsForever() and GuildHelper.Bridge:GetChannelID(self.CHANNEL) > 0 then
         GuildHelper.Bridge:LeaveChannel(self.CHANNEL)
     end
@@ -125,6 +132,8 @@ function Share:UpdateMembership()
         self.forceJoin = nil
         GuildHelper.Bridge:JoinChannel(channel, self.PASSWORD)
         C_Timer.After(2, function() GuildHelper.Bridge:HideChannel(channel) end)
+    elseif wanted and id > 0 then
+        GuildHelper.Bridge:ClearPendingLeave(channel)
     elseif not wanted and id > 0 then
         GuildHelper.Bridge:LeaveChannel(channel)
     end
@@ -552,11 +561,17 @@ Share.events:RegisterEvent("PLAYER_GUILD_UPDATE")
 Share.events:RegisterEvent("GUILD_ROSTER_UPDATE")
 Share.events:RegisterEvent("CHAT_MSG_ADDON")
 Share.events:RegisterEvent("CHAT_MSG_SYSTEM")
+Share.events:RegisterEvent("PLAYER_REGEN_ENABLED")
+if C_EventUtils and C_EventUtils.IsEventValid and C_EventUtils.IsEventValid("ADDON_RESTRICTION_STATE_CHANGED") then
+    pcall(Share.events.RegisterEvent, Share.events, "ADDON_RESTRICTION_STATE_CHANGED")
+end
 Share.events:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     if event == "CHAT_MSG_ADDON" then
         if a1 == Share.PREFIX then Share:OnMessage(a2, a3, a4) end
     elseif event == "CHAT_MSG_SYSTEM" then
         Share:OnSystemMessage(a1)
+    elseif event == "PLAYER_REGEN_ENABLED" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
+        if Share.pendingMembership and not GuildHelper.Bridge:IsChannelRestricted() then Share:UpdateMembership() end
     elseif event == "PLAYER_LOGIN" then
         if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
             C_ChatInfo.RegisterAddonMessagePrefix(Share.PREFIX)
