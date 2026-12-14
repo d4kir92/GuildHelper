@@ -2480,7 +2480,7 @@ function Groups:Tick()
         end
     end
 
-    self:Refresh()
+    self:Refresh(true)
 end
 
 function Groups:CanInvite()
@@ -3907,12 +3907,12 @@ function Groups:RefreshDetail()
     self.apply:SetEnabled(self:IsReady() and (applied ~= nil or (not entry.removedSelf and (entry[self:GetApplicationRole(entry)] or 0) > 0)))
 end
 
-function Groups:Refresh()
+function Groups:Refresh(fromTick)
     if self.content and self.content:IsVisible() and self.list then
         self:LayoutPage()
         self:RefreshForm()
         if self:IsHistoryMode() then
-            if GuildHelper.RaidHistory then GuildHelper.RaidHistory:Refresh() end
+            if not fromTick and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Refresh() end
         else
             self:RefreshList()
             self:RefreshDetail()

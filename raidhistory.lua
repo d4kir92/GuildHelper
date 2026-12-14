@@ -19,6 +19,9 @@ local RaidHistory = {
     REPLAYDAYS = 30,
     REPLAYMAXRUNS = 25,
     REQUESTCOOLDOWN = 120,
+    ANSWERCOOLDOWN = 300,
+    PRUNECOOLDOWN = 30,
+    ROSTERCOOLDOWN = 1,
     LOGINREQUESTDELAY = 14,
     DELETEDKEEP = 30 * 86400,
     MINGUILDCOUNT = 5,
@@ -83,6 +86,8 @@ local RaidHistory = {
     roleTracker = {},
     expandedLoot = {},
     pendingTrades = {},
+    normalizedRuns = setmetatable({}, {__mode = "k"}),
+    memberIndexVersion = 0,
     testRuns = {}
 }
 
@@ -112,13 +117,19 @@ function RaidHistory:GetStore()
         self.pendingSend = {}
         self.replay = {}
         self.replayAt = nil
+        self.lastReplay = nil
         self.lastRequest = nil
+        self.lastPrune = nil
+        self.lastRosterSync = nil
+        self.rosterSyncQueued = nil
+        self.digestCache = nil
         self.selected = nil
         self.raidSent = {}
         self.mergedInto = {}
         self.roleTracker = {}
         self.expandedLoot = {}
         self.pendingTrades = {}
+        self.normalizedRuns = setmetatable({}, {__mode = "k"})
         self.activeTrade = nil
         self.pendingTrade = nil
         self.lastLockoutRequest = nil
@@ -145,6 +156,7 @@ end
 
 function RaidHistory:Prune(store)
     if not store then return end
+    self.lastPrune = GetTime()
     local now = self:Now()
     local deleteCutoff = now - self.DELETEDKEEP
     for id, stamp in pairs(store.deleted) do
@@ -156,6 +168,7 @@ function RaidHistory:Prune(store)
     for id, run in pairs(store.runs) do
         if type(run) ~= "table" or type(run.started) ~= "number" or run.started < cutoff or store.deleted[id] then
             store.runs[id] = nil
+            self.digestCache = nil
         else
             run.bosses = type(run.bosses) == "table" and run.bosses or {}
             run.loot = type(run.loot) == "table" and run.loot or {}
@@ -163,6 +176,7 @@ function RaidHistory:Prune(store)
             self:NormalizeRunPlayers(run)
             if next(run.bosses) == nil and next(run.loot) == nil and now - (run.updated or run.started) > 3600 then
                 store.runs[id] = nil
+                self.digestCache = nil
             else
                 tinsert(list, {id = id, started = run.started})
             end
@@ -173,6 +187,22 @@ function RaidHistory:Prune(store)
     table.sort(list, function(a, b) return a.started > b.started end)
     for index = self.MAXRUNS + 1, #list do
         store.runs[list[index].id] = nil
+    end
+
+    self.digestCache = nil
+end
+
+function RaidHistory:PruneIfNeeded(store, created)
+    if not store then return end
+    if created and self:CountMap(store.runs) > self.MAXRUNS then
+        self:Prune(store)
+
+        return
+    end
+
+    local now = GetTime()
+    if not self.lastPrune or now - self.lastPrune >= self.PRUNECOOLDOWN then
+        self:Prune(store)
     end
 end
 
@@ -372,10 +402,14 @@ end
 
 function RaidHistory:ShortPlayerName(name)
     if type(name) ~= "string" or not GuildHelper:CanAccessValue(name) then return nil end
-    name = name:match("|h%[?([^%]|]+)%]?|h") or name
-    name = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("[%[%]]", "")
-    local short = strsplit("-", name)
-    short = strtrim(short or "")
+    if name:find("|", 1, true) or name:find("[", 1, true) then
+        name = name:match("|h%[?([^%]|]+)%]?|h") or name
+        name = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("[%[%]]", "")
+    end
+
+    local dash = name:find("-", 1, true)
+    local short = dash and strsub(name, 1, dash - 1) or name
+    short = strtrim(short)
     if short == "" then return nil end
 
     return short
@@ -447,47 +481,107 @@ function RaidHistory:ResolvePlayerClass(name, guid)
     return nil
 end
 
-function RaidHistory:FindGuildMemberByGUID(guid)
-    if type(guid) ~= "string" or guid == "" or not GuildHelper:CanAccessValue(guid) then return nil end
-    if #Members.list == 0 then Members:ScanIfNeeded() end
-    for _, member in ipairs(Members.list) do
-        if member.guid and GuildHelper:CanAccessValue(member.guid) and member.guid == guid then return member end
+function RaidHistory:GetMemberIndex()
+    local list = Members.list
+    if #list == 0 and (not GetNumGuildMembers or (GetNumGuildMembers() or 0) > 0) then
+        Members:ScanIfNeeded()
+        list = Members.list
     end
 
-    return nil
+    local nameIndex = Members.GetNameIndex and Members:GetNameIndex() or nil
+    local count = #list
+    local firstMember = list[1]
+    local lastMember = list[count]
+    local cached = self.memberIndex
+    if cached and cached.source == nameIndex and cached.list == list and cached.count == count
+        and cached.first == firstMember and cached.last == lastMember then
+        return cached
+    end
+
+    local byGUID = {}
+    local byKey = nameIndex and nameIndex.keys or {}
+    local byFirstSingle = {}
+    local byFirstMulti = {}
+    local isForever = GuildHelper:IsForever()
+    for index = 1, count do
+        local member = list[index]
+        local mGuid = member.guid
+        if mGuid and GuildHelper:CanAccessValue(mGuid) then
+            byGUID[mGuid] = member
+        end
+
+        if not nameIndex and member.name then
+            local mKey = Groups:Name(member.name)
+            if mKey and byKey[mKey] == nil then byKey[mKey] = member end
+        end
+
+        if isForever then
+            local mShort = member.short or self:ShortPlayerName(member.name)
+            local first = mShort and mShort:match("^%S+")
+            if first then
+                local fl = strlower(first)
+                local prev = byFirstSingle[fl]
+                if prev == nil then
+                    byFirstSingle[fl] = member
+                elseif prev == false then
+                    tinsert(byFirstMulti[fl], member)
+                elseif prev ~= member then
+                    byFirstSingle[fl] = false
+                    byFirstMulti[fl] = {prev, member}
+                end
+            end
+        end
+    end
+
+    self.memberIndexVersion = (self.memberIndexVersion or 0) + 1
+    local idx = {
+        source = nameIndex,
+        list = list,
+        count = count,
+        first = firstMember,
+        last = lastMember,
+        version = self.memberIndexVersion,
+        byGUID = byGUID,
+        byKey = byKey,
+        byFirstSingle = byFirstSingle,
+        byFirstMulti = byFirstMulti
+    }
+
+    self.memberIndex = idx
+
+    return idx
+end
+
+function RaidHistory:FindGuildMemberByGUID(guid)
+    if type(guid) ~= "string" or guid == "" or not GuildHelper:CanAccessValue(guid) then return nil end
+
+    return self:GetMemberIndex().byGUID[guid]
 end
 
 function RaidHistory:FindGuildMember(name, guid, classFile)
-    local byGuid = self:FindGuildMemberByGUID(guid)
-    if byGuid then return byGuid end
+    local idx = self:GetMemberIndex()
+    if type(guid) == "string" and guid ~= "" and GuildHelper:CanAccessValue(guid) then
+        local byGuid = idx.byGUID[guid]
+        if byGuid then return byGuid end
+    end
+
     local short = self:ShortPlayerName(name)
     local key = short and Groups:Name(short) or Groups:Name(name)
     if not key then return nil end
-    if #Members.list == 0 then Members:ScanIfNeeded() end
-    if Members.FindByName then
-        local found = Members:FindByName(name)
+    local found = idx.byKey[key]
+    if found then return found end
+    if Members.FindByName and type(name) == "string" and name:find("-", 1, true) then
+        found = Members:FindByName(name)
         if found then return found end
     end
 
-    for _, member in ipairs(Members.list) do
-        if Groups:Name(member.name) == key then return member end
-    end
-
     if GuildHelper:IsForever() and short and not short:find("%s") then
-        local targetFirst = strlower(short)
-        local matches = {}
-        for _, member in ipairs(Members.list) do
-            local memberShort = self:ShortPlayerName(member.name)
-            local first = memberShort and memberShort:match("^%S+")
-            if first and strlower(first) == targetFirst then
-                tinsert(matches, member)
-            end
-        end
-
-        if #matches == 1 then return matches[1] end
-        if #matches > 1 and type(classFile) == "string" and classFile ~= "" then
+        local fl = strlower(short)
+        local single = idx.byFirstSingle[fl]
+        if single and single ~= false then return single end
+        if single == false and type(classFile) == "string" and classFile ~= "" then
             local classMatch
-            for _, member in ipairs(matches) do
+            for _, member in ipairs(idx.byFirstMulti[fl]) do
                 if member.classFile == classFile then
                     if classMatch then return nil end
                     classMatch = member
@@ -632,11 +726,8 @@ function RaidHistory:IsRaidUnitInGuild(unit, myGuild, myRealm, fullName, guid)
         end
     end
 
-    if type(guid) == "string" and GuildHelper:CanAccessValue(guid) and guid ~= "" then
-        if #Members.list == 0 then Members:ScanIfNeeded() end
-        for _, member in ipairs(Members.list) do
-            if member.guid and member.guid == guid then return true end
-        end
+    if type(guid) == "string" and GuildHelper:CanAccessValue(guid) and guid ~= "" and self:GetMemberIndex().byGUID[guid] then
+        return true
     end
 
     if fullName and self:FindGuildMember(fullName) then return true end
@@ -648,13 +739,7 @@ function RaidHistory:ScanRaidComposition()
     local total, guildCount = 0, 0
     local seen, seenGUID, guildPlayers = {}, {}, {}
     local myGuild, myRealm = self:GetOwnGuildInfo()
-    if #Members.list == 0 then Members:ScanIfNeeded() end
-    local byGUID = {}
-    for _, member in ipairs(Members.list) do
-        if member.guid and GuildHelper:CanAccessValue(member.guid) then
-            byGUID[member.guid] = member
-        end
-    end
+    local byGUID = self:GetMemberIndex().byGUID
 
     local function inspectUnit(unit, raidIndex)
         if not UnitExists or not UnitExists(unit) then return end
@@ -764,6 +849,8 @@ end
 
 function RaidHistory:NormalizeRunPlayers(run)
     if not GuildHelper:IsForever() or not run or type(run.players) ~= "table" then return false end
+    local idx = self:GetMemberIndex()
+    if self.normalizedRuns and self.normalizedRuns[run] == idx.version then return false end
     local singleKeys = {}
     for pKey, pData in pairs(run.players) do
         local pName = type(pData) == "table" and pData.name
@@ -772,7 +859,12 @@ function RaidHistory:NormalizeRunPlayers(run)
         end
     end
 
-    if #singleKeys == 0 then return false end
+    if #singleKeys == 0 then
+        if self.normalizedRuns then self.normalizedRuns[run] = idx.version end
+
+        return false
+    end
+
     local changed = false
     local tracker = self.roleTracker[run.id]
     for _, oldKey in ipairs(singleKeys) do
@@ -816,6 +908,9 @@ function RaidHistory:NormalizeRunPlayers(run)
         end
     end
 
+    if self.normalizedRuns then self.normalizedRuns[run] = idx.version end
+    if changed then self.digestCache = nil end
+
     return changed
 end
 
@@ -823,12 +918,38 @@ function RaidHistory:AddPlayerToRun(run, name, classFile, role, fromRemote)
     if not run then return false, nil end
     classFile = type(classFile) == "string" and classFile:match("^%u+$") and classFile or nil
     role = type(role) == "string" and self.ROLECODES[role] and role or nil
-    local resolved = self:ResolvePlayerName(name, nil, classFile) or self:ShortPlayerName(name) or name
+    local isForever = GuildHelper:IsForever()
+    run.players = run.players or {}
+    local quickShort = self:ShortPlayerName(name)
+    local quickKey = quickShort and Groups:Name(quickShort)
+    if quickKey and run.players[quickKey] and (not isForever or quickShort:find(" ", 1, true)) then
+        local existing = run.players[quickKey]
+        local changed = false
+        if classFile and not existing.class then
+            existing.class = classFile
+            changed = true
+        end
+
+        if role then
+            if not existing.role then
+                existing.role = role
+                changed = true
+            elseif fromRemote and existing.role ~= role and (type(existing.roles) ~= "table" or next(existing.roles) == nil) then
+                existing.role = role
+                changed = true
+            end
+        end
+
+        if changed then self.digestCache = nil end
+
+        return changed, quickKey
+    end
+
+    local resolved = self:ResolvePlayerName(name, nil, classFile) or quickShort or name
     local cleanName = self:CleanPlayerField(resolved, 40)
     local key = cleanName ~= "" and Groups:Name(cleanName) or nil
     if not key then return false, nil end
-    run.players = run.players or {}
-    if GuildHelper:IsForever() and not cleanName:find("%s") then
+    if isForever and not cleanName:find("%s") then
         local fullKey, fullEntry = self:FindRunFullNameMatch(run, cleanName, classFile)
         if fullKey and fullEntry then
             key = fullKey
@@ -837,7 +958,7 @@ function RaidHistory:AddPlayerToRun(run, name, classFile, role, fromRemote)
     end
 
     local changed = false
-    if GuildHelper:IsForever() and cleanName:find("%s") then
+    if isForever and cleanName:find("%s") then
         local firstName = cleanName:match("^%S+")
         local firstKey = firstName and Groups:Name(firstName)
         local firstEntry = firstKey and firstKey ~= key and run.players[firstKey]
@@ -864,6 +985,11 @@ function RaidHistory:AddPlayerToRun(run, name, classFile, role, fromRemote)
     local existing = run.players[key]
     if not existing then
         run.players[key] = {name = cleanName, class = classFile, role = role}
+        if self.normalizedRuns and isForever and not cleanName:find("%s") then
+            self.normalizedRuns[run] = nil
+        end
+
+        self.digestCache = nil
 
         return true, key
     end
@@ -882,6 +1008,8 @@ function RaidHistory:AddPlayerToRun(run, name, classFile, role, fromRemote)
             changed = true
         end
     end
+
+    if changed then self.digestCache = nil end
 
     return changed, key
 end
@@ -939,12 +1067,7 @@ function RaidHistory:CurrentGroupKeys()
     local own = self:OwnDisplayName()
     local ownKey = own and Groups:Name(own)
     if ownKey then set[ownKey] = true end
-    local byGUID = {}
-    for _, member in ipairs(Members.list) do
-        if member.guid and GuildHelper:CanAccessValue(member.guid) then
-            byGUID[member.guid] = member
-        end
-    end
+    local byGUID = self:GetMemberIndex().byGUID
 
     local function addUnit(unit)
         local unitDisplay, unitFull = self:GetUnitDisplayName(unit)
@@ -1015,10 +1138,11 @@ function RaidHistory:GetCurrentLockout(instanceID, instanceName, difficultyID)
             local nameMatch = nameLow ~= nil and (nameLow == targetName or nameLow == targetReal)
             if mapMatch or nameMatch then
                 local diffMatch = (difficultyID or 0) == 0 or (diff or 0) == 0 or diff == difficultyID
+                local roundedReset = floor((now + reset + 150) / 300) * 300
                 if diffMatch then
-                    return id, now + reset
+                    return id, roundedReset
                 elseif not fallbackId then
-                    fallbackId, fallbackReset = id, now + reset
+                    fallbackId, fallbackReset = id, roundedReset
                 end
             end
         end
@@ -1082,10 +1206,12 @@ function RaidHistory:AttachLockoutToRun(store, run, lockoutId, lockoutReset, now
         changed = true
     end
 
-    if type(lockoutReset) == "number" and lockoutReset > (run.lockoutReset or 0) + 60 then
+    if type(lockoutReset) == "number" and lockoutReset > (run.lockoutReset or 0) then
         run.lockoutReset = lockoutReset
         changed = true
     end
+
+    if changed then self.digestCache = nil end
 
     return run, changed
 end
@@ -1333,6 +1459,8 @@ function RaidHistory:AddBossToRun(run, bossId, bossName, stamp)
             changed = true
         end
 
+        if changed then self.digestCache = nil end
+
         return existing, changed
     end
 
@@ -1346,14 +1474,17 @@ function RaidHistory:AddBossToRun(run, bossId, bossName, stamp)
     run.bosses[key] = entry
     if entry.time < (run.started or entry.time) then run.started = entry.time end
     if entry.time > (run.updated or 0) then run.updated = entry.time end
+    self.digestCache = nil
 
     return entry, true
 end
 
 function RaidHistory:FindMatchingLoot(run, playerKey, itemID, seq, stamp, window)
+    local targetSeq = seq or 1
+    local targetStamp = stamp or 0
     for _, entry in pairs(run.loot or {}) do
-        local entryPlayer = Groups:Name(entry.player)
-        if entryPlayer == playerKey and entry.itemID == itemID and (entry.seq or 1) == (seq or 1) and abs((entry.time or 0) - (stamp or 0)) <= window then
+        if entry.itemID == itemID and (entry.seq or 1) == targetSeq and abs((entry.time or 0) - targetStamp) <= window
+            and Groups:Name(entry.player) == playerKey then
             return entry
         end
     end
@@ -1430,6 +1561,8 @@ function RaidHistory:AddLootToRun(run, data)
             end
         end
 
+        if changed then self.digestCache = nil end
+
         return existing, changed
     end
 
@@ -1472,6 +1605,7 @@ function RaidHistory:AddLootToRun(run, data)
 
     if stamp < (run.started or stamp) then run.started = stamp end
     if stamp > (run.updated or 0) then run.updated = stamp end
+    self.digestCache = nil
 
     return entry, true
 end
@@ -1500,7 +1634,9 @@ function RaidHistory:MergeRuns(store, keepId, dropId)
         end
     end
 
+    if self.normalizedRuns then self.normalizedRuns[keep] = nil end
     self:NormalizeRunPlayers(keep)
+    self.digestCache = nil
 
     for _, boss in pairs(drop.bosses or {}) do
         self:AddBossToRun(keep, boss.id, boss.name, boss.time)
@@ -1521,7 +1657,8 @@ end
 function RaidHistory:FindMergeTarget(store, runId, instanceID, difficultyID, stamp, bossKey, lootData)
     difficultyID = difficultyID or 0
     for otherId, other in pairs(store.runs) do
-        if otherId ~= runId and other.instanceID == instanceID and (other.difficultyID or 0) == difficultyID and abs((other.updated or other.started or 0) - stamp) <= self.LOCKOUTWINDOW then
+        if otherId ~= runId and other.instanceID == instanceID and (other.difficultyID or 0) == difficultyID
+            and stamp >= (other.started or 0) - 120 and stamp <= (other.updated or other.started or 0) + 120 then
             if bossKey and other.bosses and other.bosses[bossKey] and abs((other.bosses[bossKey].time or 0) - stamp) <= 120 then
                 return otherId
             end
@@ -1604,6 +1741,7 @@ function RaidHistory:ApplyTradeToLoot(run, entry, toName, toClass, tradedAt, toG
             entry.tradedTo = nil
             entry.tradedToClass = nil
             entry.tradedAt = nil
+            self.digestCache = nil
 
             return true
         end
@@ -1625,6 +1763,8 @@ function RaidHistory:ApplyTradeToLoot(run, entry, toName, toClass, tradedAt, toG
             changed = true
         end
 
+        if changed then self.digestCache = nil end
+
         return changed
     end
 
@@ -1634,6 +1774,8 @@ function RaidHistory:ApplyTradeToLoot(run, entry, toName, toClass, tradedAt, toG
     if member or self:FindGuildMember(cleanTo, toGUID, validClass) then
         self:AddPlayerToRun(run, cleanTo, validClass)
     end
+
+    self.digestCache = nil
 
     return true
 end
@@ -1936,6 +2078,7 @@ function RaidHistory:CancelPending(sendKey)
     if sendKey then
         self.pendingSend[sendKey] = nil
         self.replay[sendKey] = nil
+        if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
     end
 end
 
@@ -2015,13 +2158,29 @@ function RaidHistory:ShareableRecords(store)
 end
 
 function RaidHistory:Digest(store)
+    local idx = self:GetMemberIndex()
+    local cached = self.digestCache
+    if cached and cached.store == store and cached.guild == self.guild and cached.version == idx.version then
+        return cached.digest, cached.records
+    end
+
+    local records = self:ShareableRecords(store)
     local count, hash = 0, 0
-    for _, message in pairs(self:ShareableRecords(store)) do
+    for _, message in pairs(records) do
         count = count + 1
         hash = (hash + Feedback:Hash(message)) % 2147483647
     end
 
-    return count .. "~" .. hash
+    local digest = count .. "~" .. hash
+    self.digestCache = {
+        store = store,
+        guild = self.guild,
+        version = idx.version,
+        digest = digest,
+        records = records
+    }
+
+    return digest, records
 end
 
 function RaidHistory:Request()
@@ -2356,15 +2515,30 @@ function RaidHistory:GetOrCreateRemoteRun(store, runId, instanceID, difficultyID
         }
 
         store.runs[runId] = run
-    else
-        if stamp < (run.started or stamp) then run.started = stamp end
-        if stamp > (run.updated or 0) then run.updated = stamp end
-        if (not run.instanceName or run.instanceName == "") and instanceName and instanceName ~= "" then
-            run.instanceName = self:CleanField(instanceName, 64)
-        end
+        self.digestCache = nil
+
+        return run, true, true
     end
 
-    return run
+    local changed = false
+    if stamp < (run.started or stamp) then
+        run.started = stamp
+        changed = true
+    end
+
+    if stamp > (run.updated or 0) then
+        run.updated = stamp
+        changed = true
+    end
+
+    if (not run.instanceName or run.instanceName == "") and instanceName and instanceName ~= "" then
+        run.instanceName = self:CleanField(instanceName, 64)
+        changed = true
+    end
+
+    if changed then self.digestCache = nil end
+
+    return run, false, changed
 end
 
 function RaidHistory:IsValidStamp(stamp)
@@ -2387,11 +2561,15 @@ function RaidHistory:OnMessage(message, sender, channel)
 
     local digest = message:match("^RH~Q~(%d+~%d+)$")
     if digest then
-        if not self.replayAt and digest ~= self:Digest(store) then
-            local records = self:ShareableRecords(store)
-            if next(records) ~= nil then
-                self.replay = records
-                self.replayAt = GetTime() + random(20, 90) / 10
+        local now = GetTime()
+        if not self.replayAt and (not self.lastReplay or now - self.lastReplay >= self.ANSWERCOOLDOWN) then
+            local myDigest, records = self:Digest(store)
+            if digest ~= myDigest and next(records) ~= nil then
+                local copy = {}
+                for k, v in pairs(records) do copy[k] = v end
+                self.replay = copy
+                self.replayAt = now + random(20, 90) / 10
+                self.lastReplay = now
                 self:SchedulePump()
             end
         end
@@ -2424,10 +2602,16 @@ function RaidHistory:OnMessage(message, sender, channel)
         if store.deleted[runId] then return end
         runId = self.mergedInto[runId] or runId
         self:CancelPending("H:" .. runId)
-        local run = self:GetOrCreateRemoteRun(store, runId, instanceID, difficultyID, started, instanceName)
-        if updated > (run.updated or 0) then run.updated = updated end
-        self:Prune(store)
-        self:Changed()
+        local run, created, changed = self:GetOrCreateRemoteRun(store, runId, instanceID, difficultyID, started, instanceName)
+        if updated > (run.updated or 0) then
+            run.updated = updated
+            changed = true
+        end
+
+        if created or changed then
+            self:PruneIfNeeded(store, created)
+            self:Changed()
+        end
 
         return
     end
@@ -2445,7 +2629,7 @@ function RaidHistory:OnMessage(message, sender, channel)
         if not run then return end
         local _, changed = self:AttachLockoutToRun(store, run, lockoutId, lockoutReset, self:Now())
         if changed then
-            self:Prune(store)
+            self:PruneIfNeeded(store, false)
             self:Changed()
         end
 
@@ -2469,10 +2653,10 @@ function RaidHistory:OnMessage(message, sender, channel)
             self.mergedInto[runId] = mergeId
         end
 
-        local run = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, stamp)
+        local run, created = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, stamp)
         local _, changed = self:AddBossToRun(run, bossId, bossName, stamp)
-        if changed then
-            self:Prune(store)
+        if created or changed then
+            self:PruneIfNeeded(store, created)
             self:Changed()
         end
 
@@ -2521,10 +2705,10 @@ function RaidHistory:OnMessage(message, sender, channel)
             self.mergedInto[runId] = mergeId
         end
 
-        local run = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, stamp)
+        local run, created = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, stamp)
         local _, changed = self:AddLootToRun(run, lootData)
-        if changed then
-            self:Prune(store)
+        if created or changed then
+            self:PruneIfNeeded(store, created)
             self:Changed()
         end
 
@@ -2548,7 +2732,8 @@ function RaidHistory:OnMessage(message, sender, channel)
             end
         end
 
-        local run = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, started)
+        if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
+        local run, created = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, started)
         local changed = false
         for token in list:gmatch("[^,]+") do
             local name, rest = token:match("^([^:]+):?(.*)$")
@@ -2564,8 +2749,8 @@ function RaidHistory:OnMessage(message, sender, channel)
             end
         end
 
-        if changed then
-            self:Prune(store)
+        if created or changed then
+            self:PruneIfNeeded(store, created)
             self:Changed()
         end
 
@@ -2839,6 +3024,7 @@ function RaidHistory:BuildDetailRows(run, query)
 end
 
 function RaidHistory:Changed()
+    self.digestCache = nil
     if self.refreshQueued then return end
     self.refreshQueued = true
     C_Timer.After(0.15, function()
@@ -2846,6 +3032,36 @@ function RaidHistory:Changed()
         if Groups.content and Groups.content:IsVisible() and Groups:GetPageForMode(Groups.mode) == "raids" then
             Groups:Refresh()
         end
+    end)
+end
+
+function RaidHistory:SyncActiveRoster()
+    local instanceID, instanceName, difficultyID = self:GetInstance()
+    if not instanceID then return end
+    local store = self:GetStore()
+    local existing = store and self:FindActiveRun(store, instanceID, difficultyID, self:Now(), instanceName)
+    if existing and self:CollectRaidPlayers(existing) and self:HasContent(existing) then
+        self:SchedulePlayersSend(existing)
+        self:Changed()
+    end
+end
+
+function RaidHistory:OnRosterEvent()
+    if not self:GetInstance() then return end
+    local now = GetTime()
+    if not self.lastRosterSync or now - self.lastRosterSync >= self.ROSTERCOOLDOWN then
+        self.lastRosterSync = now
+        self:SyncActiveRoster()
+
+        return
+    end
+
+    if self.rosterSyncQueued then return end
+    self.rosterSyncQueued = true
+    C_Timer.After(self.ROSTERCOOLDOWN, function()
+        RaidHistory.rosterSyncQueued = nil
+        RaidHistory.lastRosterSync = GetTime()
+        RaidHistory:SyncActiveRoster()
     end)
 end
 
@@ -3699,16 +3915,16 @@ RaidHistory.events:SetScript("OnEvent", function(_, event, arg1, arg2, arg3, arg
             end
         end
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" then
-        local instanceID, instanceName, difficultyID = RaidHistory:GetInstance()
-        if instanceID then
-            local store = RaidHistory:GetStore()
-            local existing = store and RaidHistory:FindActiveRun(store, instanceID, difficultyID, RaidHistory:Now(), instanceName)
-            if existing and RaidHistory:CollectRaidPlayers(existing) and RaidHistory:HasContent(existing) then
-                RaidHistory:SchedulePlayersSend(existing)
-                RaidHistory:Changed()
+        RaidHistory:OnRosterEvent()
+    elseif event == "PLAYER_GUILD_UPDATE" then
+        if arg1 == nil or arg1 == "player" then
+            local prevGuild = RaidHistory.guild
+            RaidHistory:GetStore()
+            if RaidHistory.guild and RaidHistory.guild ~= prevGuild then
+                RaidHistory:ScheduleLoginRequest()
             end
         end
-    elseif event == "PLAYER_GUILD_UPDATE" or event == "PLAYER_LOGIN" then
+    elseif event == "PLAYER_LOGIN" then
         RaidHistory:GetStore()
         RaidHistory:ScheduleLoginRequest()
     end
