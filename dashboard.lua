@@ -660,6 +660,7 @@ function Dashboard:CreateChat(parent)
         local text = strtrim(box:GetText())
         if text == "" or not IsInGuild() then return end
         if C_GuildInfo and C_GuildInfo.CanSpeakInGuildChat and not C_GuildInfo.CanSpeakInGuildChat() then return end
+        if GuildHelper.Groups and GuildHelper.Groups.IsChatRestricted and GuildHelper.Groups:IsChatRestricted() then return end
         local send = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
         if not send then return end
         if send(text, "GUILD") == false then return end

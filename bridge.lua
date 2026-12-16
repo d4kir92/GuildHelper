@@ -484,7 +484,8 @@ function Bridge:Trim(text, limit)
 end
 
 function Bridge:OnSendChat(message, chatType)
-    if self.relaying or chatType ~= "GUILD" or not GuildHelper:CanAccessValues(message) or type(message) ~= "string" or message == "" then return end
+    if self.relaying or self:IsChannelRestricted() then return end
+    if not GuildHelper:CanAccessValues(message, chatType) or chatType ~= "GUILD" or type(message) ~= "string" or message == "" then return end
     local id = self:GetChannelID()
     local guild = self:GetGuildName()
     if id <= 0 or guild == nil or not self:IsChatInput() then return end
@@ -494,6 +495,7 @@ function Bridge:OnSendChat(message, chatType)
     self.lastTime = now
     local text = self:Trim(format("<%s> %s", guild, message), 255)
     local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+    if send == nil then return end
     self.relaying = true
     pcall(send, text, "CHANNEL", nil, id)
     self.relaying = false
