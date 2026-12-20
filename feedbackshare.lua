@@ -4,7 +4,7 @@ GuildHelper.FeedbackShare = Share
 Share.PREFIX = "GHFeedShare"
 Share.CHANNEL = "GuildHelperDev"
 Share.PASSWORD = "ghfs7311"
-Share.DEVELOPERS = {"Dakir Klaue-CAMWOWEU5Realm1PvE", "Dakir Flitzhuf-CAMWOWEU4Realm10RP", "Dakir Flitzhuf-CAMWOWEU5Realm10RP", "Xira Mondwächter-CAMWOWEU4Realm4PvP"}
+Share.DEVELOPERS = {"Dakir Klaue-CAMWOWEURealmPvE", "Dakir Flitzhuf-CAMWOWEURealmRP", "Xira Mondwächter-CAMWOWEURealmPvP"}
 Share.DEVELOPERGUIDS = {["Player-6855-0014A410"] = "Dakir Klaue", ["Player-6944-001833C7"] = "Dakir Flitzhuf", ["Player-6938-011B4142"] = "Xira Mondwächter"}
 Share.COOLDOWN = 60
 Share.STAY = 300
@@ -49,9 +49,25 @@ function Share:GetServerID(guid)
     return guid:match("^Player%-(%d+)%-")
 end
 
+function Share:NormalizeRealm(realm)
+    if type(realm) ~= "string" then return "" end
+    local clean = strlower(realm:gsub("%s", ""))
+    if clean:sub(1, 6) == "camwow" then return clean:gsub("%d+", "") end
+
+    return clean
+end
+
+function Share:RealmsMatch(a, b)
+    local na = self:NormalizeRealm(a)
+    local nb = self:NormalizeRealm(b)
+    if na == "" or nb == "" then return false end
+
+    return na == nb
+end
+
 function Share:GetChannelName()
     if not GuildHelper:IsForever() then return self.CHANNEL end
-    local realm = self:GetServerID(UnitGUID("player")) or self:GetOwnRealm():gsub("^CAMWOW", ""):gsub("[^%w]", "")
+    local realm = self:GetServerID(UnitGUID("player")) or self:NormalizeRealm(self:GetOwnRealm()):gsub("^camwow", ""):gsub("[^%w]", "")
     if realm == "" then return nil end
 
     return strsub("GHDev" .. realm, 1, 31)
@@ -70,12 +86,13 @@ end
 function Share:IsDeveloperName(name)
     local short, realm = self:SplitName(name)
     if short == nil then return false end
-    if realm == "" and self:IsDeveloperOnOwnServer(short) then return true end
-    if realm == "" then realm = strlower(self:GetOwnRealm():gsub("%s", "")) end
-    if realm == "" then return false end
+    local ownRealm = self:GetOwnRealm()
+    if (realm == "" or self:RealmsMatch(realm, ownRealm)) and self:IsDeveloperOnOwnServer(short) then return true end
+    if realm == "" then realm = ownRealm end
+    if self:NormalizeRealm(realm) == "" then return false end
     for _, developer in ipairs(self.DEVELOPERS) do
         local devShort, devRealm = self:SplitName(developer)
-        if short == devShort and (devRealm == "" or realm == devRealm) then return true end
+        if short == devShort and (devRealm == "" or self:RealmsMatch(realm, devRealm)) then return true end
     end
 
     return false
@@ -533,7 +550,7 @@ function Share:OnMessage(message, channel, sender)
         local parts = {strsplit("~", message)}
         local reqid, guild, realm, faction = parts[2], parts[3], parts[4], parts[5]
         if parts[1] == "R" and reqid and reqid ~= "" and guild ~= GetGuildInfo("player") then
-            if realm and realm ~= "" and strlower(realm) ~= strlower(self:GetOwnRealm()) then return end
+            if realm and realm ~= "" and not self:RealmsMatch(realm, self:GetOwnRealm()) then return end
             if faction and faction ~= "" and faction ~= self:GetOwnFaction() then return end
             self:OnRequest(reqid, sender)
         end
