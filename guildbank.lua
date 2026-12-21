@@ -697,7 +697,6 @@ Bank.events:SetScript("OnEvent", function(_, event, kind)
         Bank.rosterDirty = true
     elseif event == "PLAYER_LOGIN" then
         if GuildHelper:GetConfig("BANKDEBUG", false) == true then C_Timer.After(5, function() Bank:SetDebug(true) end) end
-        C_Timer.After(random(12, 20), function() Bank:Request() end)
     end
     Bank:Refresh()
 end)

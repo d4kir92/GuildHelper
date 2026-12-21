@@ -10,8 +10,8 @@ local History = {
     REQUESTEVERY = 1800,
     FOLLOWUP = 150,
     ANSWERAGAIN = 120,
-    GLOBALANSWER = 180,
-    MAXANSWER = 12,
+    GLOBALANSWER = 300,
+    MAXANSWER = 6,
     active = {},
     answered = {},
     answerTo = {},
@@ -584,8 +584,18 @@ function History:CreateChart(parent)
     return card
 end
 
+function History:RequestIfNeeded()
+    local now = GetTime()
+    local since = self.lastRequest and now - self.lastRequest
+    if not since or since >= self.REQUESTEVERY or (self.followUp and since >= self.FOLLOWUP) then
+        self.followUp = false
+        self:Request()
+    end
+end
+
 function History:UpdateChart()
     if not self.plot or not self.card or not self.card:IsVisible() then return end
+    self:RequestIfNeeded()
     local range = self:GetRange()
     local width, height = self.plot:GetWidth(), self.plot:GetHeight()
     local sig = format("%s:%s:%d:%d:%d:%d:%s:%s", tostring(Sync:GetGuildKey()), range.key, floor(width + 0.5), floor(height + 0.5), floor(self:Now() / range.step), self.dataVersion or 0, GuildHelper:GetLanguage(), GuildHelper:GetDesign())
@@ -659,13 +669,10 @@ History.events = CreateFrame("Frame")
 History.events:RegisterEvent("PLAYER_LOGIN")
 History.events:SetScript("OnEvent", function()
     History.started = GetTime()
-    C_Timer.After(16, function() History:Request() end)
     C_Timer.NewTicker(60, function()
         History:Sample()
-        local since = History.lastRequest and GetTime() - History.lastRequest
-        if not since or since >= History.REQUESTEVERY or (History.followUp and since >= History.FOLLOWUP) then
-            History.followUp = false
-            History:Request()
+        if History.card and History.card:IsVisible() then
+            History:RequestIfNeeded()
         end
     end)
 end)

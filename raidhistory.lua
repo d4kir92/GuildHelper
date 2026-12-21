@@ -125,6 +125,8 @@ function RaidHistory:GetStore()
         self.replayAt = nil
         self.lastReplay = nil
         self.lastRequest = nil
+        self.heardRemoteAt = nil
+        self.heardSameDigestAt = nil
         self.lastPrune = nil
         self.lastRosterSync = nil
         self.rosterSyncQueued = nil
@@ -2221,8 +2223,10 @@ end
 function RaidHistory:ScheduleLoginRequest()
     if self.loginRequestPending then return end
     self.loginRequestPending = true
-    C_Timer.After(self.LOGINREQUESTDELAY, function()
+    local scheduledAt = GetTime()
+    C_Timer.After(random(30, 60), function()
         RaidHistory.loginRequestPending = nil
+        if (RaidHistory.heardRemoteAt or 0) >= scheduledAt or (RaidHistory.heardSameDigestAt or 0) >= scheduledAt then return end
         RaidHistory:Request()
     end)
 end
@@ -2587,20 +2591,25 @@ function RaidHistory:OnMessage(message, sender, channel)
     local digest = message:match("^RH~Q~(%d+~%d+)$")
     if digest then
         local now = GetTime()
-        if not self.replayAt and (not self.lastReplay or now - self.lastReplay >= self.ANSWERCOOLDOWN) then
-            local myDigest, records = self:Digest(store)
-            if digest ~= myDigest and next(records) ~= nil then
-                local copy = {}
-                for k, v in pairs(records) do copy[k] = v end
-                self.replay = copy
-                self.replayAt = now + random(25, 140) / 10
-                self.lastReplay = now
-                self:SchedulePump()
-            end
+        local myDigest, records = self:Digest(store)
+        if digest == myDigest then
+            self.heardSameDigestAt = now
+
+            return
+        end
+        if not self.replayAt and (not self.lastReplay or now - self.lastReplay >= self.ANSWERCOOLDOWN) and next(records) ~= nil then
+            local copy = {}
+            for k, v in pairs(records) do copy[k] = v end
+            self.replay = copy
+            self.replayAt = now + random(25, 140) / 10
+            self.lastReplay = now
+            self:SchedulePump()
         end
 
         return
     end
+
+    self.heardRemoteAt = GetTime()
 
     local kind = strsub(message, 1, 5)
     if kind == "RH~D~" then

@@ -1,8 +1,8 @@
 local _, GuildHelper = ...
 local Window, Theme, Members, Sync = GuildHelper.Window, GuildHelper.Theme, GuildHelper.Members, GuildHelper.Sync
 local Groups, Recipes, Professions = GuildHelper.Groups, GuildHelper.Recipes, GuildHelper.Professions
-local Orders = {pending = {}, heard = {}, answers = {}, queued = {}, confirms = {}, states = {O = 1, C = 2, D = 3}}
-Orders.retention = 7 * 86400
+local Orders = {pending = {}, heard = {}, heardComments = {}, answers = {}, queued = {}, confirms = {}, states = {O = 1, C = 2, D = 3}}
+Orders.retention = 3 * 86400
 Orders.QUORUM = 3
 Orders.CONFIRMWINDOW = 600
 GuildHelper.Orders = Orders
@@ -41,7 +41,7 @@ function Orders:GetStore()
     local guild = Sync:GetGuildKey()
     if guild ~= self.guild then
         self.guild = guild
-        self.pending, self.heard, self.answers, self.queued, self.confirms = {}, {}, {}, {}, {}
+        self.pending, self.heard, self.heardComments, self.answers, self.queued, self.confirms = {}, {}, {}, {}, {}, {}
         self.draft, self.selected, self.lastRequest = nil, nil, nil
     end
     if not guild then return end
@@ -202,19 +202,30 @@ function Orders:Request()
 end
 
 function Orders:OnRequest(sender, digest)
-    if self.answers[sender] and GetTime() - self.answers[sender] < 45 then return end
-    local guild, requested = self.guild, GetTime()
+    local now = GetTime()
+    if self.answers[sender] and now - self.answers[sender] < 60 then return end
+    local store = self:GetStore()
+    if not store then return end
+    local relevant = false
+    for _, order in pairs(store) do
+        if order and (order.requester == sender or order.crafter == sender) then
+            relevant = true
+            break
+        end
+    end
+    if not relevant or digest == self:Digest(store, sender) then return end
+    local guild, requested = self.guild, now
     self.answers[sender] = requested
     C_Timer.After(random(2, 15), function()
-        local store = self:GetStore()
-        if not store or self.guild ~= guild then return end
-        if self:Prune(store) then self:Refresh() end
-        if digest == self:Digest(store, sender) then return end
-        for id, order in pairs(store) do
+        local curStore = self:GetStore()
+        if not curStore or self.guild ~= guild then return end
+        if self:Prune(curStore) then self:Refresh() end
+        if digest == self:Digest(curStore, sender) then return end
+        for id, order in pairs(curStore) do
             if order and (order.requester == sender or order.crafter == sender) then
                 local heard = self.heard[id]
                 if not heard or heard.at < requested or heard.status ~= order.status or heard.count < self.QUORUM then self:Send(order, true) end
-                self:SendComments(order)
+                self:SendComments(order, requested)
             end
         end
     end)
@@ -247,12 +258,21 @@ function Orders:StoreComment(order, id, author, text)
 end
 
 function Orders:SendComment(order, comment)
+    local key = order.id .. "~" .. comment.author .. "~" .. comment.id
+    self.heardComments[key] = GetTime()
     Sync:Send(format("OC~%s~%s~%s", order.id, comment.id, comment.text), nil, nil, self.guild)
 end
 
-function Orders:SendComments(order)
+function Orders:SendComments(order, requested)
+    local now = GetTime()
     for _, comment in ipairs(self:GetComments(order)) do
-        if Groups:IsSelfName(comment.author) then self:SendComment(order, comment) end
+        if Groups:IsSelfName(comment.author) then
+            local key = order.id .. "~" .. comment.author .. "~" .. comment.id
+            local last = self.heardComments[key]
+            if not last or (requested and last < requested and now - last >= 60) then
+                self:SendComment(order, comment)
+            end
+        end
     end
 end
 
@@ -292,8 +312,9 @@ function Orders:OnMessage(message, sender)
     if orderID then
         local order = store[orderID]
         if order and #commentID <= 23 and (sender == order.requester or sender == order.crafter)
-            and self:CleanText(text, 160) == text and self:StoreComment(order, commentID, sender, text) then
-            self:Refresh()
+            and self:CleanText(text, 160) == text then
+            self.heardComments[orderID .. "~" .. sender .. "~" .. commentID] = GetTime()
+            if self:StoreComment(order, commentID, sender, text) then self:Refresh() end
         end
         return
     end

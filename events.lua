@@ -70,7 +70,7 @@ function Events:GetStore()
     if guild ~= self.guild then
         self.guild = guild
         self.pending, self.pendingDeletions, self.replay = {}, {}, {}
-        self.lastRequest, self.replayAt = nil, nil
+        self.lastRequest, self.replayAt, self.lastReplay = nil, nil, nil
         self.selected, self.draft = nil, nil
     end
     if not guild then return end
@@ -712,9 +712,28 @@ function Events:Digest(store)
 end
 
 function Events:ScheduleReplay(store)
-    if self.replayAt then return end
-    self.replayAt = GetTime() + random(20, 90) / 10
-    self.replay = self:Shareable(store)
+    local now = GetTime()
+    if self.replayAt or (self.lastReplay and now - self.lastReplay < (self.ANSWERCOOLDOWN or 300)) then return end
+    local records = self:Shareable(store)
+    if next(records) == nil then return end
+    self.replayAt = now + random(25, 140) / 10
+    self.replay = records
+    self.lastReplay = now
+end
+
+function Events:NextReplay()
+    local bestKey, bestRow
+    for key, row in pairs(self.replay) do
+        if not bestRow then
+            bestKey, bestRow = key, row
+        elseif (row.kind == "E") ~= (bestRow.kind == "E") then
+            if row.kind == "E" then bestKey, bestRow = key, row end
+        elseif key < bestKey then
+            bestKey, bestRow = key, row
+        end
+    end
+
+    return bestKey, bestRow
 end
 
 function Events:OnMessage(message, sender)
@@ -729,10 +748,14 @@ function Events:OnMessage(message, sender)
     if not token or #token > 32 then return end
     index, count = tonumber(index), tonumber(count)
     if index < 1 or index > count or count > 24 or #part > 200 then return end
+    local now = GetTime()
+    if self.replayAt and now < self.replayAt then
+        self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
+    end
     local key = sender .. ":" .. token
     local pending = self.pending[key]
     if not pending then
-        pending = {count = count, received = 0, expires = GetTime() + 120}
+        pending = {count = count, received = 0, expires = now + 120}
         self.pending[key] = pending
     end
     if pending.count ~= count or pending[index] then return end
@@ -758,13 +781,10 @@ function Events:Tick()
         if pending.expires < now then self.pendingDeletions[key] = nil end
     end
     if not self.replayAt or now < self.replayAt or #Sync.queue > 0 then return end
-    local key, row = next(self.replay)
+    local key, row = self:NextReplay()
     if not key then
         self.replayAt = nil
         return
-    end
-    if row.kind ~= "E" and self.replay[row.id] then
-        key, row = row.id, self.replay[row.id]
     end
     self.replay[key] = nil
     self:Send(row)
