@@ -33,27 +33,37 @@ function RaidLoot:Build(parent)
     panel:SetPoint("TOPLEFT", parent, "TOPLEFT", Window.PADDING, -110)
     panel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -Window.MARGIN, Members.BOTTOM)
     self.panel = panel
+    self.backRaidBtn = Members:CreatePill(panel, GuildHelper:Trans("LID_RAIDLOOTBACK"))
+    self.backRaidBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
+    self.backRaidBtn:SetScript("OnClick", function() self:ReturnToPlannedRaid() end)
+    self.backRaidBtn:Hide()
     self.subPills = {}
-    local tabs = {
+    self.subTabDefs = {
         {value = "sr", label = "LID_RAIDLOOTSR"},
         {value = "roll", label = "LID_RAIDLOOTROLL"},
         {value = "check", label = "LID_RAIDLOOTCHECK"},
     }
-    local prev
-    for _, tab in ipairs(tabs) do
+    for _, tab in ipairs(self.subTabDefs) do
         local pill = Members:CreatePill(panel, GuildHelper:Trans(tab.label))
-        if prev then
-            pill:SetPoint("LEFT", prev, "RIGHT", 8, 0)
-        else
-            pill:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
-        end
         pill:SetScript("OnClick", function()
             self.subTab = tab.value
             self:Refresh()
         end)
         self.subPills[tab.value] = pill
-        prev = pill
     end
+    self.manageSRBtn = Members:CreatePill(panel, GuildHelper:Trans("LID_RAIDLOOTDISABLE"))
+    self.manageSRBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", 0, 0)
+    self.manageSRBtn:SetScript("OnClick", function()
+        if GuildHelper.Window then GuildHelper.Window:SelectPage("management") end
+    end)
+    self.manageSRBtn:HookScript("OnEnter", function(sel)
+        GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+        GameTooltip:SetText(GuildHelper:Trans("LID_RAIDLOOTDISABLE"), 1, 1, 1)
+        GameTooltip:AddLine(GuildHelper:Trans("LID_RAIDLOOTDISABLETIP"), 0.8, 0.8, 0.8, true)
+        GameTooltip:Show()
+    end)
+    self.manageSRBtn:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    self.manageSRBtn:Hide()
 
     self:BuildSRTab(panel)
     self:BuildRollTab(panel)
@@ -168,11 +178,12 @@ function RaidLoot:BuildRollTab(panel)
     self.rollModePill = Members:CreateSelect(bar, "SR")
     self.rollModePill:SetPoint("LEFT", self.rollBox, "RIGHT", 8, 0)
     self.rollModePill:SetScript("OnClick", function(button)
-        local opts = {
-            {value = "SR", label = "SR / MS"},
-            {value = "MS", label = "MS (1-100)"},
-            {value = "OS", label = "OS (1-99)"},
-        }
+        local opts = {}
+        if self:IsSoftReserveEnabled() then
+            tinsert(opts, {value = "SR", label = "SR / MS"})
+        end
+        tinsert(opts, {value = "MS", label = "MS (1-100)"})
+        tinsert(opts, {value = "OS", label = "OS (1-99)"})
         Members:OpenMenu(button, opts, self.rollMode, function(value)
             self.rollMode = value
             self:Refresh()
@@ -419,13 +430,51 @@ end
 
 function RaidLoot:Refresh()
     if not self.panel or not self.panel:IsShown() then return end
-    for key, pill in pairs(self.subPills) do
-        Members:SetPillActive(pill, self.subTab == key)
+    local srEnabled = self:IsSoftReserveEnabled()
+    if not srEnabled then
+        if self.subTab == "sr" then self.subTab = "roll" end
+        if self.rollMode == "SR" then self.rollMode = "MS" end
     end
-    self.srView:SetShown(self.subTab == "sr")
+    local prev
+    if self.backRaidBtn then
+        local showBack = self.returnToRaid ~= nil
+        self.backRaidBtn:SetShown(showBack)
+        if showBack then
+            Members:SetPillText(self.backRaidBtn, GuildHelper:Trans("LID_RAIDLOOTBACK"))
+            self.backRaidBtn:ClearAllPoints()
+            self.backRaidBtn:SetPoint("TOPLEFT", self.panel, "TOPLEFT", 0, 0)
+            prev = self.backRaidBtn
+        end
+    end
+    for _, tab in ipairs(self.subTabDefs or {}) do
+        local pill = self.subPills[tab.value]
+        if pill then
+            local visible = tab.value ~= "sr" or srEnabled
+            pill:SetShown(visible)
+            if visible then
+                Members:SetPillText(pill, GuildHelper:Trans(tab.label))
+                pill:ClearAllPoints()
+                if prev then
+                    pill:SetPoint("LEFT", prev, "RIGHT", 8, 0)
+                else
+                    pill:SetPoint("TOPLEFT", self.panel, "TOPLEFT", 0, 0)
+                end
+                Members:SetPillActive(pill, self.subTab == tab.value)
+                prev = pill
+            end
+        end
+    end
+    if self.manageSRBtn then
+        local showManage = srEnabled and self.subTab == "sr" and GuildHelper:IsGuildOfficer()
+        self.manageSRBtn:SetShown(showManage)
+        if showManage then
+            Members:SetPillText(self.manageSRBtn, GuildHelper:Trans("LID_RAIDLOOTDISABLE"))
+        end
+    end
+    self.srView:SetShown(srEnabled and self.subTab == "sr")
     self.rollView:SetShown(self.subTab == "roll")
     self.checkView:SetShown(self.subTab == "check")
-    if self.subTab == "sr" then
+    if srEnabled and self.subTab == "sr" then
         self:RefreshSR()
     elseif self.subTab == "roll" then
         self:RefreshRoll()

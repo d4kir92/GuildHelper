@@ -202,22 +202,40 @@ function Bridge:GetOfficerRankNames()
     return #names > 0 and table.concat(names, ", ") or GuildHelper:Trans("LID_NONE")
 end
 
+function Bridge:IsPollLocked()
+    local store = self:GetStore()
+
+    return store ~= nil and store.pollLock == true
+end
+
+function Bridge:IsSoftReserveEnabled()
+    local store = self:GetStore()
+
+    return not (store and store.srDisabled == true)
+end
+
 function Bridge:BroadcastSettings()
     local store = self:GetStore()
     if not store or not store.settingsRevision or not GuildHelper:IsGuildOfficer() then return end
-    GuildHelper.Sync:Send(format("GS~%d~%d~%d", store.settingsRevision, self:GetOfficerRank(), store.raidLock and 1 or 0), "GS")
+    GuildHelper.Sync:Send(format("GS~%d~%d~%d~%d~%d", store.settingsRevision, self:GetOfficerRank(), store.raidLock and 1 or 0, store.pollLock and 1 or 0, store.srDisabled and 1 or 0), "GS")
 end
 
-function Bridge:SaveSettings(officerRank, raidLock)
+function Bridge:SaveSettings(officerRank, raidLock, pollLock, srEnabled)
     local store = self:GetStore()
     if not store or not GuildHelper:IsGuildOfficer() then return end
     if officerRank ~= self:GetOfficerRank() and not self:CanEdit() then return end
+    if pollLock == nil then pollLock = self:IsPollLocked() end
+    if srEnabled == nil then srEnabled = self:IsSoftReserveEnabled() end
     store.officerRank = officerRank
     store.raidLock = raidLock or nil
+    store.pollLock = pollLock or nil
+    store.srDisabled = (srEnabled == false) and true or nil
     store.settingsRevision = max(time(), (store.settingsRevision or 0) + 1)
     self:BroadcastSettings()
     self:UpdateVisible()
     GuildHelper.Groups:Refresh()
+    if GuildHelper.Polls then GuildHelper.Polls:Refresh() end
+    if GuildHelper.RaidLoot and GuildHelper.RaidLoot.Changed then GuildHelper.RaidLoot:Changed() end
 end
 
 function Bridge:OnSettingsMessage(message, sender)
@@ -226,7 +244,13 @@ function Bridge:OnSettingsMessage(message, sender)
 
         return
     end
-    local revision, officerRank, raidLock = message:match("^GS~(%d+)~(%d+)~([01])$")
+    local revision, officerRank, raidLock, pollLock, srDisabled = message:match("^GS~(%d+)~(%d+)~([01])~([01])~([01])$")
+    if not revision then
+        revision, officerRank, raidLock, pollLock = message:match("^GS~(%d+)~(%d+)~([01])~([01])$")
+    end
+    if not revision then
+        revision, officerRank, raidLock = message:match("^GS~(%d+)~(%d+)~([01])$")
+    end
     revision, officerRank = tonumber(revision), tonumber(officerRank)
     local store = self:GetStore()
     if not revision or not store then return end
@@ -234,8 +258,12 @@ function Bridge:OnSettingsMessage(message, sender)
     if revision <= (store.settingsRevision or 0) then return end
     if not self:IsLeaderName(sender) and (officerRank ~= self:GetOfficerRank() or not self:IsOfficerName(sender)) then return end
     store.settingsRevision, store.officerRank, store.raidLock = revision, officerRank, raidLock == "1" or nil
+    if pollLock ~= nil then store.pollLock = pollLock == "1" or nil end
+    if srDisabled ~= nil then store.srDisabled = srDisabled == "1" or nil end
     self:UpdateVisible()
     GuildHelper.Groups:Refresh()
+    if GuildHelper.Polls then GuildHelper.Polls:Refresh() end
+    if GuildHelper.RaidLoot and GuildHelper.RaidLoot.Changed then GuildHelper.RaidLoot:Changed() end
 end
 
 function Bridge:Validate(name, password)
@@ -979,23 +1007,41 @@ function Bridge:Build(content, entry)
     local rankSelect = GuildHelper.Members:CreateSelect(access, "")
     rankSelect:SetPoint("LEFT", rankLabel, "RIGHT", 10, 0)
     rankSelect:SetScript("OnClick", function(button) Bridge:OpenRankMenu(button) end)
-    local officer = self:CreatePanel(scrollBody, 200, "LID_MANAGEMENTOFFICERSETTINGS")
+    local officer = self:CreatePanel(scrollBody, 260, "LID_MANAGEMENTOFFICERSETTINGS")
     officer:SetPoint("TOPLEFT", access, "BOTTOMLEFT", 0, -12)
     local raidLock = GuildHelper.Settings:CreateCheck(officer)
     raidLock:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -40)
-    raidLock:SetScript("OnClick", function() Bridge:SaveSettings(Bridge:GetOfficerRank(), not Bridge:IsRaidLocked()) end)
+    raidLock:SetScript("OnClick", function() Bridge:SaveSettings(Bridge:GetOfficerRank(), not Bridge:IsRaidLocked(), Bridge:IsPollLocked(), Bridge:IsSoftReserveEnabled()) end)
     local raidLabel = Theme:Text(officer, 13, "text")
     raidLabel:SetPoint("LEFT", raidLock, "RIGHT", 10, 0)
     raidLabel:SetPoint("RIGHT", officer, "RIGHT", -18, 0)
     raidLabel:SetJustifyH("LEFT")
     raidLabel:SetWordWrap(true)
     Theme:SetTrans(raidLabel, "LID_MANAGEMENTRAIDLOCK")
+    local pollLock = GuildHelper.Settings:CreateCheck(officer)
+    pollLock:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -70)
+    pollLock:SetScript("OnClick", function() Bridge:SaveSettings(Bridge:GetOfficerRank(), Bridge:IsRaidLocked(), not Bridge:IsPollLocked(), Bridge:IsSoftReserveEnabled()) end)
+    local pollLabel = Theme:Text(officer, 13, "text")
+    pollLabel:SetPoint("LEFT", pollLock, "RIGHT", 10, 0)
+    pollLabel:SetPoint("RIGHT", officer, "RIGHT", -18, 0)
+    pollLabel:SetJustifyH("LEFT")
+    pollLabel:SetWordWrap(true)
+    Theme:SetTrans(pollLabel, "LID_MANAGEMENTPOLLLOCK")
+    local srEnabled = GuildHelper.Settings:CreateCheck(officer)
+    srEnabled:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -100)
+    srEnabled:SetScript("OnClick", function() Bridge:SaveSettings(Bridge:GetOfficerRank(), Bridge:IsRaidLocked(), Bridge:IsPollLocked(), not Bridge:IsSoftReserveEnabled()) end)
+    local srLabel = Theme:Text(officer, 13, "text")
+    srLabel:SetPoint("LEFT", srEnabled, "RIGHT", 10, 0)
+    srLabel:SetPoint("RIGHT", officer, "RIGHT", -18, 0)
+    srLabel:SetJustifyH("LEFT")
+    srLabel:SetWordWrap(true)
+    Theme:SetTrans(srLabel, "LID_MANAGEMENTSRENABLED")
     local linksLine = Theme:Line(officer, "divider")
     linksLine:SetHeight(1)
-    linksLine:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -74)
-    linksLine:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -74)
-    local discordBox = self:CreateLabeledBox(officer, -86, "LID_GUILDDISCORD", false, 300, 110)
-    local websiteBox = self:CreateLabeledBox(officer, -120, "LID_GUILDWEBSITE", false, 300, 110)
+    linksLine:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -134)
+    linksLine:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -134)
+    local discordBox = self:CreateLabeledBox(officer, -146, "LID_GUILDDISCORD", false, 300, 110)
+    local websiteBox = self:CreateLabeledBox(officer, -180, "LID_GUILDWEBSITE", false, 300, 110)
     discordBox:SetScript("OnTabPressed", function() websiteBox:SetFocus() end)
     websiteBox:SetScript("OnTabPressed", function() discordBox:SetFocus() end)
     local function saveLinks()
@@ -1006,16 +1052,16 @@ function Bridge:Build(content, entry)
     discordBox:SetScript("OnEnterPressed", saveLinks)
     websiteBox:SetScript("OnEnterPressed", saveLinks)
     local saveLinksBtn = self:CreateButton(officer, "LID_FBSAVE", 110, saveLinks, true)
-    saveLinksBtn:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -156)
+    saveLinksBtn:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -216)
     local commLine = Theme:Line(officer, "divider")
     commLine:SetHeight(1)
-    commLine:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -196)
-    commLine:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -196)
+    commLine:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -256)
+    commLine:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -256)
     local commLabel = Theme:Text(officer, 13, "text")
-    commLabel:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -212)
+    commLabel:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -272)
     Theme:SetTrans(commLabel, "LID_GROUPCHATCOMMUNITY")
     local commSelect = GuildHelper.Members:CreateSelect(officer, "")
-    commSelect:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -206)
+    commSelect:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -266)
     local commText = GuildHelper.Members:PillLabel(commSelect)
     if commText then
         commText:ClearAllPoints()
@@ -1101,6 +1147,8 @@ function Bridge:Build(content, entry)
     ui.rankSelect = rankSelect
     ui.officer = officer
     ui.raidLock = raidLock
+    ui.pollLock = pollLock
+    ui.srEnabled = srEnabled
     ui.discordBox = discordBox
     ui.websiteBox = websiteBox
     ui.saveLinksBtn = saveLinksBtn
@@ -1125,7 +1173,7 @@ function Bridge:OpenRankMenu(button)
         tinsert(options, {value = rank, label = self:GetRankName(rank)})
     end
 
-    GuildHelper.Members:OpenMenu(button, options, self:GetOfficerRank(), function(value) Bridge:SaveSettings(value, Bridge:IsRaidLocked()) end)
+    GuildHelper.Members:OpenMenu(button, options, self:GetOfficerRank(), function(value) Bridge:SaveSettings(value, Bridge:IsRaidLocked(), Bridge:IsPollLocked(), Bridge:IsSoftReserveEnabled()) end)
 end
 
 function Bridge:SetButtonEnabled(button, enabled)
@@ -1155,11 +1203,13 @@ function Bridge:Update()
         ui.rankSelect:SetShown(canEdit)
         if canEdit then GuildHelper.Members:SetPillText(ui.rankSelect, self:GetRankName(self:GetOfficerRank())) end
         ui.raidLock:SetChecked(self:IsRaidLocked())
+        if ui.pollLock then ui.pollLock:SetChecked(self:IsPollLocked()) end
+        if ui.srEnabled then ui.srEnabled:SetChecked(self:IsSoftReserveEnabled()) end
         if ui.discordBox and not ui.discordBox:HasFocus() then ui.discordBox:SetText(self:GetDiscordLink() or "") end
         if ui.websiteBox and not ui.websiteBox:HasFocus() then ui.websiteBox:SetText(self:GetWebsiteLink() or "") end
         local Groups = GuildHelper.Groups
         local showComm = Groups ~= nil and Groups.HasCommunityAPI ~= nil and Groups:HasCommunityAPI()
-        ui.officer:SetHeight(showComm and 248 or 200)
+        ui.officer:SetHeight(showComm and 308 or 260)
         if ui.commLine then ui.commLine:SetShown(showComm) end
         if ui.commLabel then ui.commLabel:SetShown(showComm) end
         if ui.commSelect then
@@ -1181,8 +1231,8 @@ function Bridge:Update()
         if ui.websiteBox then ui.websiteBox:ClearFocus() end
     end
     ui.body:SetShown(canEdit)
-    local commExtra = (ui.officer and ui.officer:GetHeight() > 200) and 48 or 0
-    ui.scrollBody:SetHeight(canEdit and (820 + commExtra) or (officer and (370 + commExtra) or 120))
+    local commExtra = (ui.officer and ui.officer:GetHeight() > 260) and 48 or 0
+    ui.scrollBody:SetHeight(canEdit and (850 + commExtra) or (officer and (400 + commExtra) or 120))
     if not canEdit then
         ui.name:ClearFocus()
         ui.password:ClearFocus()

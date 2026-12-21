@@ -106,8 +106,24 @@ function Polls:GetList()
     return list
 end
 
-function Polls:CreatePoll(title, options, multi, days)
-    if not GuildHelper:IsGuildOfficer() then return nil end
+function Polls:CanCreate()
+    if not IsInGuild() then return false end
+    if GuildHelper.Bridge and GuildHelper.Bridge:IsPollLocked() then
+        return GuildHelper:IsGuildOfficer()
+    end
+
+    return true
+end
+
+function Polls:CanManage(poll)
+    if not poll then return false end
+    if GuildHelper:IsGuildOfficer() then return true end
+
+    return poll.author ~= nil and poll.author == self:OwnKey()
+end
+
+function Polls:CreatePoll(title, options, multi, days, force)
+    if not force and not self:CanCreate() then return nil end
     local store = self:GetStore()
     if not store then return nil end
     title = self:CleanText(title, 90)
@@ -167,10 +183,9 @@ function Polls:Vote(pollId, optionIndex)
 end
 
 function Polls:SetClosed(pollId, closed)
-    if not GuildHelper:IsGuildOfficer() then return false end
     local store = self:GetStore()
     local poll = store and store.items[pollId]
-    if not poll then return false end
+    if not poll or not self:CanManage(poll) then return false end
     poll.closed = closed == true
     poll.rev = max(self:Now(), (poll.rev or 0) + 1)
     self:BroadcastPoll(poll)
@@ -180,9 +195,9 @@ function Polls:SetClosed(pollId, closed)
 end
 
 function Polls:DeletePoll(pollId)
-    if not GuildHelper:IsGuildOfficer() then return false end
     local store = self:GetStore()
-    if not store or not store.items[pollId] then return false end
+    local poll = store and store.items[pollId]
+    if not store or not poll or not self:CanManage(poll) then return false end
     local now = self:Now()
     store.items[pollId] = nil
     store.deleted[pollId] = now
@@ -284,7 +299,11 @@ function Polls:OnMessage(message, sender)
     end
     local dId, dStamp = message:match("^PL~D~([^~]+)~(%d+)$")
     if dId then
-        if GuildHelper.Bridge and not GuildHelper.Bridge:IsOfficerName(sender) then return end
+        local senderKey = Groups:Name(sender)
+        local cur = store.items[dId]
+        local isOfficer = not GuildHelper.Bridge or GuildHelper.Bridge:IsOfficerName(sender)
+        local isAuthor = cur ~= nil and cur.author ~= nil and cur.author == senderKey
+        if not isOfficer and not isAuthor then return end
         store.items[dId] = nil
         store.deleted[dId] = tonumber(dStamp) or self:Now()
         if self.selected == dId then self.selected = nil end
@@ -295,11 +314,14 @@ function Polls:OnMessage(message, sender)
     local pId, pRev, pCreated, pExp, pMulti, pClosed, pAuthor, pTitle, pOpts =
         message:match("^PL~P~([^~]+)~(%d+)~(%d+)~(%d+)~([01])~([01])~([^~]*)~([^~]+)~(.*)$")
     if pId then
-        if GuildHelper.Bridge and not GuildHelper.Bridge:IsOfficerName(sender) then return end
+        local senderKey = Groups:Name(sender)
+        local isOfficer = not GuildHelper.Bridge or GuildHelper.Bridge:IsOfficerName(sender)
+        if GuildHelper.Bridge and GuildHelper.Bridge:IsPollLocked() and not isOfficer then return end
         local rev = tonumber(pRev) or 0
         if store.deleted[pId] and store.deleted[pId] >= rev then return end
         local cur = store.items[pId]
         if cur and (cur.rev or 0) >= rev then return end
+        if cur and not isOfficer and cur.author ~= senderKey then return end
         local opts = {}
         for opt in (pOpts .. ";"):gmatch("([^;]*);") do
             local c = self:CleanText(opt, 50)
@@ -464,8 +486,9 @@ end
 function Polls:Refresh()
     self:UpdateUnread()
     if not self.content or not self.content:IsVisible() then return end
-    local isOfficer = GuildHelper:IsGuildOfficer()
-    self.newBtn:SetShown(isOfficer)
+    local canCreate = self:CanCreate()
+    if not canCreate and self.composing then self.composing = false end
+    self.newBtn:SetShown(canCreate)
     local list = self:GetList()
     if not self.selected and list[1] then self.selected = list[1].id end
     self.listEmpty:SetShown(#list == 0)
@@ -514,8 +537,9 @@ function Polls:Refresh()
 
     local store = self:GetStore()
     local poll = store and self.selected and store.items[self.selected]
-    self.closePollBtn:SetShown(poll ~= nil and isOfficer)
-    self.deletePollBtn:SetShown(poll ~= nil and isOfficer)
+    local canManage = self:CanManage(poll)
+    self.closePollBtn:SetShown(canManage)
+    self.deletePollBtn:SetShown(canManage)
     if not poll then
         self.detailTitle:SetText(GuildHelper:Trans("LID_POLLSELECT"))
         self.detailMeta:SetText("")
@@ -587,8 +611,8 @@ end
 
 GuildHelper:AddSlash("ghpolltest", function()
     if not GuildHelper:IsDeveloper() then return end
-    Polls:CreatePoll("Nächster Raid-Termin?", {"Mittwoch 20:00", "Donnerstag 20:00", "Sonntag 19:00"}, true, 7)
-    GuildHelper:MSG("Test poll created.")
+    local id = Polls:CreatePoll("Nächster Raid-Termin?", {"Mittwoch 20:00", "Donnerstag 20:00", "Sonntag 19:00"}, true, 7, true)
+    GuildHelper:MSG(id and "Test poll created." or "Could not create test poll.")
 end)
 
 Window:SetPageBuilder("polls", function(content) Polls:Build(content) end)

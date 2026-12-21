@@ -28,6 +28,10 @@ function RaidLoot:Now()
     return GetServerTime and GetServerTime() or time()
 end
 
+function RaidLoot:IsSoftReserveEnabled()
+    return not (GuildHelper.Bridge and GuildHelper.Bridge.IsSoftReserveEnabled and not GuildHelper.Bridge:IsSoftReserveEnabled())
+end
+
 function RaidLoot:CleanText(text, limit)
     if type(text) ~= "string" then return "" end
     text = text:gsub("[~|;%c\r\n]", " "):gsub("%s+", " ")
@@ -168,6 +172,7 @@ function RaidLoot:DecodePlayerSR(text)
 end
 
 function RaidLoot:AddSoftReserve(raidKey, itemInput, targetName)
+    if not self:IsSoftReserveEnabled() then return false, "LID_RAIDLOOTDISABLED" end
     local list = self:GetRaidList(raidKey, true)
     if not list then return false, "LID_NOGUILD" end
     local ownKey = self:OwnKey()
@@ -240,6 +245,7 @@ function RaidLoot:ClearRaidSR(raidKey)
 end
 
 function RaidLoot:GetItemReservers(itemID, itemName, raidKey)
+    if not self:IsSoftReserveEnabled() then return {} end
     local store = self:GetStore()
     if not store then return {} end
     local names, seen = {}, {}
@@ -267,7 +273,22 @@ function RaidLoot:GetItemReservers(itemID, itemName, raidKey)
     return names
 end
 
+function RaidLoot:GetPlayerReserves(raidKey, playerName)
+    if not self:IsSoftReserveEnabled() then return {} end
+    local key = self:MemberKey(playerName)
+    if not key then return {} end
+    local list = self:GetRaidList(raidKey, false)
+    local slot = list and list.items and list.items[key]
+    local names = {}
+    for _, item in ipairs(slot and slot.list or {}) do
+        if item.name and item.name ~= "" then tinsert(names, item.name) end
+    end
+
+    return names
+end
+
 function RaidLoot:IsItemSoftReservedBy(itemID, playerName, itemName)
+    if not self:IsSoftReserveEnabled() then return false end
     local key = self:MemberKey(playerName)
     if not key then return false end
     local store = self:GetStore()
@@ -288,6 +309,7 @@ function RaidLoot:IsItemSoftReservedBy(itemID, playerName, itemName)
 end
 
 function RaidLoot:CountActiveSR(raidKey)
+    if not self:IsSoftReserveEnabled() then return 0 end
     local list = self:GetRaidList(raidKey or self.selectedRaid, false)
     if not list then return 0 end
     local total = 0
@@ -385,7 +407,12 @@ function RaidLoot:StartRoll(itemInput, mode, seconds)
     if not link and itemID and itemID > 0 and GetItemInfo then
         link = select(2, GetItemInfo(itemID))
     end
-    mode = (mode == "SR" or mode == "MS" or mode == "OS") and mode or "SR"
+    local srEnabled = self:IsSoftReserveEnabled()
+    if srEnabled then
+        mode = (mode == "SR" or mode == "MS" or mode == "OS") and mode or "SR"
+    else
+        mode = (mode == "MS" or mode == "OS") and mode or "MS"
+    end
     seconds = max(5, min(120, tonumber(seconds) or self.ROLLDEFAULTSEC))
     local reservers = self:GetItemReservers(itemID, itemName, self.selectedRaid)
     if #reservers == 0 then reservers = self:GetItemReservers(itemID, itemName) end
@@ -748,7 +775,7 @@ function RaidLoot:OnMessage(message, sender)
 end
 
 function RaidLoot:AddTooltipLines(tooltip, itemID, itemName)
-    if not tooltip or not IsInGuild() then return end
+    if not tooltip or not IsInGuild() or not self:IsSoftReserveEnabled() then return end
     local reservers = self:GetItemReservers(itemID, itemName)
     if #reservers == 0 then return end
     tooltip:AddLine(format("|cff00ff96[GuildHelper]|r %s: %s", GuildHelper:Trans("LID_RAIDLOOTSR"), table.concat(reservers, ", ")), 1, 0.85, 0.25, true)
@@ -811,9 +838,34 @@ function RaidLoot:SeedTestData()
     GuildHelper:MSG("RaidLoot test data loaded.")
 end
 
+function RaidLoot:OpenForRaid(raidKey, returnEntryKey)
+    if not self:IsSoftReserveEnabled() then return false end
+    self.selectedRaid = (type(raidKey) == "string" and raidKey ~= "") and raidKey or self.DEFAULTRAID
+    self.subTab = "sr"
+    if GuildHelper.Window and GuildHelper.Window.frame then
+        GuildHelper.Window:SelectPage("raids")
+        GuildHelper.Window.frame:Show()
+    end
+    self.returnToRaid = returnEntryKey
+    if GuildHelper.Groups and GuildHelper.Groups.SetMode then GuildHelper.Groups:SetMode("T") end
+    self:Refresh()
+
+    return true
+end
+
+function RaidLoot:ReturnToPlannedRaid()
+    local key = self.returnToRaid
+    self.returnToRaid = nil
+    if not GuildHelper.Groups then return end
+    GuildHelper.Groups:SetMode("S")
+    local entry = key and GuildHelper.Groups:Find(key)
+    if entry then GuildHelper.Groups:Select(entry, true) end
+end
+
 function RaidLoot:Changed()
     if self.Refresh then self:Refresh() end
     if GuildHelper.RaidHistory and GuildHelper.RaidHistory.Refresh then GuildHelper.RaidHistory:Refresh() end
+    if GuildHelper.Groups and GuildHelper.Groups.Refresh then GuildHelper.Groups:Refresh() end
 end
 
 GuildHelper:AddSlash("ghroll", function()

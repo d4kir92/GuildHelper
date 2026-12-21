@@ -1327,6 +1327,12 @@ function Settings:GetWhatsNewSettings()
             added = "2026-12-21",
             category = officerCat,
         })
+        tinsert(elements, {
+            settingLabel = "LID_GUILDSRWHATSNEW",
+            whatsNew = "LID_GUILDSRWHATSNEWDESC",
+            added = "2026-12-21",
+            category = officerCat,
+        })
     end
 
     return {elements = elements}

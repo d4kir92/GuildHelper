@@ -2920,6 +2920,7 @@ function Groups:SetMode(mode)
     self.pageModes[self:GetPageForMode(mode)] = mode
     self.selected = nil
     self.detailOpen = nil
+    if mode ~= "T" and GuildHelper.RaidLoot then GuildHelper.RaidLoot.returnToRaid = nil end
     if GuildHelper.Members.menu then GuildHelper.Members.menu:Hide() end
     if mode == "H" and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Request() end
     self:SyncNote()
@@ -3601,6 +3602,26 @@ function Groups:BuildDetail(content)
     self.detailBack:SetWidth(110)
     self.detailBack:SetScript("OnClick", function() self:CloseDetail() end)
     self.detailBack:Hide()
+    self.raidSRButton = Members:CreatePill(self.detail, "")
+    self.raidSRButton:SetPoint("RIGHT", self.detailBack, "LEFT", -8, 0)
+    self.raidSRButton:SetScript("OnClick", function()
+        local entry = self:Find(self.selected)
+        if entry and entry.id and GuildHelper.RaidLoot then
+            GuildHelper.RaidLoot:OpenForRaid(entry.id, entry.key)
+        end
+    end)
+    self.raidSRButton:HookScript("OnEnter", function(sel)
+        GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+        GameTooltip:SetText(GuildHelper:Trans("LID_RAIDLOOTSR"), 1, 1, 1)
+        GameTooltip:AddLine(GuildHelper:Trans("LID_GROUPRAIDSRTIP"), 0.8, 0.8, 0.8, true)
+        GameTooltip:Show()
+    end)
+    self.raidSRButton:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    self.raidSRButton:Hide()
+    self.detailSR = self:Text(self.detail, nil, 14, -158, 12, "text")
+    self.detailSR:SetJustifyH("LEFT")
+    self.detailSR:SetWordWrap(false)
+    self.detailSR:Hide()
     self.detailTitle = self:Text(self.detail, nil, 14, -34, 14, "text")
     self.detailTitle:SetPoint("RIGHT", self.detail, "RIGHT", -14, 0)
     self.detailTitle:SetWordWrap(true)
@@ -3930,6 +3951,24 @@ function Groups:FillRequests(list, rows, entry, applicants, emptyKey, planningLi
             row:SetPoint("TOPLEFT", list.body, "TOPLEFT", 0, -(index - 1) * rowHeight)
             row:SetPoint("TOPRIGHT", list.body, "TOPRIGHT", 0, -(index - 1) * rowHeight)
             row:SetHeight(rowHeight)
+            row:EnableMouse(true)
+            row:SetScript("OnEnter", function(sel)
+                if not sel.entry or not sel.applicant or self:GetListingMode(sel.entry) ~= "S" or not sel.entry.id then return end
+                local raidLoot = GuildHelper.RaidLoot
+                if not raidLoot or not raidLoot:IsSoftReserveEnabled() then return end
+                local reserves = raidLoot:GetPlayerReserves(sel.entry.id, sel.applicant.name)
+                local m = GuildHelper.Members:FindByName(sel.applicant.name)
+                local title = m and GuildHelper.Members:ClassColorText(m, sel.applicant.name) or sel.applicant.name
+                GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+                GameTooltip:SetText(title, 1, 1, 1)
+                if #reserves > 0 then
+                    GameTooltip:AddLine("|cff00ff96" .. GuildHelper:Trans("LID_RAIDLOOTSRSHORT") .. ":|r " .. table.concat(reserves, ", "), 1, 0.85, 0.25, true)
+                else
+                    GameTooltip:AddLine(GuildHelper:Trans("LID_GROUPRAIDSRNONE"), 0.65, 0.65, 0.65, true)
+                end
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
             row.stripe = row:CreateTexture(nil, "BACKGROUND")
             row.stripe:SetAllPoints(row)
             row.stripe:SetColorTexture(0.5, 0.5, 0.5, 0.08)
@@ -4090,7 +4129,8 @@ function Groups:RefreshForm()
         return
     end
     if self:IsLootMode() then
-        self.hint:SetText(GuildHelper:Trans("LID_RAIDLOOTHINT"))
+        local srOn = GuildHelper.RaidLoot and GuildHelper.RaidLoot:IsSoftReserveEnabled()
+        self.hint:SetText(GuildHelper:Trans(srOn and "LID_RAIDLOOTHINT" or "LID_RAIDLOOTHINTNOSR"))
 
         return
     end
@@ -4330,12 +4370,52 @@ function Groups:RefreshDetail()
     self.apply:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -194 - rosterOffset)
     local showCalendar = own and (entry.calendarPending or entry.calendarUpdate) == true
     local showInvite = own and self:UsesStatus(entry)
+    local raidLoot = GuildHelper.RaidLoot
+    local showRaidSR = entry ~= nil and self:GetListingMode(entry) == "S" and entry.id ~= nil and raidLoot ~= nil and raidLoot:IsSoftReserveEnabled()
+    local ownReserves = showRaidSR and raidLoot:GetPlayerReserves(entry.id, raidLoot:OwnDisplayName()) or {}
+    if self.raidSRButton then
+        self.raidSRButton:SetShown(showRaidSR)
+        if showRaidSR then
+            self.raidSRButton:ClearAllPoints()
+            if self:IsDetailFull() then
+                self.raidSRButton:SetPoint("RIGHT", self.detailBack, "LEFT", -8, 0)
+            else
+                self.raidSRButton:SetPoint("TOPRIGHT", self.detail, "TOPRIGHT", -10, -8)
+            end
+            GuildHelper.Members:SetPillCount(self.raidSRButton, GuildHelper:Trans("LID_RAIDLOOTSR"), raidLoot:CountActiveSR(entry.id))
+            GuildHelper.Members:SetPillActive(self.raidSRButton, #ownReserves > 0)
+        end
+    end
     local ownTop = 158
     self.calendarButton:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -ownTop - rosterOffset)
     self.calendarButton:SetShown(showCalendar)
     if showCalendar then
         GuildHelper.Theme:SetTrans(self.calendarButton.text, entry.calendarPending and "LID_GROUPADDCALENDAR" or "LID_GROUPUPDATECALENDAR")
         ownTop = ownTop + 38
+    end
+    if self.detailSR then
+        self.detailSR:SetShown(showRaidSR)
+        if showRaidSR then
+            if #ownReserves > 0 then
+                self.detailSR:SetText("|cff00ff96" .. GuildHelper:Trans("LID_RAIDLOOTSRSHORT") .. ":|r " .. table.concat(ownReserves, ", "))
+            else
+                self.detailSR:SetText(GuildHelper.Theme:GetHex("muted") .. GuildHelper:Trans("LID_GROUPRAIDSRNONE") .. "|r")
+            end
+            self.detailSR:ClearAllPoints()
+            if own then
+                if showCalendar then
+                    self.detailSR:SetPoint("LEFT", self.calendarButton, "RIGHT", 12, 0)
+                    self.detailSR:SetPoint("RIGHT", self.detail, "RIGHT", -14, 0)
+                else
+                    self.detailSR:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 14, -ownTop - rosterOffset)
+                    self.detailSR:SetPoint("RIGHT", self.detail, "RIGHT", -14, 0)
+                    ownTop = ownTop + 24
+                end
+            else
+                self.detailSR:SetPoint("LEFT", self.rolePill, "RIGHT", 12, 0)
+                self.detailSR:SetPoint("RIGHT", self.detail, "RIGHT", -14, 0)
+            end
+        end
     end
     self.inviteBox:SetShown(showInvite)
     self.inviteMemberButton:SetShown(showInvite)
