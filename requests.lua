@@ -563,6 +563,17 @@ function Requests:BuildManifest(store)
 
         return a.id < b.id
     end)
+
+    local capped = {}
+    sigTokens = {}
+    byId = {}
+    for index = 1, min(#list, self.MAXMTOKENS) do
+        local state = list[index]
+        tinsert(capped, state)
+        byId[state.id] = state
+        tinsert(sigTokens, state.token)
+    end
+    list = capped
     table.sort(sigTokens)
     local sig = table.concat(sigTokens, ",")
 
@@ -572,6 +583,7 @@ function Requests:BuildManifest(store)
     for _, state in ipairs(list) do
         local nextBuf = buf == "" and state.token or (buf .. "," .. state.token)
         if #nextBuf > maxBody and buf ~= "" then
+            if #chunks >= 5 then break end
             tinsert(chunks, buf)
             buf = state.token
         else
@@ -670,7 +682,7 @@ function Requests:OnManifestMessage(store, message, sender)
         combined = table.concat(merged, ",")
     end
 
-    self:Prune(store)
+    if self:Prune(store) then self:Changed() end
     local remoteMap = {}
     local remoteSigTokens = {}
     local tokenCount = 0
@@ -706,7 +718,7 @@ function Requests:OnManifestMessage(store, message, sender)
     for _, state in ipairs(myManifest.list) do
         local rem = remoteMap[state.id]
         if not rem then
-            tinsert(needed, state)
+            if state.status ~= "X" then tinsert(needed, state) end
         elseif state.archived then
             if not rem.archived or (state.status == "X" and rem.status ~= "X") then
                 tinsert(needed, state)
@@ -720,8 +732,10 @@ function Requests:OnManifestMessage(store, message, sender)
     for rId, rem in pairs(remoteMap) do
         local mine = myManifest.byId[rId]
         if not mine then
-            catchupId, catchupRem = rId, rem
-            break
+            if not rem.archived then
+                catchupId, catchupRem = rId, rem
+                break
+            end
         elseif rem.archived then
             if not mine.archived or (rem.status == "X" and mine.status ~= "X") then
                 catchupId, catchupRem = rId, rem
