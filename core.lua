@@ -153,6 +153,9 @@ loader:SetScript("OnEvent", function(self, event)
     self:UnregisterEvent(event)
     GHTAB = GHTAB or {}
     GHTABPC = GHTABPC or {}
+    if GuildHelper.Notifications and GuildHelper.Notifications.MigrateDefaults then
+        GuildHelper.Notifications:MigrateDefaults()
+    end
     GuildHelper:SetVersion()
     GuildHelper.Window:Create()
     GuildHelper.Sync:Init()

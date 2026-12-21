@@ -413,7 +413,15 @@ function Settings:GetMapOption(key)
 
         return true
     end
-    for _, list in ipairs({self.MAPOPTIONS, self.INVITEOPTIONS, self.DISPLAYOPTIONS, self:GetNotificationOptions()}) do
+    if key == "CHATLOGALL" then
+        self:GetChatOptions()
+        for _, option in ipairs(self.logChatOptions) do
+            if not self:GetMapOption(option.key) then return false end
+        end
+
+        return true
+    end
+    for _, list in ipairs({self.MAPOPTIONS, self.INVITEOPTIONS, self.DISPLAYOPTIONS, self:GetNotificationOptions(), self:GetChatOptions()}) do
         for _, option in ipairs(list) do
             if option.key == key then return GuildHelper:GetConfig(key, option.default) == true end
         end
@@ -428,7 +436,11 @@ end
 
 function Settings:ToggleMapOption(option)
     if option.master then
-        self:ToggleLogNotifications()
+        if option.key == "CHATLOGALL" then
+            self:ToggleChatLogNotifications()
+        else
+            self:ToggleLogNotifications()
+        end
         return
     end
     if self:IsMapOptionEnabled(option) then
@@ -708,6 +720,104 @@ function Settings:CreateTabsPanel(content, anchor)
     return panel
 end
 
+function Settings:CreateCongratsPanel(content, anchor)
+    local Log = GuildHelper.Log
+    if not Log or not Log.GetCongratsOptions then return nil end
+    local options = Log:GetCongratsOptions()
+    if #options == 0 then return nil end
+    local panel = CreateFrame("Frame", nil, content)
+    panel:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -16)
+    panel:SetSize(self.WIDTH, 100)
+    Theme:Panel(panel, "panel", "border", 9)
+    local header = Theme:Text(panel, 11, "muted")
+    header:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -14)
+    Theme:SetTrans(header, "LID_CONGRATSSETTINGS", true)
+    local desc = Theme:Text(panel, 11.5, "muted")
+    desc:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -32)
+    desc:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -18, -32)
+    desc:SetJustifyH("LEFT")
+    desc:SetWordWrap(true)
+    Theme:SetTrans(desc, "LID_CONGRATSSETTINGSDESC")
+
+    self.congratsRows = {}
+    local y = -66
+    for _, option in ipairs(options) do
+        local label = Theme:Text(panel, 12, "text")
+        label:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, y)
+        Theme:SetTrans(label, option.label)
+        local tokens = Theme:Text(panel, 11, "muted")
+        tokens:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -18, y)
+        tokens:SetText(table.concat(option.tokens, " "))
+
+        local box = CreateFrame("EditBox", nil, panel, Theme:IsNative() and "InputBoxTemplate" or nil)
+        box:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, y - 18)
+        box:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -18, y - 18)
+        box:SetHeight(26)
+        if not Theme:IsNative() then
+            box:SetTextInsets(10, 10, 0, 0)
+            box.fill, box.border = Theme:Panel(box, "control", "border", 7)
+            Theme:Track(box, "text", "text", 12.5)
+        end
+        box:SetAutoFocus(false)
+        box:SetMaxLetters(200)
+
+        local placeholder = Theme:Text(box, 12, "muted")
+        placeholder:SetPoint("LEFT", box, "LEFT", Theme:IsNative() and 6 or 10, 0)
+        placeholder:SetPoint("RIGHT", box, "RIGHT", -10, 0)
+        placeholder:SetJustifyH("LEFT")
+        placeholder:SetWordWrap(false)
+
+        local optKey = option.key
+        local function syncPlaceholder(sel)
+            placeholder:SetShown((sel:GetText() or "") == "")
+        end
+        box:SetScript("OnTextChanged", function(sel) syncPlaceholder(sel) end)
+        box:SetScript("OnEnterPressed", function(sel) sel:ClearFocus() end)
+        box:SetScript("OnEscapePressed", function(sel)
+            sel:SetText(Log:GetCustomCongratsTemplate(optKey))
+            syncPlaceholder(sel)
+            sel:ClearFocus()
+        end)
+        box:SetScript("OnEditFocusLost", function(sel)
+            Log:SetCustomCongratsTemplate(optKey, sel:GetText())
+            sel:SetText(Log:GetCustomCongratsTemplate(optKey))
+            syncPlaceholder(sel)
+        end)
+        box:SetScript("OnEnter", function(sel)
+            GameTooltip:SetOwner(sel, "ANCHOR_CURSOR")
+            GameTooltip:SetText(GuildHelper:Trans(option.label), 1, 1, 1)
+            GameTooltip:AddLine(Log:GetDefaultCongratsTemplate(option), 0.7, 0.7, 0.7, true)
+            GameTooltip:AddLine(table.concat(option.tokens, "  "), 0.4, 0.85, 1, true)
+            GameTooltip:Show()
+        end)
+        box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+        tinsert(self.congratsRows, {option = option, box = box, placeholder = placeholder})
+        y = y - 54
+    end
+
+    panel:SetHeight(-y + 12)
+    self.congratsPanel = panel
+
+    return panel
+end
+
+function Settings:UpdateCongrats()
+    local Log = GuildHelper.Log
+    if not Log or not self.congratsRows then return end
+    for _, entry in ipairs(self.congratsRows) do
+        local defaultText = Log:GetDefaultCongratsTemplate(entry.option)
+        entry.placeholder:SetText(defaultText)
+        if not entry.box:HasFocus() then
+            local saved = Log:GetCustomCongratsTemplate(entry.option.key)
+            entry.box:SetText(saved)
+            entry.placeholder:SetShown(saved == "")
+        else
+            entry.placeholder:SetShown((entry.box:GetText() or "") == "")
+        end
+    end
+end
+
 function Settings:UpdateBodyHeight()
     if not self.body then return end
     local rightHeight = 0
@@ -715,7 +825,9 @@ function Settings:UpdateBodyHeight()
     if self.invitePanel then rightHeight = rightHeight + self.invitePanel:GetHeight() + 16 end
     if self.discordPanel then rightHeight = rightHeight + self.discordPanel:GetHeight() + 16 end
     if self.tabsPanel then rightHeight = rightHeight + self.tabsPanel:GetHeight() + 16 end
-    local leftHeight = self.notificationPanel and (330 + 16 + self.notificationPanel:GetHeight() + 16) or 630
+    local leftHeight = 330 + 16
+    if self.notificationPanel then leftHeight = leftHeight + self.notificationPanel:GetHeight() + 16 end
+    if self.congratsPanel then leftHeight = leftHeight + self.congratsPanel:GetHeight() + 16 end
     self.body:SetHeight(max(630, leftHeight, rightHeight))
 end
 
@@ -771,8 +883,15 @@ end
 function Settings:UpdateMap()
     for _, rows in ipairs({self.mapRows or {}, self.inviteRows or {}, self.displayRows or {}, self.notificationRows or {}}) do
         for _, entry in ipairs(rows) do
-            entry.check:SetChecked(self:GetMapOption(entry.option.key))
-            entry.row:SetAlpha(self:IsMapOptionEnabled(entry.option) and 1 or 0.45)
+            if entry.check and entry.option then
+                entry.check:SetChecked(self:GetMapOption(entry.option.key))
+            end
+            if entry.chatCheck and entry.chatOption then
+                entry.chatCheck:SetChecked(self:GetMapOption(entry.chatOption.key))
+            end
+            if entry.option then
+                entry.row:SetAlpha(self:IsMapOptionEnabled(entry.option) and 1 or 0.45)
+            end
         end
     end
 
@@ -838,6 +957,62 @@ function Settings:Update()
     self:UpdateWindowKey()
     self:UpdateMap()
     self:UpdateTabs()
+    self:UpdateCongrats()
+end
+
+function Settings:CreateDualNotifyRow(panel, y, option, chatOption)
+    local row = CreateFrame("Button", nil, panel)
+    row:SetPoint("TOPLEFT", panel, "TOPLEFT", 10 + (option.indent or 0) * 20, y)
+    row:SetPoint("RIGHT", panel, "RIGHT", -10, 0)
+    row:SetHeight(self.MAPROW)
+
+    local chatCheck
+    if chatOption then
+        chatCheck = self:CreateCheck(row)
+        chatCheck:SetPoint("CENTER", row, "RIGHT", -32, 0)
+        chatCheck:SetScript("OnClick", function() Settings:ToggleMapOption(chatOption) end)
+        chatCheck:SetScript("OnEnter", function(sel) Settings:ShowMapTooltip(sel, chatOption) end)
+        chatCheck:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
+    local popupCheck
+    if not option.chatOnly then
+        popupCheck = self:CreateCheck(row)
+        popupCheck:SetPoint("CENTER", row, "RIGHT", -96, 0)
+        popupCheck:SetScript("OnClick", function() Settings:ToggleMapOption(option) end)
+        popupCheck:SetScript("OnEnter", function(sel) Settings:ShowMapTooltip(sel, option) end)
+        popupCheck:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
+    local title = Theme:Text(row, 13, "text")
+    local badgeAdded = option.added or (chatOption and chatOption.added)
+    if badgeAdded and GuildHelper.UI and GuildHelper.UI.IsNew and GuildHelper.UI:IsNew(badgeAdded) then
+        local badge = Theme:Text(row, 11, "accent")
+        badge:SetPoint("LEFT", row, "LEFT", 8, 0)
+        badge.ghFormat = "[%s]"
+        Theme:SetTrans(badge, "LID_NEW", true)
+        title:SetPoint("LEFT", badge, "RIGHT", 6, 0)
+    else
+        title:SetPoint("LEFT", row, "LEFT", 8, 0)
+    end
+    title:SetPoint("RIGHT", row, "RIGHT", -126, 0)
+    title:SetJustifyH("LEFT")
+    title:SetWordWrap(false)
+    Theme:SetTrans(title, option.label)
+    row:SetScript("OnEnter", function(sel) Settings:ShowMapTooltip(sel, option) end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    return {row = row, check = popupCheck, chatCheck = chatCheck, option = not option.chatOnly and option or nil, chatOption = chatOption}
+end
+
+function Settings:FindChatOption(key)
+    if not key then return nil end
+    for _, opt in ipairs(self:GetChatOptions()) do
+        if opt.key == key then return opt end
+    end
+    if self.chatLogAllOption and self.chatLogAllOption.key == key then return self.chatLogAllOption end
+
+    return nil
 end
 
 function Settings:CreateNotificationPanel(content, anchor)
@@ -849,6 +1024,7 @@ function Settings:CreateNotificationPanel(content, anchor)
     header:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -16)
     Theme:SetTrans(header, "LID_NOTIFICATIONS", true)
     self:GetNotificationOptions()
+    self:GetChatOptions()
     self.notificationRows = {}
     local y, group = -36, nil
     if self.whatsNew then
@@ -857,18 +1033,37 @@ function Settings:CreateNotificationPanel(content, anchor)
         })
         y = y - self.MAPROW - 4
     end
-    for _, option in ipairs(self:GetNotificationLayout()) do
+    local layout = self:GetNotificationLayout()
+    local dualGroup = {}
+    for _, option in ipairs(layout) do
+        if option.chatKey or option.chatOnly then dualGroup[option.group] = true end
+    end
+    for _, option in ipairs(layout) do
         if option.group ~= group then
             group = option.group
             local sub = Theme:Text(panel, 12, "text")
             sub:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, y - 6)
             Theme:SetTrans(sub, group)
+            if dualGroup[group] then
+                local popHead = Theme:Text(panel, 11, "muted")
+                popHead:SetPoint("CENTER", panel, "TOPRIGHT", -106, y - 12)
+                Theme:SetTrans(popHead, "LID_NOTIFYPOPUPCOL")
+                local chatHead = Theme:Text(panel, 11, "muted")
+                chatHead:SetPoint("CENTER", panel, "TOPRIGHT", -42, y - 12)
+                Theme:SetTrans(chatHead, "LID_NOTIFYCHATCOL")
+            end
             y = y - 26
         end
-        local entry = self:CreateMapRow(panel, 1, option)
-        entry.row:ClearAllPoints()
-        entry.row:SetPoint("TOPLEFT", panel, "TOPLEFT", 10 + (option.indent or 0) * 20, y)
-        entry.row:SetPoint("RIGHT", panel, "RIGHT", -10, 0)
+        local entry
+        if option.chatKey or option.chatOnly then
+            local chatOpt = self:FindChatOption(option.chatKey or option.key)
+            entry = self:CreateDualNotifyRow(panel, y, option, chatOpt)
+        else
+            entry = self:CreateMapRow(panel, 1, option)
+            entry.row:ClearAllPoints()
+            entry.row:SetPoint("TOPLEFT", panel, "TOPLEFT", 10 + (option.indent or 0) * 20, y)
+            entry.row:SetPoint("RIGHT", panel, "RIGHT", -10, 0)
+        end
         y = y - self.MAPROW
         tinsert(self.notificationRows, entry)
     end
@@ -902,35 +1097,35 @@ function Settings:GetNotificationOptions()
     end
     for _, group in ipairs(Notifications.GROUPS) do
         for _, kind in ipairs(group.kinds) do
-            local option = {key = "NOTIFY" .. kind, default = true, label = "LID_NOTIFICATION" .. kind, display = true, added = Notifications.ADDED, group = group.label}
+            local option = {key = "NOTIFY" .. kind, chatKey = "CHAT" .. kind, default = false, label = "LID_NOTIFICATION" .. kind, display = true, added = Notifications.ADDED, group = group.label}
             tinsert(self.newNotificationOptions, option)
             tinsert(self.notificationOptions, option)
         end
         if group.label == "LID_GROUPFINDER" then
-            local watchOpt = {key = "NOTIFYWATCH", default = true, label = "LID_NOTIFYWATCH", desc = "LID_NOTIFYWATCHDESC", display = true, added = Notifications.MUTEADDED, group = group.label}
+            local watchOpt = {key = "NOTIFYWATCH", chatKey = "CHATWATCH", default = false, label = "LID_NOTIFYWATCH", desc = "LID_NOTIFYWATCHDESC", display = true, added = Notifications.MUTEADDED, group = group.label}
             tinsert(self.newNotificationOptions, watchOpt)
             tinsert(self.notificationOptions, watchOpt)
         end
     end
-    local reminderOpt = {key = "NOTIFYEVENTREMINDER", default = true, label = "LID_NOTIFYEVENTREMINDER", desc = "LID_NOTIFYEVENTREMINDERDESC", display = true, added = Notifications.MUTEADDED, group = "LID_EVENTS"}
+    local reminderOpt = {key = "NOTIFYEVENTREMINDER", chatKey = "CHATEVENTREMINDER", default = false, label = "LID_NOTIFYEVENTREMINDER", desc = "LID_NOTIFYEVENTREMINDERDESC", display = true, added = Notifications.MUTEADDED, group = "LID_EVENTS"}
     tinsert(self.newNotificationOptions, reminderOpt)
     tinsert(self.notificationOptions, reminderOpt)
     for _, option in ipairs(GuildHelper.Log and GuildHelper.Log:GetNotifyOptions() or {}) do
         option.group, option.indent = "LID_GUILDLOG", 1
+        option.chatKey = option.key:gsub("^NOTIFY", "CHAT")
         tinsert(self.logNotificationOptions, option)
         tinsert(self.notificationOptions, option)
     end
+    self.maxLevelNotifyRow = {key = "MAXLEVELCHAT", chatKey = "MAXLEVELCHAT", chatOnly = true, default = true, label = "LID_MAXLEVELCHAT", desc = "LID_MAXLEVELCHATDESC", display = true, added = Notifications.MUTEADDED, group = "LID_GUILDLOG", indent = 1}
     self.hcNotificationOptions = {
-        {key = "NOTIFYHCSOS", default = true, label = "LID_HCSOSNOTIFY", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"},
+        {key = "NOTIFYHCSOS", chatKey = "CHATHCSOS", default = false, label = "LID_HCSOSNOTIFY", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"},
         {key = "HCDANGERWARN", default = true, label = "LID_HCDANGEROPT", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"},
         {key = "HCDEATHPINS", default = true, label = "LID_HCDEATHPINSOPT", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"}
     }
     for _, option in ipairs(self.hcNotificationOptions) do
         tinsert(self.notificationOptions, option)
     end
-    self.logAllOption = {key = "NOTIFYLOGALL", label = "LID_NOTIFYLOGALL", display = true, added = Notifications.ADDED, group = "LID_GUILDLOG", master = true}
-    self.maxLevelChatOption = {key = "MAXLEVELCHAT", default = true, label = "LID_MAXLEVELCHAT", desc = "LID_MAXLEVELCHATDESC", display = true, added = Notifications.MUTEADDED, group = "LID_GUILDLOG"}
-    tinsert(self.notificationOptions, self.maxLevelChatOption)
+    self.logAllOption = {key = "NOTIFYLOGALL", chatKey = "CHATLOGALL", label = "LID_NOTIFYLOGALL", display = true, added = Notifications.ADDED, group = "LID_GUILDLOG", master = true}
 
     return self.notificationOptions
 end
@@ -941,10 +1136,61 @@ function Settings:GetNotificationLayout()
     for _, option in ipairs(self.holdNotificationOptions) do tinsert(list, option) end
     for _, option in ipairs(self.newNotificationOptions) do tinsert(list, option) end
     if #self.logNotificationOptions > 0 then tinsert(list, self.logAllOption) end
+    if self.maxLevelNotifyRow then tinsert(list, self.maxLevelNotifyRow) end
     for _, option in ipairs(self.logNotificationOptions) do tinsert(list, option) end
-    if self.maxLevelChatOption then tinsert(list, self.maxLevelChatOption) end
     if GuildHelper.Hardcore and GuildHelper.Hardcore:IsActive() then
         for _, option in ipairs(self.hcNotificationOptions or {}) do tinsert(list, option) end
+    end
+
+    return list
+end
+
+function Settings:GetChatOptions()
+    if self.chatOptions then return self.chatOptions end
+    local Notifications = GuildHelper.Notifications
+    self.chatOptions, self.newChatOptions, self.logChatOptions = {}, {}, {}
+    for _, group in ipairs(Notifications.GROUPS) do
+        for _, kind in ipairs(group.kinds) do
+            local option = {key = "CHAT" .. kind, default = true, label = "LID_NOTIFICATION" .. kind, display = true, added = Notifications.MUTEADDED, group = group.label}
+            tinsert(self.newChatOptions, option)
+            tinsert(self.chatOptions, option)
+        end
+        if group.label == "LID_GROUPFINDER" then
+            local watchOpt = {key = "CHATWATCH", default = true, label = "LID_NOTIFYWATCH", desc = "LID_NOTIFYWATCHDESC", display = true, added = Notifications.MUTEADDED, group = group.label}
+            tinsert(self.newChatOptions, watchOpt)
+            tinsert(self.chatOptions, watchOpt)
+        end
+    end
+    local reminderOpt = {key = "CHATEVENTREMINDER", default = true, label = "LID_NOTIFYEVENTREMINDER", desc = "LID_NOTIFYEVENTREMINDERDESC", display = true, added = Notifications.MUTEADDED, group = "LID_EVENTS"}
+    tinsert(self.newChatOptions, reminderOpt)
+    tinsert(self.chatOptions, reminderOpt)
+    self.maxLevelChatOption = {key = "MAXLEVELCHAT", default = true, label = "LID_MAXLEVELCHAT", desc = "LID_MAXLEVELCHATDESC", display = true, added = Notifications.MUTEADDED, group = "LID_GUILDLOG", indent = 1}
+    tinsert(self.logChatOptions, self.maxLevelChatOption)
+    tinsert(self.chatOptions, self.maxLevelChatOption)
+    for _, option in ipairs(GuildHelper.Log and GuildHelper.Log:GetChatOptions() or {}) do
+        option.group, option.indent = "LID_GUILDLOG", 1
+        tinsert(self.logChatOptions, option)
+        tinsert(self.chatOptions, option)
+    end
+    self.hcChatOptions = {
+        {key = "CHATHCSOS", default = true, label = "LID_HCSOSNOTIFY", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"}
+    }
+    for _, option in ipairs(self.hcChatOptions) do
+        tinsert(self.chatOptions, option)
+    end
+    self.chatLogAllOption = {key = "CHATLOGALL", label = "LID_NOTIFYLOGALL", display = true, added = Notifications.MUTEADDED, group = "LID_GUILDLOG", master = true}
+
+    return self.chatOptions
+end
+
+function Settings:GetChatLayout()
+    self:GetChatOptions()
+    local list = {}
+    for _, option in ipairs(self.newChatOptions or {}) do tinsert(list, option) end
+    if #(self.logChatOptions or {}) > 0 then tinsert(list, self.chatLogAllOption) end
+    for _, option in ipairs(self.logChatOptions or {}) do tinsert(list, option) end
+    if GuildHelper.Hardcore and GuildHelper.Hardcore:IsActive() then
+        for _, option in ipairs(self.hcChatOptions or {}) do tinsert(list, option) end
     end
 
     return list
@@ -984,7 +1230,7 @@ function Settings:GetWhatsNewSettings()
     local groups = {}
     self:GetNotificationOptions()
     for _, option in ipairs(self:GetNotificationLayout()) do
-        if option.added then
+        if option.added and not option.chatOnly then
             local key = option.key
             groups[option.group] = groups[option.group] or {settingLabel = option.group, category = top, level = 2}
             tinsert(elements, {
@@ -992,6 +1238,28 @@ function Settings:GetWhatsNewSettings()
                 added = option.added,
                 indent = option.indent,
                 category = groups[option.group],
+                checkbox = {
+                    GetChecked = function() return Settings:GetMapOption(key) end,
+                    SetChecked = function(_, value)
+                        if Settings:GetMapOption(key) ~= (value == true) then Settings:ToggleMapOption(option) end
+                    end
+                },
+                setting = {label = option.label, added = option.added}
+            })
+        end
+    end
+
+    local chatTop = {settingLabel = "LID_CHATMESSAGES", level = 1}
+    local chatGroups = {}
+    for _, option in ipairs(self:GetChatLayout()) do
+        if option.added then
+            local key = option.key
+            chatGroups[option.group] = chatGroups[option.group] or {settingLabel = option.group, category = chatTop, level = 2}
+            tinsert(elements, {
+                settingLabel = option.label,
+                added = option.added,
+                indent = option.indent,
+                category = chatGroups[option.group],
                 checkbox = {
                     GetChecked = function() return Settings:GetMapOption(key) end,
                     SetChecked = function(_, value)
@@ -1042,6 +1310,15 @@ function Settings:ToggleLogNotifications()
         if not self:GetMapOption(option.key) then enable = true end
     end
     for _, option in ipairs(self.logNotificationOptions or {}) do GuildHelper:SetConfig(option.key, enable) end
+    self:UpdateMap()
+end
+
+function Settings:ToggleChatLogNotifications()
+    local enable = false
+    for _, option in ipairs(self.logChatOptions or {}) do
+        if not self:GetMapOption(option.key) then enable = true end
+    end
+    for _, option in ipairs(self.logChatOptions or {}) do GuildHelper:SetConfig(option.key, enable) end
     self:UpdateMap()
 end
 
@@ -1101,6 +1378,7 @@ function Settings:Build(content)
     self:CreateDiscordPanel(body, panel)
     self:CreateTabsPanel(body, panel)
     local notifications = self:CreateNotificationPanel(body, panel)
+    self:CreateCongratsPanel(body, notifications)
     self.body = body
     self.notificationPanel = notifications
     self:UpdateBodyHeight()
@@ -1211,6 +1489,8 @@ Window:OnRebuild(function()
     Settings.mapPanel = nil
     Settings.tabsPanel = nil
     Settings.tabRows = nil
+    Settings.congratsPanel = nil
+    Settings.congratsRows = nil
     Settings.body = nil
     Settings.notificationPanel = nil
 end)

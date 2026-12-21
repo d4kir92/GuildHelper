@@ -152,7 +152,18 @@ function Log:GetNotifyOptions()
     local list = {}
     for _, filter in ipairs(self.FILTERS) do
         if not filter.available or filter.available() then
-            tinsert(list, {key = "NOTIFYLOG" .. strupper(filter.key), default = true, label = filter.label, display = true, added = GuildHelper.Notifications.ADDED})
+            tinsert(list, {key = "NOTIFYLOG" .. strupper(filter.key), default = false, label = filter.label, display = true, added = GuildHelper.Notifications.ADDED})
+        end
+    end
+
+    return list
+end
+
+function Log:GetChatOptions()
+    local list = {}
+    for _, filter in ipairs(self.FILTERS) do
+        if not filter.available or filter.available() then
+            tinsert(list, {key = "CHATLOG" .. strupper(filter.key), default = true, label = filter.label, display = true, added = GuildHelper.Notifications.MUTEADDED})
         end
     end
 
@@ -163,8 +174,13 @@ function Log:Notify(entry)
     local definition = self.types[entry.kind]
     local Notifications = GuildHelper.Notifications
     if not definition or not entry.exact or not Notifications or entry.time < Notifications.started or entry.time < self:Now() - 600 then return end
-    local setting = "NOTIFYLOG" .. strupper(definition.filter or entry.kind)
-    if not Notifications:IsEnabled(setting) then return end
+    local suffix = strupper(definition.filter or entry.kind)
+    local setting = "NOTIFYLOG" .. suffix
+    local chatSetting = "CHATLOG" .. suffix
+    local popupOn = Notifications:IsEnabled(setting)
+    local skipMax = entry.kind == "level" and entry.value == self:GetMaxLevel()
+    local chatOn = not skipMax and Notifications:IsChatEnabled(chatSetting)
+    if not popupOn and not chatOn then return end
     if not definition.group and Groups:IsSelfName(entry.name) then return end
     local seenKey = "log:" .. entry.kind .. ":" .. tostring(entry.value) .. ":" .. (definition.group and tostring(entry.run or entry.time) or entry.name)
     if Notifications.seen[seenKey] then return end
@@ -182,7 +198,9 @@ function Log:Notify(entry)
             table.sort(list, function(a, b) return a.time > b.time end)
             view = self:MergeClears(list)[1] or entry
         end
-        Notifications:LogEntry(self:FormatEntry(view), setting, self:CongratsText(view))
+        local text = self:FormatEntry(view)
+        if chatOn then Notifications:PrintChat(chatSetting, text) end
+        if popupOn then Notifications:LogEntry(text, setting, self:CongratsText(view)) end
     end)
 end
 
@@ -668,33 +686,107 @@ function Log:OnAchievement(id)
     self:Send("legacy", id, stamp)
 end
 
+Log.CONGRATSOPTIONS = {
+    {key = "level", label = "LID_LOGFILTERLEVEL", trans = "LID_LOGLEVELCONGRATS", tokens = {"{level}", "{name}"}},
+    {key = "profession", label = "LID_LOGFILTERPROF", trans = "LID_LOGPROFCONGRATS", tokens = {"{skill}", "{profession}", "{name}"}, available = function() return Log:GetProfessionCap() ~= nil end},
+    {key = "promote", label = "LID_LOGCONGRATSPROMOTE", trans = "LID_LOGPROMOTECONGRATS", tokens = {"{rank}", "{name}"}},
+    {key = "legacy", label = "LID_LOGFILTERLEGACY", trans = "LID_LOGLEGACYCONGRATS", tokens = {"{achievement}", "{name}"}, available = function() return GuildHelper:IsForever() end},
+    {key = "dungeon", label = "LID_LOGFILTERDUNGEON", trans = "LID_LOGCLEARCONGRATS", tokens = {"{instance}", "{name}"}},
+    {key = "raid", label = "LID_LOGFILTERRAID", trans = "LID_LOGCLEARCONGRATS", tokens = {"{instance}", "{name}"}},
+    {key = "cleargroup", label = "LID_LOGCONGRATSGROUP", trans = "LID_LOGCLEARCONGRATSGROUP", tokens = {"{instance}"}},
+}
+
+function Log:GetCongratsOption(key)
+    for _, option in ipairs(self.CONGRATSOPTIONS) do
+        if option.key == key then return option end
+    end
+
+    return nil
+end
+
+function Log:GetCongratsOptions()
+    local list = {}
+    for _, option in ipairs(self.CONGRATSOPTIONS) do
+        if not option.available or option.available() then tinsert(list, option) end
+    end
+
+    return list
+end
+
+function Log:GetDefaultCongratsTemplate(key)
+    local option = type(key) == "table" and key or self:GetCongratsOption(key)
+    if not option then return "" end
+    local text = GuildHelper:Trans(option.trans)
+    local idx = 0
+
+    return (text:gsub("%%[ds]", function()
+        idx = idx + 1
+
+        return option.tokens[idx] or ""
+    end))
+end
+
+function Log:GetCustomCongratsTemplate(key)
+    local raw = GuildHelper:GetConfig("CONGRATS_" .. strupper(key), "")
+    if type(raw) ~= "string" then return "" end
+
+    return strtrim(raw)
+end
+
+function Log:SetCustomCongratsTemplate(key, text)
+    local clean = Groups:CleanText(text or "", 200)
+    GuildHelper:SetConfig("CONGRATS_" .. strupper(key), clean)
+end
+
+function Log:GetActiveCongratsTemplate(key)
+    local custom = self:GetCustomCongratsTemplate(key)
+    if custom ~= "" then return custom end
+
+    return self:GetDefaultCongratsTemplate(key)
+end
+
+function Log:RenderCongratsTemplate(template, vars, trimField)
+    if type(template) ~= "string" or template == "" then return nil end
+    local function fill(values)
+        return (template:gsub("{(%a+)}", function(name)
+            local value = values[strlower(name)]
+            if value ~= nil then return tostring(value) end
+
+            return "{" .. name .. "}"
+        end))
+    end
+    local text = fill(vars)
+    if #text <= 255 then return text end
+    if trimField and vars[trimField] then
+        local copy = {}
+        for k, v in pairs(vars) do copy[k] = v end
+        copy[trimField] = ""
+        local base = fill(copy)
+        local room = max(0, 255 - #base)
+        if room > 0 then
+            copy[trimField] = Groups:CleanText(tostring(vars[trimField]), room)
+            text = fill(copy)
+            if #text <= 255 then return text end
+        end
+    end
+
+    return Groups:CleanText(text, 255)
+end
+
 function Log:ClearCongratsText(entry)
     local instance = Groups:CleanText(self:ClearName(entry) or "", 120)
     if instance == "" then return nil end
     if entry.members and #entry.members > 1 then
-        local text = format(GuildHelper:Trans("LID_LOGCLEARCONGRATSGROUP"), instance)
-        if #text <= 255 then return text end
-        local base = format(GuildHelper:Trans("LID_LOGCLEARCONGRATSGROUP"), "")
-        local room = max(0, 255 - #base)
-        if room > 0 then return format(GuildHelper:Trans("LID_LOGCLEARCONGRATSGROUP"), Groups:CleanText(instance, room)) end
-
-        return nil
+        return self:RenderCongratsTemplate(self:GetActiveCongratsTemplate("cleargroup"), {instance = instance}, "instance")
     end
     local member = entry.members and entry.members[1] or entry
     local player = Groups:CleanText(member.display or strsplit("-", member.full or member.name or ""), 64)
     if player == "" then
-        local text = format(GuildHelper:Trans("LID_LOGCLEARCONGRATSGROUP"), instance)
-        if #text <= 255 then return text end
-
-        return nil
+        return self:RenderCongratsTemplate(self:GetActiveCongratsTemplate("cleargroup"), {instance = instance}, "instance")
     end
-    local text = format(GuildHelper:Trans("LID_LOGCLEARCONGRATS"), instance, player)
-    if #text <= 255 then return text end
-    local base = format(GuildHelper:Trans("LID_LOGCLEARCONGRATS"), "", player)
-    local room = max(0, 255 - #base)
-    if room > 0 then return format(GuildHelper:Trans("LID_LOGCLEARCONGRATS"), Groups:CleanText(instance, room), player) end
+    local key = entry.kind == "raid" and "raid" or "dungeon"
 
-    return nil
+    return self:RenderCongratsTemplate(self:GetActiveCongratsTemplate(key), {instance = instance, name = player}, "instance")
 end
 
 function Log:CongratsText(entry)
@@ -706,27 +798,21 @@ function Log:CongratsText(entry)
     if entry.kind == "level" then
         local level = tonumber(entry.value)
         if not level or level <= 0 then return nil end
-        local text = format(GuildHelper:Trans("LID_LOGLEVELCONGRATS"), level, player)
-        if #text <= 255 then return text end
 
-        return nil
+        return self:RenderCongratsTemplate(self:GetActiveCongratsTemplate("level"), {level = level, name = player})
     end
     if entry.kind == "profession" then
         local prof = Groups:CleanText(Sync:GetProfessionName(entry.value, "") or "", 80)
         local cap = self:GetProfessionCap()
         if prof == "" or not cap then return nil end
-        local text = format(GuildHelper:Trans("LID_LOGPROFCONGRATS"), cap, prof, player)
-        if #text <= 255 then return text end
 
-        return nil
+        return self:RenderCongratsTemplate(self:GetActiveCongratsTemplate("profession"), {skill = cap, profession = prof, name = player}, "profession")
     end
     if entry.kind == "promote" then
         local rank = Groups:CleanText(entry.rank or "", 80)
         if rank == "" then return nil end
-        local text = format(GuildHelper:Trans("LID_LOGPROMOTECONGRATS"), rank, player)
-        if #text <= 255 then return text end
 
-        return nil
+        return self:RenderCongratsTemplate(self:GetActiveCongratsTemplate("promote"), {rank = rank, name = player}, "rank")
     end
     if entry.kind ~= "legacy" then return nil end
     local title, link
@@ -738,16 +824,16 @@ function Log:CongratsText(entry)
         local okLink, value = pcall(GetAchievementLink, entry.value)
         if okLink and type(value) == "string" and value ~= "" then link = value end
     end
+    local template = self:GetActiveCongratsTemplate("legacy")
     if link then
-        local text = format(GuildHelper:Trans("LID_LOGLEGACYCONGRATS"), link, player)
-        if #text <= 255 then return text end
+        local text = self:RenderCongratsTemplate(template, {achievement = link, name = player})
+        if text and #text <= 255 and text:find(link, 1, true) then return text end
     end
     if title then
-        local text = format(GuildHelper:Trans("LID_LOGLEGACYCONGRATS"), title, player)
-        if #text <= 255 then return text end
-        local base = format(GuildHelper:Trans("LID_LOGLEGACYCONGRATS"), "", player)
-        local room = max(0, 255 - #base)
-        if room > 0 then return format(GuildHelper:Trans("LID_LOGLEGACYCONGRATS"), Groups:CleanText(title, room), player) end
+        return self:RenderCongratsTemplate(template, {achievement = title, name = player}, "achievement")
+    end
+    if self:GetCustomCongratsTemplate("legacy") ~= "" then
+        return self:RenderCongratsTemplate(template, {achievement = "", name = player})
     end
     local fallback = format(GuildHelper:Trans("LID_LOGLEGACYCONGRATSGENERIC"), player)
     if #fallback <= 255 then return fallback end

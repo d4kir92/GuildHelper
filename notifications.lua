@@ -7,7 +7,26 @@ Notifications.HOLDADDED = "2026-11-27"
 Notifications.MUTEADDED = "2026-12-21"
 Notifications.HOLDKINDS = {"PVP", "PARTY", "RAID"}
 Notifications.HOLDTYPES = {pvp = "PVP", arena = "PVP", party = "PARTY", raid = "RAID"}
+Notifications.LEGACY_POPUP_KEYS = {
+    "NOTIFYNEWLIVE", "NOTIFYNEWPLANNED", "NOTIFYAPPLICATION", "NOTIFYWATCH",
+    "NOTIFYNEWIDEA", "NOTIFYNEWBUG", "NOTIFYREQUESTCOMMENT", "NOTIFYEVENTREMINDER",
+    "NOTIFYLOGLEVEL", "NOTIFYLOGJOIN", "NOTIFYLOGLEAVE", "NOTIFYLOGRANK",
+    "NOTIFYLOGPROFESSION", "NOTIFYLOGLEGACY", "NOTIFYLOGDUNGEON", "NOTIFYLOGRAID",
+    "NOTIFYLOGDEATH", "NOTIFYHCSOS"
+}
 GuildHelper.Notifications = Notifications
+
+function Notifications:MigrateDefaults()
+    GHTABPC = GHTABPC or {}
+    if GHTABPC.NOTIFYDEFAULTV2 then return end
+    local isExisting = next(GHTABPC) ~= nil
+    if isExisting then
+        for _, key in ipairs(self.LEGACY_POPUP_KEYS) do
+            if GHTABPC[key] == nil then GHTABPC[key] = true end
+        end
+    end
+    GHTABPC.NOTIFYDEFAULTV2 = true
+end
 
 function Notifications:GetDisplayTime()
     return (self.pauseStart or GetTime()) - (self.pauseDuration or 0)
@@ -171,7 +190,29 @@ function Notifications:Dismiss()
 end
 
 function Notifications:IsEnabled(setting)
+    if type(setting) ~= "string" then return false end
+    local default = strsub(setting, 1, 10) == "NOTIFYHOLD"
+
+    return GuildHelper:GetConfig(setting, default) == true
+end
+
+function Notifications:IsChatEnabled(setting)
+    if type(setting) ~= "string" then return false end
+
     return GuildHelper:GetConfig(setting, true) == true
+end
+
+function Notifications:PrintChat(setting, text)
+    if not self:IsChatEnabled(setting) or type(text) ~= "string" or text == "" then return false end
+    local clean = text:gsub("\n", " — ")
+    local line = format("|cffffff00[GuildHelper]|r %s", clean)
+    if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+        DEFAULT_CHAT_FRAME:AddMessage(line, 1, 1, 0)
+    else
+        print(line)
+    end
+
+    return true
 end
 
 function Notifications:IsMutedAll()
@@ -299,6 +340,10 @@ end
 function Notifications:Application(id, applicant, author)
     local guild = GuildHelper.Sync:GetGuildKey()
     if not guild then return end
+    local entry = GuildHelper.Groups and GuildHelper.Groups:Find(id)
+    local activity = entry and GuildHelper.Groups:GetActivityName(entry) or ""
+    local who = author or applicant or "?"
+    self:PrintChat("CHATAPPLICATION", format("%s: %s%s", GuildHelper:Trans("LID_NOTIFICATIONAPPLICATION"), who, activity ~= "" and (" — " .. activity) or ""))
     if not self:IsEnabled("NOTIFYAPPLICATION") then return end
     self:Enqueue({id = id, guild = guild, applicant = applicant, author = author, setting = "NOTIFYAPPLICATION", queued = self:GetDisplayTime()})
 end
@@ -310,6 +355,17 @@ function Notifications:NewEntry(id, owner, created, category, group)
     local key = guild .. ":" .. category .. ":" .. id
     if self.seen[key] then return end
     self.seen[key] = true
+    local label = ""
+    if group then
+        local entry = GuildHelper.Groups and GuildHelper.Groups:Find(id)
+        label = entry and GuildHelper.Groups:GetActivityName(entry) or ""
+    else
+        local entry = GuildHelper.Feedback and GuildHelper.Feedback:Find(id)
+        label = entry and entry.title or ""
+    end
+    if label ~= "" then
+        self:PrintChat("CHAT" .. category, format("%s: %s", GuildHelper:Trans("LID_NOTIFICATION" .. category), label))
+    end
     if not self:IsEnabled("NOTIFY" .. category) then return end
     self:Enqueue({id = id, guild = guild, category = category, setting = "NOTIFY" .. category, group = group, queued = self:GetDisplayTime()})
 end
@@ -328,10 +384,14 @@ end
 
 function Notifications:RequestComment(comment)
     local guild = GuildHelper.Sync:GetGuildKey()
-    if not guild or not self:IsEnabled("NOTIFYREQUESTCOMMENT") then return end
+    if not guild then return end
     local key = guild .. ":request:" .. comment.cid
     if self.seen[key] then return end
     self.seen[key] = true
+    local req = GuildHelper.Requests and GuildHelper.Requests:Get(comment.id)
+    local title = req and req.row and req.row.title or ""
+    self:PrintChat("CHATREQUESTCOMMENT", format("%s: %s", GuildHelper:Trans("LID_NOTIFICATIONREQUESTCOMMENT"), format(GuildHelper:Trans("LID_NOTIFICATIONCOMMENTTEXT"), comment.name or "?", title)))
+    if not self:IsEnabled("NOTIFYREQUESTCOMMENT") then return end
     self:Enqueue({request = comment.id, cid = comment.cid, author = comment.name, guild = guild, setting = "NOTIFYREQUESTCOMMENT", queued = self:GetDisplayTime()})
 end
 
@@ -355,6 +415,9 @@ end
 function Notifications:HardcoreAlert(title, text, setting, sosSender)
     local guild = GuildHelper.Sync:GetGuildKey()
     if not guild or type(title) ~= "string" or type(text) ~= "string" then return end
+    if setting == "NOTIFYHCSOS" then
+        self:PrintChat("CHATHCSOS", format("%s: %s", title, text))
+    end
     if setting and not self:IsEnabled(setting) then return end
     self:Enqueue({hcTitle = title, hcText = text, setting = setting, sosSender = sosSender, guild = guild, queued = self:GetDisplayTime()})
 end
@@ -362,6 +425,7 @@ end
 function Notifications:EventReminder(event, minutes)
     local guild = GuildHelper.Sync:GetGuildKey()
     if not guild or not event or not event.id then return end
+    self:PrintChat("CHATEVENTREMINDER", format("%s: %s", GuildHelper:Trans("LID_EVENTREMINDERTITLE"), format(GuildHelper:Trans("LID_EVENTREMINDERTEXT"), event.title or "", minutes or 15)))
     if not self:IsEnabled("NOTIFYEVENTREMINDER") then return end
     self:Enqueue({
         eventReminder = event.id,
@@ -376,10 +440,12 @@ end
 function Notifications:WatchedGroup(entry)
     local guild = GuildHelper.Sync:GetGuildKey()
     if not guild or not entry or not entry.key then return end
+    local title = GuildHelper.Groups:GetActivityName(entry)
+    self:PrintChat("CHATWATCH", format("%s: %s%s", GuildHelper:Trans("LID_GROUPWATCHTITLE"), title, entry.name and entry.name ~= "" and (" (" .. entry.name .. ")") or ""))
     if not self:IsEnabled("NOTIFYWATCH") then return end
     self:Enqueue({
         watchGroup = entry.key,
-        watchTitle = GuildHelper.Groups:GetActivityName(entry),
+        watchTitle = title,
         watchAuthor = entry.name or "",
         setting = "NOTIFYWATCH",
         guild = guild,
