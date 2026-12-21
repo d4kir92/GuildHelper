@@ -610,6 +610,164 @@ function Settings:CreateDiscordPanel(content, anchor)
     return panel
 end
 
+function Settings:CreateTabArrow(parent, iconName, onClick)
+    local btn = CreateFrame("Button", nil, parent)
+    btn:SetSize(22, 22)
+    btn.bg = Theme:Panel(btn, "control", "border", 5)
+    btn.icon = Theme:Icon(btn, iconName, 11, "text")
+    btn.icon:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    btn:SetScript("OnEnter", function(sel)
+        if sel:IsEnabled() then Theme:SetKey(sel.bg, "hover") end
+    end)
+    btn:SetScript("OnLeave", function(sel) Theme:SetKey(sel.bg, "control") end)
+    btn:SetScript("OnClick", onClick)
+
+    return btn
+end
+
+function Settings:CreateTabsPanel(content, anchor)
+    local panel = CreateFrame("Frame", nil, content)
+    if self.discordPanel then
+        panel:SetPoint("TOPLEFT", self.discordPanel, "BOTTOMLEFT", 0, -16)
+    elseif self.invitePanel then
+        panel:SetPoint("TOPLEFT", self.invitePanel, "BOTTOMLEFT", 0, -16)
+    elseif self.mapPanel then
+        panel:SetPoint("TOPLEFT", self.mapPanel, "BOTTOMLEFT", 0, -16)
+    else
+        panel:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 16, 0)
+    end
+
+    local count = #Window.NAV
+    panel:SetSize(self.MAPWIDTH, 76 + count * self.MAPROW + 12)
+    Theme:Panel(panel, "panel", "border", 9)
+    local header = Theme:Text(panel, 11, "muted")
+    header:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -14)
+    Theme:SetTrans(header, "LID_SETTINGSTABS", true)
+
+    local btnW = floor((self.MAPWIDTH - 48) / 3)
+    local allBtn = Members:CreateButton(panel, "LID_TABPRESETALL")
+    allBtn:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -36)
+    allBtn:SetSize(btnW, 26)
+    allBtn:SetScript("OnClick", function()
+        Window:ApplyTabPreset("all")
+        Settings:UpdateTabs()
+    end)
+
+    local groupsBtn = Members:CreateButton(panel, "LID_TABPRESETGROUPS")
+    groupsBtn:SetPoint("LEFT", allBtn, "RIGHT", 6, 0)
+    groupsBtn:SetSize(btnW, 26)
+    groupsBtn:SetScript("OnClick", function()
+        Window:ApplyTabPreset("groups")
+        Settings:UpdateTabs()
+    end)
+
+    local resetBtn = Members:CreateButton(panel, "LID_TABPRESETRESET")
+    resetBtn:SetPoint("LEFT", groupsBtn, "RIGHT", 6, 0)
+    resetBtn:SetSize(self.MAPWIDTH - 36 - btnW * 2 - 12, 26)
+    resetBtn:SetScript("OnClick", function()
+        Window:ApplyTabPreset("reset")
+        Settings:UpdateTabs()
+    end)
+
+    self.tabRows = {}
+    for index = 1, count do
+        local row = CreateFrame("Button", nil, panel)
+        row:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -72 - (index - 1) * self.MAPROW)
+        row:SetPoint("RIGHT", panel, "RIGHT", -10, 0)
+        row:SetHeight(self.MAPROW)
+        local check = self:CreateCheck(row)
+        check:SetPoint("LEFT", row, "LEFT", 6, 0)
+        local icon = row:CreateTexture(nil, "ARTWORK")
+        icon:SetSize(16, 16)
+        icon:SetPoint("LEFT", row, "LEFT", 34, 0)
+        local down = self:CreateTabArrow(row, "arrowdown", function()
+            if row.tabKey and Window:MoveTab(row.tabKey, 1) then Settings:UpdateTabs() end
+        end)
+        down:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        local up = self:CreateTabArrow(row, "arrowup", function()
+            if row.tabKey and Window:MoveTab(row.tabKey, -1) then Settings:UpdateTabs() end
+        end)
+        up:SetPoint("RIGHT", down, "LEFT", -4, 0)
+        local title = Theme:Text(row, 13, "text")
+        title:SetPoint("LEFT", icon, "RIGHT", 8, 0)
+        title:SetPoint("RIGHT", up, "LEFT", -6, 0)
+        title:SetJustifyH("LEFT")
+        local function toggle()
+            if row.tabKey and Window:CanHideTab(row.tabKey) then
+                Window:SetTabHidden(row.tabKey, not Window:IsTabHidden(row.tabKey))
+                Settings:UpdateTabs()
+            end
+        end
+        row:SetScript("OnClick", toggle)
+        check:SetScript("OnClick", toggle)
+        tinsert(self.tabRows, {row = row, check = check, icon = icon, title = title, up = up, down = down})
+    end
+
+    self.tabsPanel = panel
+
+    return panel
+end
+
+function Settings:UpdateBodyHeight()
+    if not self.body then return end
+    local rightHeight = 0
+    if self.mapPanel then rightHeight = rightHeight + self.mapPanel:GetHeight() + 16 end
+    if self.invitePanel then rightHeight = rightHeight + self.invitePanel:GetHeight() + 16 end
+    if self.discordPanel then rightHeight = rightHeight + self.discordPanel:GetHeight() + 16 end
+    if self.tabsPanel then rightHeight = rightHeight + self.tabsPanel:GetHeight() + 16 end
+    local leftHeight = self.notificationPanel and (330 + 16 + self.notificationPanel:GetHeight() + 16) or 630
+    self.body:SetHeight(max(630, leftHeight, rightHeight))
+end
+
+function Settings:UpdateTabs()
+    if not self.tabRows then return end
+    local available = {}
+    for _, key in ipairs(Window:GetTabOrder()) do
+        if Window:IsNavAvailable(key) then tinsert(available, key) end
+    end
+    local firstMovable, lastMovable = nil, nil
+    for index, key in ipairs(available) do
+        if Window:CanMoveTab(key) then
+            firstMovable = firstMovable or index
+            lastMovable = index
+        end
+    end
+    for index, entry in ipairs(self.tabRows) do
+        local key = available[index]
+        if key then
+            entry.row.tabKey = key
+            entry.row:Show()
+            entry.icon:SetTexture("Interface\\Icons\\" .. (Window.NAVICONS[key] or "INV_Misc_QuestionMark"))
+            Theme:SetTrans(entry.title, Window:GetNavLabel(key))
+            local canHide = Window:CanHideTab(key)
+            local hidden = Window:IsTabHidden(key)
+            entry.check:SetChecked(not hidden)
+            entry.check:SetEnabled(canHide)
+            entry.check:SetAlpha(canHide and 1 or 0.45)
+            entry.title:SetAlpha(canHide and (hidden and 0.5 or 1) or 0.75)
+            entry.icon:SetAlpha(hidden and 0.45 or 1)
+            local movable = Window:CanMoveTab(key)
+            entry.up:SetShown(movable)
+            entry.down:SetShown(movable)
+            if movable then
+                local canUp = firstMovable ~= nil and index > firstMovable
+                local canDown = lastMovable ~= nil and index < lastMovable
+                entry.up:SetEnabled(canUp)
+                entry.up:SetAlpha(canUp and 1 or 0.25)
+                entry.down:SetEnabled(canDown)
+                entry.down:SetAlpha(canDown and 1 or 0.25)
+            end
+        else
+            entry.row.tabKey = nil
+            entry.row:Hide()
+        end
+    end
+    if self.tabsPanel then
+        self.tabsPanel:SetHeight(76 + #available * self.MAPROW + 12)
+        self:UpdateBodyHeight()
+    end
+end
+
 function Settings:UpdateMap()
     for _, rows in ipairs({self.mapRows or {}, self.inviteRows or {}, self.displayRows or {}, self.notificationRows or {}}) do
         for _, entry in ipairs(rows) do
@@ -679,6 +837,7 @@ function Settings:Update()
     self:SetPill(self.designPill, Members:GetOptionLabel(self:GetDesignOptions(), GuildHelper:GetDesign()))
     self:UpdateWindowKey()
     self:UpdateMap()
+    self:UpdateTabs()
 end
 
 function Settings:CreateNotificationPanel(content, anchor)
@@ -747,7 +906,15 @@ function Settings:GetNotificationOptions()
             tinsert(self.newNotificationOptions, option)
             tinsert(self.notificationOptions, option)
         end
+        if group.label == "LID_GROUPFINDER" then
+            local watchOpt = {key = "NOTIFYWATCH", default = true, label = "LID_NOTIFYWATCH", desc = "LID_NOTIFYWATCHDESC", display = true, added = Notifications.MUTEADDED, group = group.label}
+            tinsert(self.newNotificationOptions, watchOpt)
+            tinsert(self.notificationOptions, watchOpt)
+        end
     end
+    local reminderOpt = {key = "NOTIFYEVENTREMINDER", default = true, label = "LID_NOTIFYEVENTREMINDER", desc = "LID_NOTIFYEVENTREMINDERDESC", display = true, added = Notifications.MUTEADDED, group = "LID_EVENTS"}
+    tinsert(self.newNotificationOptions, reminderOpt)
+    tinsert(self.notificationOptions, reminderOpt)
     for _, option in ipairs(GuildHelper.Log and GuildHelper.Log:GetNotifyOptions() or {}) do
         option.group, option.indent = "LID_GUILDLOG", 1
         tinsert(self.logNotificationOptions, option)
@@ -762,6 +929,8 @@ function Settings:GetNotificationOptions()
         tinsert(self.notificationOptions, option)
     end
     self.logAllOption = {key = "NOTIFYLOGALL", label = "LID_NOTIFYLOGALL", display = true, added = Notifications.ADDED, group = "LID_GUILDLOG", master = true}
+    self.maxLevelChatOption = {key = "MAXLEVELCHAT", default = true, label = "LID_MAXLEVELCHAT", desc = "LID_MAXLEVELCHATDESC", display = true, added = Notifications.MUTEADDED, group = "LID_GUILDLOG"}
+    tinsert(self.notificationOptions, self.maxLevelChatOption)
 
     return self.notificationOptions
 end
@@ -773,6 +942,7 @@ function Settings:GetNotificationLayout()
     for _, option in ipairs(self.newNotificationOptions) do tinsert(list, option) end
     if #self.logNotificationOptions > 0 then tinsert(list, self.logAllOption) end
     for _, option in ipairs(self.logNotificationOptions) do tinsert(list, option) end
+    if self.maxLevelChatOption then tinsert(list, self.maxLevelChatOption) end
     if GuildHelper.Hardcore and GuildHelper.Hardcore:IsActive() then
         for _, option in ipairs(self.hcNotificationOptions or {}) do tinsert(list, option) end
     end
@@ -839,6 +1009,12 @@ function Settings:GetWhatsNewSettings()
         tinsert(elements, {
             settingLabel = "LID_GUILDLINKSWHATSNEW",
             whatsNew = "LID_GUILDLINKSWHATSNEWDESC",
+            added = "2026-12-21",
+            category = officerCat,
+        })
+        tinsert(elements, {
+            settingLabel = "LID_GUILDCOMMWHATSNEW",
+            whatsNew = "LID_GUILDCOMMWHATSNEWDESC",
             added = "2026-12-21",
             category = officerCat,
         })
@@ -923,12 +1099,11 @@ function Settings:Build(content)
     self:CreateMapPanel(body, panel)
     self:CreateInvitePanel(body, panel)
     self:CreateDiscordPanel(body, panel)
+    self:CreateTabsPanel(body, panel)
     local notifications = self:CreateNotificationPanel(body, panel)
-    local rightHeight = 0
-    if self.mapPanel then rightHeight = rightHeight + self.mapPanel:GetHeight() + 16 end
-    if self.invitePanel then rightHeight = rightHeight + self.invitePanel:GetHeight() + 16 end
-    if self.discordPanel then rightHeight = rightHeight + self.discordPanel:GetHeight() + 16 end
-    body:SetHeight(max(630, 330 + 16 + notifications:GetHeight() + 16, rightHeight))
+    self.body = body
+    self.notificationPanel = notifications
+    self:UpdateBodyHeight()
     if not self.hooked then
         self.hooked = true
         Theme:OnRefresh(function() Settings:Update() end)
@@ -1034,6 +1209,10 @@ Window:OnRebuild(function()
     Settings.mainCheck = nil
     Settings.langPill = nil
     Settings.mapPanel = nil
+    Settings.tabsPanel = nil
+    Settings.tabRows = nil
+    Settings.body = nil
+    Settings.notificationPanel = nil
 end)
 
 Window:SetPageBuilder("settings", function(content) Settings:Build(content) end)

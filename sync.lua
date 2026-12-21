@@ -16,7 +16,7 @@ Sync.stats = {}
 Sync.pump = CreateFrame("Frame")
 Sync.pumpTimer = false
 Sync.EMPTYPROFS = {}
-Sync.GUILDTABLES = {"MEMBERDATA", "FEEDBACK", "ORDERS", "REQUESTS", "REQUESTSEEN", "EVENTS", "GROUPS", "BRIDGE", "BRIDGEDATA", "MAINS", "ONLINEHISTORY", "ACCOUNTCHARS", "RAIDHISTORY"}
+Sync.GUILDTABLES = {"MEMBERDATA", "FEEDBACK", "ORDERS", "REQUESTS", "REQUESTSEEN", "EVENTS", "GROUPS", "BRIDGE", "BRIDGEDATA", "MAINS", "ONLINEHISTORY", "ACCOUNTCHARS", "RAIDHISTORY", "RAIDLOOT", "POLLS"}
 Sync.CHARTABLES = {"FEEDBACKUNREAD", "GROUPSVIEWED", "BANK"}
 Sync.migrated = {}
 Sync.guildKeyCache = {}
@@ -699,7 +699,7 @@ function Sync:DropTarget(prefix, target)
     return dropped
 end
 
-Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", HC = "hardcore", BR = "bridge", GR = "bridge", GS = "bridge", GSL = "bridge", GSC = "bridge", F = "groups"}
+Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", RL = "raidloot", HC = "hardcore", PL = "polls", SQ = "groups", BR = "bridge", GR = "bridge", GS = "bridge", GSL = "bridge", GSC = "bridge", F = "groups"}
 Sync.CATEGORYKINDS = {I = "info", S = "specs", T = "specs", M = "specs", A = "account", R = "avatar", V = "version", L = "layer", H = "history", P = "recipes", Q = "query", O = "orders"}
 function Sync:GetCategory(prefix, message)
     local map = GuildHelper.GuildMap
@@ -897,8 +897,23 @@ function Sync:OnMessage(message, channel, sender)
 
         return
     end
+    if strsub(message, 1, 3) == "RL~" and GuildHelper.RaidLoot then
+        GuildHelper.RaidLoot:OnMessage(message, sender)
+
+        return
+    end
     if strsub(message, 1, 3) == "HC~" and GuildHelper.Hardcore then
         GuildHelper.Hardcore:OnMessage(message, sender)
+
+        return
+    end
+    if strsub(message, 1, 3) == "PL~" and GuildHelper.Polls then
+        GuildHelper.Polls:OnMessage(message, sender)
+
+        return
+    end
+    if strsub(message, 1, 3) == "SQ~" and GuildHelper.Groups then
+        GuildHelper.Groups:OnSharedQuests(message, sender)
 
         return
     end

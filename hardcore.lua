@@ -197,31 +197,27 @@ end
 
 function Hardcore:GetSelfFoundIcon()
     if self.sfIconCache then return self.sfIconCache end
+    local tex
     if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
         local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, self.SELFFOUND_SPELL)
         if ok and GuildHelper:CanAccessValue(aura) and type(aura) == "table" and GuildHelper:CanAccessValue(aura.icon) and aura.icon then
-            self.sfIconCache = aura.icon
-
-            return aura.icon
+            tex = aura.icon
         end
     end
-    if C_Spell and C_Spell.GetSpellTexture then
-        local ok, tex = pcall(C_Spell.GetSpellTexture, self.SELFFOUND_SPELL)
-        if ok and GuildHelper:CanAccessValue(tex) and tex then
-            self.sfIconCache = tex
+    if not tex and C_Spell and C_Spell.GetSpellTexture then
+        local ok, found = pcall(C_Spell.GetSpellTexture, self.SELFFOUND_SPELL)
+        if ok and GuildHelper:CanAccessValue(found) and found then tex = found end
+    elseif not tex and GetSpellTexture then
+        local ok, found = pcall(GetSpellTexture, self.SELFFOUND_SPELL)
+        if ok and GuildHelper:CanAccessValue(found) and found then tex = found end
+    end
+    if tex and tex ~= 0 then
+        self.sfIconCache = tex
 
-            return tex
-        end
-    elseif GetSpellTexture then
-        local ok, tex = pcall(GetSpellTexture, self.SELFFOUND_SPELL)
-        if ok and GuildHelper:CanAccessValue(tex) and tex then
-            self.sfIconCache = tex
-
-            return tex
-        end
+        return tex
     end
 
-    return self.SELFFOUND_FALLBACK_ICON
+    return 5588107
 end
 
 function Hardcore:SelfFoundIconString(size)

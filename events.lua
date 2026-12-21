@@ -3,9 +3,12 @@ local Events = {
     roles = {TANK = "LID_ROLETANK", HEALER = "LID_ROLEHEALER", DAMAGER = "LID_ROLEDAMAGER"},
     statuses = {A = "LID_EVENT_ACCEPT", T = "LID_EVENT_TENTATIVE", D = "LID_EVENT_DECLINE"},
     responded = {A = "LID_EVENT_ACCEPTED", T = "LID_EVENT_TENTATIVE", D = "LID_EVENT_DECLINED"},
+    repeats = {N = "LID_NONE", W = "LID_EVENTREPEATWEEKLY", B = "LID_EVENTREPEATBIWEEKLY", M = "LID_EVENTREPEATMONTHLY"},
+    repeatOrder = {"N", "W", "B", "M"},
     pending = {},
     pendingDeletions = {},
     replay = {},
+    reminded = {},
 }
 GuildHelper.Events = Events
 
@@ -243,9 +246,159 @@ function Events:IconMarkup(icon, size)
     return format("|T%s:%d:%d|t ", icon, size, size)
 end
 
+function Events:GetMeta(id)
+    local bucket = self:Get(id)
+    local meta = bucket and bucket.meta
+    if not meta then return "N", 0 end
+
+    return self.repeats[meta.repeatMode] and meta.repeatMode or "N", max(0, tonumber(meta.capacity) or 0)
+end
+
+function Events:SetMeta(id, repeatMode, capacity)
+    local bucket = self:Get(id)
+    local event = bucket and bucket.event
+    if not event or not self:IsOwn(event) then return false end
+    repeatMode = self.repeats[repeatMode] and repeatMode or "N"
+    capacity = max(0, min(40, floor(tonumber(capacity) or 0)))
+    local oldRep, oldCap = self:GetMeta(id)
+    if oldRep == repeatMode and oldCap == capacity and (bucket.meta ~= nil or (repeatMode == "N" and capacity == 0)) then return true end
+    local revision = max(GetServerTime(), (bucket.meta and bucket.meta.revision or 0) + 1)
+    local row = {kind = "M", id = id, name = event.name or event.author or "", author = event.author, revision = revision, repeatMode = repeatMode, capacity = capacity}
+    if self:Merge(row) then
+        self:Send(row)
+
+        return true
+    end
+
+    return false
+end
+
+function Events:SplitResponses(bucket)
+    local accepted, tentative, declined = {}, {}, {}
+    for _, row in pairs(bucket and bucket.responses or {}) do
+        if row.status == "A" then
+            tinsert(accepted, row)
+        elseif row.status == "T" then
+            tinsert(tentative, row)
+        else
+            tinsert(declined, row)
+        end
+    end
+    local byTime = function(a, b)
+        if (a.revision or 0) ~= (b.revision or 0) then return (a.revision or 0) < (b.revision or 0) end
+
+        return (a.author or "") < (b.author or "")
+    end
+    table.sort(accepted, byTime)
+    table.sort(tentative, byTime)
+    table.sort(declined, byTime)
+    local _, capacity = self:GetMeta(bucket and bucket.event and bucket.event.id)
+    local confirmed, waitlist = {}, {}
+    for index, row in ipairs(accepted) do
+        if capacity > 0 and index > capacity then
+            tinsert(waitlist, row)
+        else
+            tinsert(confirmed, row)
+        end
+    end
+
+    return confirmed, waitlist, tentative, declined
+end
+
+function Events:AdvanceDate(when, repeatMode)
+    local year, month, day, hour, minute = (when or ""):match("^(%d+)%-(%d+)%-(%d+) (%d+):(%d+)$")
+    if not year then return nil end
+    year, month, day, hour, minute = tonumber(year), tonumber(month), tonumber(day), tonumber(hour), tonumber(minute)
+    if repeatMode == "W" or repeatMode == "B" then
+        local days = repeatMode == "W" and 7 or 14
+        local nextStamp = time({year = year, month = month, day = day, hour = hour, min = minute, sec = 0}) + days * 86400
+
+        return date("%Y-%m-%d %H:%M", nextStamp)
+    elseif repeatMode == "M" then
+        month = month + 1
+        if month > 12 then
+            month = 1
+            year = year + 1
+        end
+        local maxDay = tonumber(date("%d", time({year = year, month = month + 1, day = 0, hour = 12}))) or 28
+        day = min(day, maxDay)
+
+        return format("%04d-%02d-%02d %02d:%02d", year, month, day, hour, minute)
+    end
+
+    return nil
+end
+
+function Events:AdvanceToFuture(when, repeatMode, now)
+    local nextWhen = when
+    for _ = 1, 52 do
+        local stepped = self:AdvanceDate(nextWhen, repeatMode)
+        if not stepped then break end
+        nextWhen = stepped
+        local ny, nm, nd, nh, nmin = nextWhen:match("^(%d+)%-(%d+)%-(%d+) (%d+):(%d+)$")
+        local nextStamp = ny and time({year = tonumber(ny), month = tonumber(nm), day = tonumber(nd), hour = tonumber(nh), min = tonumber(nmin), sec = 0})
+        if nextStamp and nextStamp > now then break end
+    end
+
+    return nextWhen
+end
+
+function Events:ParseWhenStamp(when)
+    local year, month, day, hour, minute = (when or ""):match("^(%d+)%-(%d+)%-(%d+) (%d+):(%d+)$")
+    if not year then return nil end
+
+    return time({year = tonumber(year), month = tonumber(month), day = tonumber(day), hour = tonumber(hour), min = tonumber(minute), sec = 0})
+end
+
+function Events:CheckRecurring()
+    local store = self:GetStore()
+    if not store then return end
+    local now = time(self:GetClock())
+    for id, bucket in pairs(store) do
+        local event = bucket and bucket.event
+        local repeatMode = event and self:GetMeta(id)
+        local stamp = event and repeatMode and repeatMode ~= "N" and self:ParseWhenStamp(event.when) or nil
+        if stamp and stamp + 3600 < now then
+            local nextWhen = self:AdvanceToFuture(event.when, repeatMode, now)
+            if nextWhen ~= event.when then
+                bucket.responses = {}
+                if self:IsOwn(event) then
+                    self:UpdateEvent(id, nextWhen, event.title, event.info, self:GetIcon(id))
+                else
+                    event.when = nextWhen
+                    if self.OnChanged then self:OnChanged() end
+                end
+            end
+        end
+    end
+end
+
+function Events:CheckReminders()
+    local store = self:GetStore()
+    if not store or not GuildHelper.Notifications or not GuildHelper.Notifications.EventReminder then return end
+    local now = time(self:GetClock())
+    for id, bucket in pairs(store) do
+        local event = bucket and bucket.event
+        if event then
+            local own = self:GetResponse(bucket)
+            if own and own.status == "A" then
+                local year, month, day, hour, minute = (event.when or ""):match("^(%d+)%-(%d+)%-(%d+) (%d+):(%d+)$")
+                local stamp = year and time({year = tonumber(year), month = tonumber(month), day = tonumber(day), hour = tonumber(hour), min = tonumber(minute), sec = 0})
+                local diff = stamp and (stamp - now) or -1
+                local key = id .. ":" .. event.when
+                if diff > 0 and diff <= 900 and not self.reminded[key] then
+                    self.reminded[key] = true
+                    GuildHelper.Notifications:EventReminder(event, max(1, floor(diff / 60 + 0.5)))
+                end
+            end
+        end
+    end
+end
+
 function Events:Pack(row)
     if row.kind == "D" then return table.concat({"D", row.id, row.name, row.owner}, "~") end
     if row.kind == "I" then return table.concat({"I", row.id, row.name, row.icon}, "~") end
+    if row.kind == "M" then return table.concat({"M", row.id, row.name, row.revision or 0, row.repeatMode or "N", row.capacity or 0}, "~") end
     if row.kind == "E" then
         local info = Feedback:Encode(row.info)
         if row.revision then
@@ -259,7 +412,7 @@ function Events:Pack(row)
 end
 
 function Events:Unpack(packet)
-    local kind, id, name, payload = packet:match("^([ERCIUD])~([0-9a-f]+)~([^~]+)~(.*)$")
+    local kind, id, name, payload = packet:match("^([ERCIUDM])~([0-9a-f]+)~([^~]+)~(.*)$")
     local author = name and Groups:Name(name)
     if not author or #id > 32 then return end
     local row = {kind = kind, id = id, name = name, author = author}
@@ -269,6 +422,12 @@ function Events:Unpack(packet)
     elseif kind == "I" then
         row.icon = self:NormalizeIcon(payload)
         if not row.icon then return end
+    elseif kind == "M" then
+        local revision, rep, cap = payload:match("^(%d+)~([NWBM])~(%d+)$")
+        if not revision or #revision > 12 then return end
+        row.revision = tonumber(revision)
+        row.repeatMode = rep
+        row.capacity = min(40, tonumber(cap) or 0)
     elseif kind == "E" or kind == "U" then
         if kind == "U" then
             local revision, icon, details = payload:match("^(%d+)~([^~]*)~(.*)$")
@@ -302,6 +461,7 @@ end
 
 function Events:RecordKey(row)
     if row.kind == "I" then return row.id .. ":I" end
+    if row.kind == "M" then return row.id .. ":M" end
     if row.kind == "R" then return row.id .. ":R:" .. row.author end
     if row.kind == "C" then return row.id .. ":C:" .. row.comment end
     return row.id
@@ -321,7 +481,7 @@ function Events:Merge(row)
         bucket.deleted = nil
     end
     if row.kind == "I" and bucket.event and (bucket.event.revision or bucket.event.author ~= row.author) then return end
-    local current = row.kind == "I" and bucket.icon or row.kind == "E" and bucket.event or
+    local current = row.kind == "I" and bucket.icon or row.kind == "M" and bucket.meta or row.kind == "E" and bucket.event or
         row.kind == "R" and bucket.responses[row.author] or row.kind == "C" and bucket.comments[row.comment]
     if current and current.author ~= row.author then return end
     if current and ((current.revision or 0) > (row.revision or 0) or
@@ -331,6 +491,8 @@ function Events:Merge(row)
     if current and self:Pack(current) == self:Pack(row) then return end
     if row.kind == "I" then
         bucket.icon = row
+    elseif row.kind == "M" then
+        bucket.meta = row
     elseif row.kind == "E" then
         bucket.event = row
         if bucket.icon and (row.revision or bucket.icon.author ~= row.author) then
@@ -524,6 +686,7 @@ function Events:Shareable(store)
         elseif bucket.event then
             records[bucket.event.id] = bucket.event
             if bucket.icon then records[self:RecordKey(bucket.icon)] = bucket.icon end
+            if bucket.meta then records[self:RecordKey(bucket.meta)] = bucket.meta end
             for _, rows in ipairs({bucket.responses, bucket.comments}) do
                 for _, row in pairs(rows) do records[self:RecordKey(row)] = row end
             end
@@ -614,8 +777,15 @@ frame:SetScript("OnEvent", function(_, event)
     if Events.OnChanged then Events:OnChanged() end
 end)
 local elapsedTotal = 0
+local reminderTotal = 0
 frame:SetScript("OnUpdate", function(_, elapsed)
     elapsedTotal = elapsedTotal + elapsed
+    reminderTotal = reminderTotal + elapsed
+    if reminderTotal >= 30 then
+        reminderTotal = 0
+        Events:CheckRecurring()
+        Events:CheckReminders()
+    end
     if elapsedTotal < 1 then return end
     elapsedTotal = 0
     if Events.replayAt or next(Events.pending) or next(Events.pendingDeletions) then Events:Tick() end

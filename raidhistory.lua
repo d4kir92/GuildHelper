@@ -4080,7 +4080,9 @@ function RaidHistory:RefreshDetail(run)
 
             row.icon:SetTexture(icon)
             local prefix = (item.count or 1) > 1 and (item.count .. "x ") or ""
-            row.itemText:SetText(self:QualityColor(item.quality or 3) .. prefix .. "[" .. itemName .. "]|r")
+            local winner = hasTrade and item.tradedTo or item.player
+            local srTag = (GuildHelper.RaidLoot and GuildHelper.RaidLoot:IsItemSoftReservedBy(item.id, winner, itemName)) and " |cff00ff96[SR]|r" or ""
+            row.itemText:SetText(self:QualityColor(item.quality or 3) .. prefix .. "[" .. itemName .. "]|r" .. srTag)
             if hasTrade then
                 row.playerName = item.tradedTo
                 row.player:SetText(self:ColorPlayer(item.tradedTo, item.tradedToClass))

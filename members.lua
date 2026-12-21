@@ -602,7 +602,11 @@ function Members:GetVersionColor(member, version)
 end
 
 function Members:NameWithTwitch(member, fallback, colored)
-    if not member then return fallback end
+    if not member then
+        if not fallback then return nil end
+
+        return self:DevTag(nil, fallback) .. fallback
+    end
     local twitch = self:GetTwitchName(member)
     local name = colored and self:ClassColorText(member, member.short) or member.short
     return self:StatusName(member, twitch and twitch ~= "" and (name .. " (" .. twitch .. ")") or name)
@@ -2954,6 +2958,23 @@ function Members:ParseStatus(status)
     return 0
 end
 
+function Members:IsDeveloperMember(member, name)
+    local Share = GuildHelper.FeedbackShare
+    if not Share then return false end
+    if member then
+        if member.guid and Share.DEVELOPERGUIDS and Share.DEVELOPERGUIDS[member.guid] then return true end
+        local check = member.name or member.short
+        if type(check) == "string" and check ~= "" and Share:IsDeveloperName(check) then return true end
+    end
+    if type(name) == "string" and name ~= "" and not name:find("|", 1, true) and Share:IsDeveloperName(name) then return true end
+
+    return false
+end
+
+function Members:DevTag(member, name)
+    return self:IsDeveloperMember(member, name) and "|cff55d2ff[DEV]|r " or ""
+end
+
 function Members:StatusIcon(member)
     local texture = member and member.online and self.STATUSICONS[member.status]
 
@@ -2961,13 +2982,13 @@ function Members:StatusIcon(member)
 end
 
 function Members:StatusName(member, name)
-    return self:StatusIcon(member) .. (name or member and member.short or "")
+    return self:StatusIcon(member) .. self:DevTag(member, name) .. (name or member and member.short or "")
 end
 
 function Members:ColoredName(member)
     local r, g, b = self:GetClassColor(member)
 
-    return self:StatusIcon(member) .. format("|cff%02x%02x%02x%s|r", r * 255, g * 255, b * 255, member.short)
+    return self:StatusIcon(member) .. self:DevTag(member) .. format("|cff%02x%02x%02x%s|r", r * 255, g * 255, b * 255, member.short)
 end
 
 function Members:UpdateDetailThumb()

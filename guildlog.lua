@@ -139,6 +139,7 @@ function Log:Add(kind, name, value, stamp, exact, extra)
     end
     if entry.isNew then
         entry.isNew = nil
+        self:AnnounceMaxLevelChat(entry)
         self:Notify(entry)
     end
     self:Prune(store)
@@ -474,6 +475,46 @@ function Log:CollectEncounter(kind, instanceID, instanceName, encounterID, encou
     print("[GuildHelper]", "Boss erfasst:", tostring(encounterName), encounterID, "in", tostring(instanceName), instanceID, (GuildHelper.FinalEncounters and GuildHelper.FinalEncounters[encounterID] or (not GuildHelper.FinalEncounters and self:IsFinalBoss(instanceID, encounterID))) and "(Endboss)" or "")
 end
 
+function Log:GetMaxLevel()
+    if GuildHelper:IsForever() then return 60 end
+    if GetMaxLevelForPlayerExpansion then
+        local level = GetMaxLevelForPlayerExpansion()
+        if type(level) == "number" and level > 0 then return level end
+    end
+    if GetMaxPlayerLevel then
+        local level = GetMaxPlayerLevel()
+        if type(level) == "number" and level > 0 then return level end
+    end
+    local list = self:GetLevelList()
+
+    return list[#list] or 60
+end
+
+function Log:PrintMaxLevelChat(display, level)
+    local text = format("|cffffff00[GuildHelper] %s|r", format(GuildHelper:Trans("LID_LOGLEVEL"), display or "?", level or self:GetMaxLevel()))
+    if DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+        DEFAULT_CHAT_FRAME:AddMessage(text, 1, 1, 0)
+    else
+        print(text)
+    end
+end
+
+function Log:AnnounceMaxLevelChat(entry)
+    if not entry or entry.kind ~= "level" or not entry.exact then return end
+    if GuildHelper:GetConfig("MAXLEVELCHAT", true) ~= true then return end
+    local maxLevel = self:GetMaxLevel()
+    if entry.value ~= maxLevel then return end
+    local Notifications = GuildHelper.Notifications
+    if Notifications and entry.time < Notifications.started then return end
+    if entry.time < self:Now() - 600 then return end
+    self.maxLevelAnnounced = self.maxLevelAnnounced or {}
+    local seenKey = (entry.name or "") .. ":" .. tostring(maxLevel)
+    if self.maxLevelAnnounced[seenKey] then return end
+    self.maxLevelAnnounced[seenKey] = true
+    local display = entry.display or strsplit("-", entry.full or entry.name or "")
+    self:PrintMaxLevelChat(display, maxLevel)
+end
+
 function Log:GetLevelList()
     if GuildHelper:IsForever() then return self.LEVELS.CLASSIC end
 
@@ -484,6 +525,7 @@ function Log:GetLevelMilestones()
     if self.milestones then return self.milestones end
     local list = {}
     for _, level in ipairs(self:GetLevelList()) do list[level] = true end
+    list[self:GetMaxLevel()] = true
     self.milestones = list
 
     return list
@@ -658,10 +700,35 @@ end
 function Log:CongratsText(entry)
     if not entry then return nil end
     if entry.kind == "dungeon" or entry.kind == "raid" then return self:ClearCongratsText(entry) end
-    if entry.kind ~= "legacy" then return nil end
     local player = entry.display or strsplit("-", entry.full or entry.name or "")
     player = Groups:CleanText(player, 64)
     if player == "" then return nil end
+    if entry.kind == "level" then
+        local level = tonumber(entry.value)
+        if not level or level <= 0 then return nil end
+        local text = format(GuildHelper:Trans("LID_LOGLEVELCONGRATS"), level, player)
+        if #text <= 255 then return text end
+
+        return nil
+    end
+    if entry.kind == "profession" then
+        local prof = Groups:CleanText(Sync:GetProfessionName(entry.value, "") or "", 80)
+        local cap = self:GetProfessionCap()
+        if prof == "" or not cap then return nil end
+        local text = format(GuildHelper:Trans("LID_LOGPROFCONGRATS"), cap, prof, player)
+        if #text <= 255 then return text end
+
+        return nil
+    end
+    if entry.kind == "promote" then
+        local rank = Groups:CleanText(entry.rank or "", 80)
+        if rank == "" then return nil end
+        local text = format(GuildHelper:Trans("LID_LOGPROMOTECONGRATS"), rank, player)
+        if #text <= 255 then return text end
+
+        return nil
+    end
+    if entry.kind ~= "legacy" then return nil end
     local title, link
     if GetAchievementInfo then
         local ok, _, name = pcall(GetAchievementInfo, entry.value)
@@ -930,8 +997,9 @@ function Log:FormatName(entry, plain)
     local color = Theme:GetClassColor(entry.class)
     if not plain then short = format("|Hplayer:%s|h[%s]|h", entry.full or entry.display or entry.name, short) end
     if color then short = format("|cff%02x%02x%02x%s|r", color.r * 255, color.g * 255, color.b * 255, short) end
+    local devTag = GuildHelper.Members and GuildHelper.Members:DevTag(nil, entry.full or entry.display or entry.name) or ""
 
-    return short
+    return devTag .. short
 end
 
 function Log:FormatEntry(entry)

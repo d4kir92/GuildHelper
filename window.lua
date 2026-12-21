@@ -139,6 +139,10 @@ Window.NAV = {
         label = "LID_CALENDAR"
     },
     {
+        key = "polls",
+        label = "LID_POLLS"
+    },
+    {
         key = "chars",
         label = "LID_MYCHARS"
     },
@@ -174,7 +178,149 @@ Window.FLAVORS = {
 }
 
 Window.builders = {}
-Window.NAVICONS = {dashboard = "INV_Misc_Map_01", members = "INV_Misc_GroupLooking", professions = "Trade_BlackSmithing", orders = "INV_Misc_Note_01", requests = "INV_Scroll_03", events = "INV_Misc_PocketWatch_01", groups = "INV_Misc_GroupNeedMore", raids = "INV_Misc_Head_Dragon_01", guildbank = "INV_Misc_Coin_01", calendar = "INV_Misc_PocketWatch_02", chars = "INV_Misc_Head_Human_01", log = "INV_Misc_Book_09", hardcore = "INV_Misc_Bone_Skull_02", management = "INV_Misc_Gear_01", feedback = "INV_Misc_Note_01", settings = "Trade_Engineering"}
+Window.NAVICONS = {dashboard = "INV_Misc_Map_01", members = "INV_Misc_GroupLooking", professions = "Trade_BlackSmithing", orders = "INV_Misc_Note_01", requests = "INV_Scroll_03", events = "INV_Misc_PocketWatch_01", groups = "INV_Misc_GroupNeedMore", raids = "INV_Misc_Head_Dragon_01", guildbank = "INV_Misc_Coin_01", calendar = "INV_Misc_PocketWatch_02", polls = "INV_Misc_Note_02", chars = "INV_Misc_Head_Human_01", log = "INV_Misc_Book_09", hardcore = "INV_Misc_Bone_Skull_02", management = "INV_Misc_Gear_01", feedback = "INV_Misc_Note_01", settings = "Trade_Engineering"}
+Window.PINNEDTOP = "dashboard"
+Window.PINNEDBOTTOM = "settings"
+Window.GROUPSONLYKEEP = {members = true, groups = true, raids = true, hardcore = true, management = true, settings = true}
+Window.NAVSET = {}
+for _, entry in ipairs(Window.NAV) do
+    Window.NAVSET[entry.key] = true
+end
+
+function Window:GetNavLabel(key)
+    for _, entry in ipairs(self.NAV) do
+        if entry.key == key then return entry.label end
+    end
+
+    return key
+end
+
+function Window:GetNavEntry(key)
+    for _, entry in ipairs(self.NAV) do
+        if entry.key == key then return entry end
+    end
+
+    return nil
+end
+
+function Window:CanHideTab(key)
+    return self.NAVSET[key] == true and key ~= self.PINNEDBOTTOM
+end
+
+function Window:CanMoveTab(key)
+    return self.NAVSET[key] == true and key ~= self.PINNEDTOP and key ~= self.PINNEDBOTTOM
+end
+
+function Window:IsNavAvailable(key)
+    if not self.NAVSET[key] then return false end
+    if key == "hardcore" then
+        return IsInGuild() and GuildHelper.Hardcore ~= nil and GuildHelper.Hardcore:IsActive()
+    end
+    if key == "management" then
+        if GuildHelper:GetViewRank() then return GuildHelper:IsGuildOfficer() end
+
+        return GuildHelper:IsDeveloper() or (IsInGuild() and GuildHelper:IsGuildOfficer())
+    end
+    if not IsInGuild() then return self.GUILDLESSNAV[key] == true end
+
+    return true
+end
+
+function Window:GetMiddleTabOrder()
+    local saved = GuildHelper:GetConfig("TABORDER", nil)
+    local result, seen = {}, {}
+    if type(saved) == "table" then
+        for _, key in ipairs(saved) do
+            if self:CanMoveTab(key) and not seen[key] then
+                seen[key] = true
+                tinsert(result, key)
+            end
+        end
+    end
+    for _, entry in ipairs(self.NAV) do
+        if self:CanMoveTab(entry.key) and not seen[entry.key] then
+            seen[entry.key] = true
+            tinsert(result, entry.key)
+        end
+    end
+
+    return result
+end
+
+function Window:GetTabOrder()
+    local order = {self.PINNEDTOP}
+    for _, key in ipairs(self:GetMiddleTabOrder()) do
+        tinsert(order, key)
+    end
+    tinsert(order, self.PINNEDBOTTOM)
+
+    return order
+end
+
+function Window:MoveTab(key, delta)
+    if not self:CanMoveTab(key) or (delta ~= -1 and delta ~= 1) then return false end
+    local middle = self:GetMiddleTabOrder()
+    local pos = nil
+    for index, item in ipairs(middle) do
+        if item == key then pos = index break end
+    end
+    if not pos then return false end
+    local target = pos + delta
+    while target >= 1 and target <= #middle and not self:IsNavAvailable(middle[target]) do
+        target = target + delta
+    end
+    if target < 1 or target > #middle then return false end
+    middle[pos], middle[target] = middle[target], middle[pos]
+    GuildHelper:SetConfig("TABORDER", middle)
+    self:LayoutNav()
+
+    return true
+end
+
+function Window:GetHiddenTabs()
+    local hidden = GuildHelper:GetConfig("HIDDENTABS", nil)
+    if type(hidden) ~= "table" then
+        hidden = {}
+        GuildHelper:SetConfig("HIDDENTABS", hidden)
+    end
+
+    return hidden
+end
+
+function Window:IsTabHidden(key)
+    if not self:CanHideTab(key) then return false end
+
+    return self:GetHiddenTabs()[key] == true
+end
+
+function Window:SetTabHidden(key, hidden)
+    if not self:CanHideTab(key) then return end
+    self:GetHiddenTabs()[key] = hidden and true or nil
+    self:LayoutNav()
+end
+
+function Window:ApplyTabPreset(preset)
+    local hidden = self:GetHiddenTabs()
+    wipe(hidden)
+    if preset == "groups" then
+        for _, entry in ipairs(self.NAV) do
+            if self:CanHideTab(entry.key) and not self.GROUPSONLYKEEP[entry.key] then
+                hidden[entry.key] = true
+            end
+        end
+    elseif preset == "reset" then
+        GuildHelper:SetConfig("TABORDER", nil)
+    end
+    self:LayoutNav()
+end
+
+function Window:FirstVisibleNav()
+    for _, key in ipairs(self:GetTabOrder()) do
+        if self:IsNavVisible(key) then return self:GetNavEntry(key) end
+    end
+
+    return self:GetNavEntry(self.PINNEDBOTTOM) or self.NAV[#self.NAV]
+end
 
 function Window:ApplyNavigation()
     local collapsed = GuildHelper:GetConfig("NAVCOLLAPSED", false)
@@ -211,6 +357,7 @@ function Window:ApplyNavigation()
 end
 Window.pageFrames = {}
 Window.navButtons = {}
+Window.navButtonByKey = {}
 function Window:GetFlavorName()
     if GuildHelper:IsForever() then return "WoW Forever" end
     if GuildHelper:IsTitanReforged() then return "Titan Reforged" end
@@ -302,7 +449,7 @@ function Window:CreateNavButton(index, entry)
     button.text = Theme:Text(button, 13.5, "navText")
     button.text:SetPoint("LEFT", button, "LEFT", 38, 0)
     Theme:SetTrans(button.text, entry.label)
-    if entry.key == "orders" or entry.key == "requests" or entry.key == "groups" or entry.key == "raids" or entry.key == "feedback" or entry.key == "events" or entry.key == "calendar" then
+    if entry.key == "orders" or entry.key == "requests" or entry.key == "groups" or entry.key == "raids" or entry.key == "feedback" or entry.key == "events" or entry.key == "calendar" or entry.key == "polls" then
         button.countBadge = Theme:Icon(button, "circle", 16, "online")
         button.countBadge:SetDrawLayer("ARTWORK", 1)
         button.count = Theme:Text(button, 11, "window")
@@ -319,6 +466,8 @@ function Window:CreateNavButton(index, entry)
             count = GuildHelper.Calendar and GuildHelper.Calendar:CountToday() or 0
         elseif entry.key == "events" then
             count = GuildHelper.Events:CountUnread()
+        elseif entry.key == "polls" then
+            count = GuildHelper.Polls and GuildHelper.Polls:CountUnvoted() or 0
         else
             count = GuildHelper.Feedback:CountUnread()
         end
@@ -336,6 +485,7 @@ function Window:CreateNavButton(index, entry)
     button:SetScript("OnLeave", function() GameTooltip:Hide() Window:UpdateNav() end)
     button:SetScript("OnClick", function() Window:SelectPage(entry.key) end)
     tinsert(self.navButtons, button)
+    self.navButtonByKey[entry.key] = button
 end
 
 function Window:SelectPage(key)
@@ -344,7 +494,7 @@ function Window:SelectPage(key)
         if nav.key == key then entry = nav end
     end
 
-    if entry == nil or not self:IsNavVisible(entry.key) then entry = self.NAV[1] end
+    if entry == nil or not self:IsNavVisible(entry.key) then entry = self:FirstVisibleNav() end
     self.current = entry.key
     GuildHelper:SetConfig("PAGE", entry.key)
     local members = GuildHelper.Members
@@ -394,37 +544,40 @@ Window.GUILDLESSNAV = {
 }
 
 function Window:IsNavVisible(key)
-    if key == "hardcore" then
-        return IsInGuild() and GuildHelper.Hardcore ~= nil and GuildHelper.Hardcore:IsActive()
-    end
-    if key == "management" then
-        if GuildHelper:GetViewRank() then return GuildHelper:IsGuildOfficer() end
-
-        return GuildHelper:IsDeveloper() or (IsInGuild() and GuildHelper:IsGuildOfficer())
-    end
-    if not IsInGuild() then return self.GUILDLESSNAV[key] == true end
+    if not self:IsNavAvailable(key) then return false end
+    if self:IsTabHidden(key) then return false end
 
     return true
 end
 
 function Window:LayoutNav()
+    local ordered = {}
+    for _, key in ipairs(self:GetTabOrder()) do
+        local button = self.navButtonByKey[key]
+        if button then tinsert(ordered, button) end
+    end
     local total = 0
-    for _, button in ipairs(self.navButtons) do
+    for _, button in ipairs(ordered) do
         if self:IsNavVisible(button.entry.key) then total = total + 1 end
     end
 
-    local step = total > 15 and 30 or 32
+    local step = total > 16 and 27 or (total > 15 and 28 or (total > 14 and 30 or 32))
+    local height = min(29, step - 2)
+    local iconSize = height >= 27 and 20 or 18
     local index = 0
-    for _, button in ipairs(self.navButtons) do
+    for _, button in ipairs(ordered) do
         local visible = self:IsNavVisible(button.entry.key)
         button:SetShown(visible)
         if visible then
             index = index + 1
+            button:SetHeight(height)
+            button.dot:SetSize(iconSize, iconSize)
+            button:ClearAllPoints()
             button:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 18, -77 - (index - 1) * step)
         end
     end
 
-    if self.current and not self:IsNavVisible(self.current) and self.frame and self.frame:IsShown() then self:SelectPage(self.NAV[1].key) end
+    if self.current and not self:IsNavVisible(self.current) and self.frame and self.frame:IsShown() then self:SelectPage(self:FirstVisibleNav().key) end
 end
 
 function Window:CreateNoGuild()
@@ -1059,6 +1212,7 @@ function Window:Rebuild()
     old:SetScript("OnHide", nil)
     wipe(self.pageFrames)
     wipe(self.navButtons)
+    wipe(self.navButtonByKey)
     self.noGuild = nil
     for _, callback in ipairs(self.rebuildCallbacks) do
         callback()

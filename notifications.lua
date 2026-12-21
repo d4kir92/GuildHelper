@@ -107,6 +107,13 @@ function Notifications:Create()
             if GuildHelper.HardcorePage and notice.sosSender then GuildHelper.HardcorePage.tab = "sos" end
             GuildHelper.Window:SelectPage("hardcore")
             GuildHelper.Window.frame:Show()
+        elseif notice.eventReminder and notice.guild == GuildHelper.Sync:GetGuildKey() then
+            GuildHelper.Window:SelectPage("events")
+            GuildHelper.Window.frame:Show()
+            if GuildHelper.Events and GuildHelper.Events.Select then GuildHelper.Events:Select(notice.eventReminder) end
+        elseif notice.watchGroup and notice.guild == GuildHelper.Sync:GetGuildKey() then
+            local entry = GuildHelper.Groups:Find(notice.watchGroup)
+            if entry then GuildHelper.Groups:OpenListing(entry) end
         elseif notice.request and notice.guild == GuildHelper.Sync:GetGuildKey() then
             GuildHelper.Requests:Open(notice.request)
         elseif notice.order and notice.guild == GuildHelper.Sync:GetGuildKey() then
@@ -352,6 +359,34 @@ function Notifications:HardcoreAlert(title, text, setting, sosSender)
     self:Enqueue({hcTitle = title, hcText = text, setting = setting, sosSender = sosSender, guild = guild, queued = self:GetDisplayTime()})
 end
 
+function Notifications:EventReminder(event, minutes)
+    local guild = GuildHelper.Sync:GetGuildKey()
+    if not guild or not event or not event.id then return end
+    if not self:IsEnabled("NOTIFYEVENTREMINDER") then return end
+    self:Enqueue({
+        eventReminder = event.id,
+        eventTitle = event.title or "",
+        eventMinutes = minutes or 15,
+        setting = "NOTIFYEVENTREMINDER",
+        guild = guild,
+        queued = self:GetDisplayTime()
+    })
+end
+
+function Notifications:WatchedGroup(entry)
+    local guild = GuildHelper.Sync:GetGuildKey()
+    if not guild or not entry or not entry.key then return end
+    if not self:IsEnabled("NOTIFYWATCH") then return end
+    self:Enqueue({
+        watchGroup = entry.key,
+        watchTitle = GuildHelper.Groups:GetActivityName(entry),
+        watchAuthor = entry.name or "",
+        setting = "NOTIFYWATCH",
+        guild = guild,
+        queued = self:GetDisplayTime()
+    })
+end
+
 function Notifications:GetDebugSamples()
     local sample = {author = UnitName("player") or "?", activity = GetZoneText and GetZoneText() or "?", title = GuildHelper:Trans("LID_NOTIFYSAMPLETITLE")}
     for _, member in ipairs(GuildHelper.Members.list or {}) do
@@ -388,8 +423,15 @@ function Notifications:GetDebugSamples()
         sample.logSetting = "NOTIFYLOG" .. strupper(definition.filter or logEntry.kind)
         sample.logCongrats = Log:CongratsText(logEntry)
     else
-        sample.log = format(GuildHelper:Trans("LID_LOGLEVEL"), sample.author, UnitLevel("player") or 1)
+        local level = Log and Log:GetMaxLevel() or (UnitLevel("player") or 1)
+        sample.log = format(GuildHelper:Trans("LID_LOGLEVEL"), sample.author, level)
         sample.logSetting = "NOTIFYLOGLEVEL"
+        sample.logCongrats = Log and Log:CongratsText({kind = "level", display = sample.author, name = sample.author, value = level})
+    end
+    if Log then
+        local levelEntry = {kind = "level", display = sample.author, name = sample.author, value = Log:GetMaxLevel()}
+        sample.level = Log:FormatEntry(levelEntry):gsub("|H.-|h(.-)|h", "%1")
+        sample.levelCongrats = Log:CongratsText(levelEntry)
     end
     local legacyEntry
     for _, entry in pairs(logStore and logStore.entries or {}) do
@@ -419,7 +461,7 @@ function Notifications:GetDebugSamples()
     return sample
 end
 
-Notifications.DEBUGTYPES = {"NEWLIVE", "NEWPLANNED", "NEWIDEA", "NEWBUG", "LOG", "LEGACY", "DUNGEON", "RAID", "APPLICATION", "COMMENT", "REPOST"}
+Notifications.DEBUGTYPES = {"NEWLIVE", "NEWPLANNED", "NEWIDEA", "NEWBUG", "LOG", "LEVEL", "LEGACY", "DUNGEON", "RAID", "APPLICATION", "COMMENT", "REPOST"}
 function Notifications:Debug(kind)
     kind = strupper(kind or "")
     local list = {}
@@ -438,10 +480,13 @@ function Notifications:Debug(kind)
         if value == "LOG" then
             notice.title, notice.text, notice.setting, notice.page = GuildHelper:Trans("LID_GUILDLOG"), sample.log, sample.logSetting, "log"
             if sample.logCongrats then notice.action, notice.congrats = "LID_NOTIFICATIONCONGRATS", sample.logCongrats end
-        elseif value == "LEGACY" or value == "DUNGEON" or value == "RAID" then
+        elseif value == "LEVEL" or value == "LEGACY" or value == "DUNGEON" or value == "RAID" then
             local key = strlower(value)
             notice.title, notice.text, notice.setting, notice.page = GuildHelper:Trans("LID_GUILDLOG"), sample[key] or sample.log, "NOTIFYLOG" .. value, "log"
             if sample[key .. "Congrats"] then notice.action, notice.congrats = "LID_NOTIFICATIONCONGRATS", sample[key .. "Congrats"] end
+            if value == "LEVEL" and GuildHelper.Log and GuildHelper.Log.PrintMaxLevelChat and GuildHelper:GetConfig("MAXLEVELCHAT", true) == true then
+                GuildHelper.Log:PrintMaxLevelChat(sample.author, GuildHelper.Log:GetMaxLevel())
+            end
         elseif value == "APPLICATION" then
             notice.title, notice.page, notice.setting = GuildHelper:Trans("LID_NOTIFICATIONAPPLICATION"), "groups", "NOTIFYAPPLICATION"
             notice.text = sample.author .. "\n" .. sample.activity
@@ -513,6 +558,24 @@ function Notifications:Render()
         self:ShowActions("hardcore")
         self.frame.title:SetText(self.current.hcTitle)
         self.frame.text:SetText(self.current.hcText or "")
+        self.frame:Show()
+        return
+    end
+    if self.current.eventReminder then
+        self:Create()
+        self:ShowActions("events")
+        self.frame.title:SetText(GuildHelper:Trans("LID_EVENTREMINDERTITLE"))
+        self.frame.text:SetText(format(GuildHelper:Trans("LID_EVENTREMINDERTEXT"), self.current.eventTitle or "", self.current.eventMinutes or 15))
+        self.frame:Show()
+        return
+    end
+    if self.current.watchGroup then
+        local entry = GuildHelper.Groups:Find(self.current.watchGroup)
+        if not entry then self:Dismiss() return end
+        self:Create()
+        self:ShowActions(GuildHelper.Groups:GetPageForMode(GuildHelper.Groups:GetListingMode(entry)))
+        self.frame.title:SetText(GuildHelper:Trans("LID_GROUPWATCHTITLE"))
+        self.frame.text:SetText((self.current.watchTitle or "") .. (self.current.watchAuthor ~= "" and ("\n" .. self.current.watchAuthor) or ""))
         self.frame:Show()
         return
     end

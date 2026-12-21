@@ -86,4 +86,7 @@ guildlog.lua
 raidhistory.lua
 hardcore.lua
 hardcorepage.lua
+raidloot.lua
+raidlootpage.lua
+polls.lua
 feedbackshare.lua

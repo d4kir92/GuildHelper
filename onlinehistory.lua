@@ -156,6 +156,65 @@ function History:Sample()
     end
 end
 
+function History:GetBestTimes(topN)
+    topN = topN or 3
+    local store = self:GetStore()
+    if not store or not store.slots then return {} end
+    local sum, count = {}, {}
+    for slot, packed in pairs(store.slots) do
+        local online = self:Unpack(packed)
+        if online and online > 0 then
+            local stamp = slot * self.SLOT
+            local info = date("*t", stamp)
+            if info and info.wday and info.hour then
+                local bucket = info.wday * 24 + info.hour
+                sum[bucket] = (sum[bucket] or 0) + online
+                count[bucket] = (count[bucket] or 0) + 1
+            end
+        end
+    end
+    local candidates = {}
+    for bucket, total in pairs(sum) do
+        local wday = floor(bucket / 24)
+        local hour = bucket % 24
+        tinsert(candidates, {wday = wday, hour = hour, avg = total / count[bucket], samples = count[bucket]})
+    end
+    table.sort(candidates, function(a, b)
+        if a.avg ~= b.avg then return a.avg > b.avg end
+        if a.samples ~= b.samples then return a.samples > b.samples end
+        if a.wday ~= b.wday then return a.wday < b.wday end
+
+        return a.hour < b.hour
+    end)
+    local picked = {}
+    for _, item in ipairs(candidates) do
+        local tooClose = false
+        for _, chosen in ipairs(picked) do
+            if chosen.wday == item.wday and abs(chosen.hour - item.hour) < 2 then
+                tooClose = true
+                break
+            end
+        end
+        if not tooClose then
+            tinsert(picked, item)
+            if #picked >= topN then break end
+        end
+    end
+
+    return picked
+end
+
+function History:NextOccurrence(wday, hour)
+    local now = time()
+    local today = date("*t", now)
+    local delta = (wday - today.wday) % 7
+    if delta == 0 and today.hour >= hour then delta = 7 end
+    local target = now + delta * 86400
+    local weekday = GuildHelper.Groups and GuildHelper.Groups.WEEKDAYS and _G[GuildHelper.Groups.WEEKDAYS[wday]] or date("%a", target)
+
+    return delta, date("%Y-%m-%d", target), format("%02d:00", hour), weekday
+end
+
 function History:Digest(text)
     if text == "" then return "00" end
     local value = GuildHelper.Feedback:Base36(GuildHelper.Feedback:Hash(text) % 1296)

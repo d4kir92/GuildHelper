@@ -787,7 +787,7 @@ function Feedback:AuthorLabel(entry, avatar)
     local member = Members:FindByName(entry.owner) or Members:FindByName(name)
     local label = member and member.short or (Ambiguate and Ambiguate(name, "guild") or name)
     if Members:ForeverSurnameAlias(name) then label = Members:ShortName(name) end
-    local portrait = member or {short = label, key = GuildHelper.Sync:GetKey(name)}
+    local portrait = member or {short = label, name = name, key = GuildHelper.Sync:GetKey(name)}
     label = Members:NameWithTwitch(portrait, label)
     if avatar then
         local r, g, b = Members:GetClassColor(portrait)

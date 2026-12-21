@@ -19,8 +19,11 @@ Groups.modes = {
 Groups.raidModes = {
     {value = "R", label = "LID_RAIDLIVE"},
     {value = "S", label = "LID_RAIDPLANNED"},
-    {value = "H", label = "LID_RAIDHISTORY"}
+    {value = "H", label = "LID_RAIDHISTORY"},
+    {value = "T", label = "LID_RAIDLOOTTAB"}
 }
+Groups.sharedQuests = {}
+Groups.watchNotified = {}
 Groups.pageModes = {groups = "L", raids = "R"}
 Groups.draft = {
     R = {note = ""},
@@ -262,11 +265,152 @@ function Groups:IsPlanned(mode)
 end
 
 function Groups:GetPageForMode(mode)
-    return (mode == "R" or mode == "S" or mode == "H") and "raids" or "groups"
+    return (mode == "R" or mode == "S" or mode == "H" or mode == "T") and "raids" or "groups"
 end
 
 function Groups:IsHistoryMode()
     return self.mode == "H"
+end
+
+function Groups:IsLootMode()
+    return self.mode == "T"
+end
+
+function Groups:GetWatchMap()
+    GHTABPC = GHTABPC or {}
+    GHTABPC.GROUPWATCH = GHTABPC.GROUPWATCH or {}
+
+    return GHTABPC.GROUPWATCH
+end
+
+function Groups:ToggleWatch(key)
+    if type(key) ~= "string" or key == "" then return end
+    local map = self:GetWatchMap()
+    map[key] = not map[key] and true or nil
+end
+
+function Groups:CountWatched(raid)
+    local count = 0
+    for key, on in pairs(self:GetWatchMap()) do
+        if on then
+            local isRaid = key:sub(1, 1) == "r"
+            if (raid and isRaid) or (not raid and not isRaid) then count = count + 1 end
+        end
+    end
+
+    return count
+end
+
+function Groups:IsListingWatched(entry)
+    if not entry or self:IsOwn(entry) then return false end
+    local map = self:GetWatchMap()
+    if entry.activity and map[entry.activity] then return true end
+    for _, extraKey in ipairs(entry.extra or {}) do
+        if map[extraKey] then return true end
+    end
+
+    return false
+end
+
+function Groups:NotifyIfWatched(entry)
+    if not entry or not entry.key or self.watchNotified[entry.key] then return end
+    if self:IsListingWatched(entry) and GuildHelper.Notifications and GuildHelper.Notifications.WatchedGroup then
+        self.watchNotified[entry.key] = true
+        GuildHelper.Notifications:WatchedGroup(entry)
+    end
+end
+
+function Groups:GetOwnQuestIDs()
+    local ids, titles = {}, {}
+    if C_QuestLog and C_QuestLog.GetNumQuestLogEntries and C_QuestLog.GetInfo then
+        local okN, num = pcall(C_QuestLog.GetNumQuestLogEntries)
+        if okN and type(num) == "number" then
+            for index = 1, num do
+                local okI, info = pcall(C_QuestLog.GetInfo, index)
+                if okI and type(info) == "table" and not info.isHeader and not info.isHidden and info.questID and info.questID > 0
+                    and GuildHelper:CanAccessValues(info.questID, info.title) then
+                    ids[info.questID] = true
+                    titles[info.questID] = info.title or ("Quest #" .. info.questID)
+                end
+            end
+        end
+    elseif GetNumQuestLogEntries and GetQuestLogTitle then
+        local okN, num = pcall(GetNumQuestLogEntries)
+        if okN and type(num) == "number" then
+            for index = 1, num do
+                local okI, title, _, _, isHeader, _, _, _, questID = pcall(GetQuestLogTitle, index)
+                if okI and not isHeader and questID and questID > 0 and GuildHelper:CanAccessValues(questID, title) then
+                    ids[questID] = true
+                    titles[questID] = title or ("Quest #" .. questID)
+                end
+            end
+        end
+    end
+
+    return ids, titles
+end
+
+function Groups:BroadcastSharedQuests(force)
+    if not IsInGuild or not IsInGuild() then return end
+    local now = GetTime()
+    if not force and self.lastQuestSend and now - self.lastQuestSend < 60 then return end
+    local ids = self:GetOwnQuestIDs()
+    local list = {}
+    for qid in pairs(ids) do tinsert(list, qid) end
+    table.sort(list)
+    local out = {}
+    for index = 1, min(#list, 35) do out[index] = tostring(list[index]) end
+    local sig = table.concat(out, ",")
+    if not force and sig == self.lastQuestSig then return end
+    self.lastQuestSig = sig
+    self.lastQuestSend = now
+    GuildHelper.Sync:Send("SQ~" .. sig, "SQ")
+end
+
+function Groups:OnSharedQuests(message, sender)
+    if type(message) ~= "string" or self:IsSelfName(sender) then return end
+    local key = self:Name(sender)
+    if not key then return end
+    local payload = strsub(message, 4)
+    local ids = {}
+    for token in (payload .. ","):gmatch("(%d+),") do
+        local qid = tonumber(token)
+        if qid and qid > 0 then ids[qid] = true end
+    end
+    self.sharedQuests[key] = {name = sender, ids = ids, time = GetTime()}
+    if self.content and self.content:IsVisible() and self.mode == "Q" then self:RefreshSharedQuests() end
+end
+
+function Groups:GetSharedQuestMatches()
+    local ownIds, ownTitles = self:GetOwnQuestIDs()
+    if next(ownIds) == nil then return {} end
+    local ownZone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or ""
+    if not GuildHelper:CanAccessValue(ownZone) then ownZone = "" end
+    local ownZoneLow = strlower(ownZone)
+    local Members = GuildHelper.Members
+    local matches = {}
+    for key, data in pairs(self.sharedQuests) do
+        local member = Members and Members:FindByName(data.name)
+        if member and member.online and not Members:IsSelf(member) then
+            local shared = {}
+            for qid in pairs(data.ids) do
+                if ownIds[qid] then tinsert(shared, ownTitles[qid] or ("#" .. qid)) end
+            end
+            if #shared > 0 then
+                table.sort(shared)
+                local sameZone = ownZoneLow ~= "" and strlower(member.zone or "") == ownZoneLow
+                tinsert(matches, {member = member, name = member.short or member.name, zone = member.zone or "", sameZone = sameZone, quests = shared})
+            end
+        end
+    end
+    table.sort(matches, function(a, b)
+        if a.sameZone ~= b.sameZone then return a.sameZone end
+        if #a.quests ~= #b.quests then return #a.quests > #b.quests end
+
+        return strlower(a.name or "") < strlower(b.name or "")
+    end)
+
+    return matches
 end
 
 function Groups:GetRaidSize(key)
@@ -2226,6 +2370,7 @@ function Groups:ReadListing(owner, sender, parts)
     if GuildHelper.Notifications then
         GuildHelper.Notifications:NewEntry(key, owner, tonumber(id:match("^%d+")), kind == "L" and "NEWLIVE" or "NEWPLANNED", true)
     end
+    self:NotifyIfWatched(entry)
 
     return true
 end
@@ -2363,6 +2508,7 @@ function Groups:ReadExtra(owner, parts)
     entry.extra = #snapshot.extra > 0 and snapshot.extra or nil
     entry.reserved = #snapshot.reserved > 0 and snapshot.reserved or nil
     self.extraSnapshots[entry.key] = nil
+    self:NotifyIfWatched(entry)
 
     return true
 end
@@ -2836,20 +2982,29 @@ function Groups:IsDetailFull()
 end
 
 function Groups:LayoutPage()
-    if self:IsHistoryMode() then
+    if self:IsHistoryMode() or self:IsLootMode() then
         self.detailOpen = nil
         if self.pageScroll then self.pageScroll:Hide() end
-        if GuildHelper.RaidHistory and self.content then GuildHelper.RaidHistory:Show(self.content) end
+        if self:IsHistoryMode() then
+            if GuildHelper.RaidLoot then GuildHelper.RaidLoot:Hide() end
+            if GuildHelper.RaidHistory and self.content then GuildHelper.RaidHistory:Show(self.content) end
+        else
+            if GuildHelper.RaidHistory then GuildHelper.RaidHistory:Hide() end
+            if GuildHelper.RaidLoot and self.content then GuildHelper.RaidLoot:Show(self.content) end
+        end
 
         return
     end
 
     if GuildHelper.RaidHistory then GuildHelper.RaidHistory:Hide() end
+    if GuildHelper.RaidLoot then GuildHelper.RaidLoot:Hide() end
     if self.pageScroll then self.pageScroll:Show() end
     local body, bottom = self.detail:GetParent(), GuildHelper.Members.BOTTOM
     local split = self:UsesDetailView()
     local full = self:IsDetailFull()
     if not full then self.detailOpen = nil end
+    local showShared = self.mode == "Q" and not full and self.sharedCard ~= nil
+    if self.sharedCard then self.sharedCard:SetShown(showShared) end
     self.form:SetShown(not full)
     self.list:SetShown(not full)
     self.detail:SetShown(not split or full)
@@ -2872,7 +3027,14 @@ function Groups:LayoutPage()
         self.detail:SetWidth(self.DETAILWIDTH)
         self.form:SetPoint("TOPLEFT", body, "TOPLEFT", 0, 0)
         self.form:SetPoint("TOPRIGHT", self.detail, "TOPLEFT", -12, 0)
-        self.list:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -12)
+        if showShared then
+            self.sharedCard:ClearAllPoints()
+            self.sharedCard:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -10)
+            self.sharedCard:SetPoint("TOPRIGHT", self.detail, "TOPLEFT", -12, 0)
+            self.list:SetPoint("TOPLEFT", self.sharedCard, "BOTTOMLEFT", 0, -10)
+        else
+            self.list:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -12)
+        end
         self.list:SetPoint("BOTTOMRIGHT", self.detail, "BOTTOMLEFT", -12, 0)
     end
 end
@@ -3343,6 +3505,20 @@ function Groups:BuildForm(content)
             self:Refresh()
         end)
     end)
+    self.bestTimePills = {}
+    for index = 1, 2 do
+        local bestPill = Members:CreatePill(self.form, "")
+        bestPill:SetScript("OnClick", function(sel)
+            local draft = self.draft[self.mode]
+            if not draft or sel.bestDay == nil then return end
+            draft.day = min(self.DAYS - 1, max(0, sel.bestDay))
+            draft.hour = sel.bestHour
+            draft.minute = 0
+            self:Refresh()
+        end)
+        bestPill:Hide()
+        self.bestTimePills[index] = bestPill
+    end
 
     self:BuildAnnouncementOptions(self.form)
     self.publish = Members:CreateButton(self.form, "LID_GROUPPUBLISH", true)
@@ -3543,6 +3719,24 @@ function Groups:Build(content)
             previous = pill
         end
     end
+    self.watchPill = Members:CreatePill(content, "")
+    self.watchPill:SetPoint("TOPRIGHT", content, "TOPRIGHT", -Window.MARGIN - 42, -26)
+    self.watchPill:SetScript("OnClick", function(button)
+        local raid = self:GetPageForMode(self.mode) == "raids"
+        local options = self:GetModeActivities(raid and "R" or "L")
+        Members:OpenMenu(button, options, self:GetWatchMap(), function(value)
+            self:ToggleWatch(value)
+            self:RefreshForm()
+
+            return options, self:GetWatchMap()
+        end, nil, true)
+    end)
+    self.watchPill:HookScript("OnEnter", function(sel)
+        GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+        GameTooltip:SetText(GuildHelper:Trans("LID_GROUPWATCHTIP"), 1, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    self.watchPill:HookScript("OnLeave", function() GameTooltip:Hide() end)
     self.hint = self:Text(content, nil, Window.PADDING, -62, 11)
     self.hint:SetPoint("RIGHT", content, "RIGHT", -Window.MARGIN, 0)
     local scroll = CreateFrame("ScrollFrame", nil, content)
@@ -3565,6 +3759,11 @@ function Groups:Build(content)
     GuildHelper.Feedback:AddThumb(scroll, 2)
     self:BuildDetail(body)
     self:BuildForm(body)
+    self.sharedCard = Dashboard:CreateCard(body, "LID_GROUPSHAREDQUESTS")
+    self.sharedCard:SetHeight(112)
+    self.sharedCard:Hide()
+    self.sharedEmpty = self:Text(self.sharedCard, "LID_GROUPSHAREDNONE", 14, -38)
+    self.sharedRows = {}
     self.list = Dashboard:CreateList(Dashboard:CreateCard(body, "LID_GROUPLIST"))
     self.list.scrollPage = function(delta) self:ScrollPage(delta) end
     self.requests.scrollPage = self.list.scrollPage
@@ -3870,11 +4069,27 @@ function Groups:RefreshForm()
     for _, mode in ipairs(raid and self.raidModes or self.modes) do
         local pill = self.modePills[mode.value]
         Members:SetPillActive(pill, self.mode == mode.value)
-        local count = mode.value == "H" and (GuildHelper.RaidHistory and GuildHelper.RaidHistory:CountRuns() or 0) or #self:GetList(mode.value)
+        local count = mode.value == "H" and (GuildHelper.RaidHistory and GuildHelper.RaidHistory:CountRuns() or 0)
+            or (mode.value == "T" and (GuildHelper.RaidLoot and GuildHelper.RaidLoot:CountActiveSR() or 0))
+            or #self:GetList(mode.value)
         Members:SetPillCount(pill, GuildHelper:Trans(mode.label), count)
+    end
+    if self.watchPill then
+        local showWatch = not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(self.mode)
+        self.watchPill:SetShown(showWatch)
+        if showWatch then
+            local watchCount = self:CountWatched(raid)
+            Members:SetPillCount(self.watchPill, GuildHelper:Trans("LID_GROUPWATCH"), watchCount)
+            Members:SetPillActive(self.watchPill, watchCount > 0)
+        end
     end
     if self:IsHistoryMode() then
         self.hint:SetText(GuildHelper:Trans("LID_RAIDHISTHINT"))
+
+        return
+    end
+    if self:IsLootMode() then
+        self.hint:SetText(GuildHelper:Trans("LID_RAIDLOOTHINT"))
 
         return
     end
@@ -3948,6 +4163,23 @@ function Groups:RefreshForm()
         Members:SetPillText(self.dayPill, self:DayLabel(time() + draft.day * 86400, draft.day))
         Members:SetPillText(self.hourPill, format("%02d", draft.hour))
         Members:SetPillText(self.minutePill, format("%02d", draft.minute))
+    end
+    local bestTimes = (planned and GuildHelper.History and GuildHelper.History.GetBestTimes) and GuildHelper.History:GetBestTimes(2) or {}
+    local prevBest = self.minutePill
+    for index, bestPill in ipairs(self.bestTimePills or {}) do
+        local item = planned and bestTimes[index]
+        if item then
+            local delta, _, clockStr, weekday = GuildHelper.History:NextOccurrence(item.wday, item.hour)
+            bestPill.bestDay = delta
+            bestPill.bestHour = item.hour
+            Members:SetPillText(bestPill, format("%s %s", strsub(weekday or "", 1, 2), clockStr))
+            bestPill:ClearAllPoints()
+            bestPill:SetPoint("LEFT", prevBest, "RIGHT", index == 1 and 10 or 6, 0)
+            bestPill:Show()
+            prevBest = bestPill
+        else
+            bestPill:Hide()
+        end
     end
 
     local current = self:GetCurrent()
@@ -4181,13 +4413,54 @@ function Groups:RefreshDetail()
     self.apply:SetEnabled(self:IsReady() and (applied ~= nil or (not entry.removedSelf and self:CanApplyWithRole(entry, self:GetApplicationRole(entry)))))
 end
 
+function Groups:RefreshSharedQuests()
+    if not self.sharedCard or not self.sharedCard:IsShown() then return end
+    local Members = GuildHelper.Members
+    local matches = self:GetSharedQuestMatches()
+    local limit = min(#matches, 3)
+    for index = 1, limit do
+        local m = matches[index]
+        local row = self.sharedRows[index]
+        if not row then
+            row = CreateFrame("Frame", nil, self.sharedCard)
+            row:SetHeight(24)
+            row.text = self:Text(row, nil, 0, 0, 12, "text")
+            row.text:ClearAllPoints()
+            row.text:SetPoint("LEFT", row, "LEFT", 0, 0)
+            row.text:SetWordWrap(false)
+            row.invite = Members:CreatePill(row, GuildHelper:Trans("LID_INVITE"))
+            row.invite:SetHeight(22)
+            row.invite:SetPoint("RIGHT", row, "RIGHT", 0, 0)
+            row.whisper = Members:CreatePill(row, GuildHelper:Trans("LID_WHISPER"))
+            row.whisper:SetHeight(22)
+            row.whisper:SetPoint("RIGHT", row.invite, "LEFT", -6, 0)
+            row.text:SetPoint("RIGHT", row.whisper, "LEFT", -8, 0)
+            self.sharedRows[index] = row
+        end
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", self.sharedCard, "TOPLEFT", 14, -34 - (index - 1) * 24)
+        row:SetPoint("TOPRIGHT", self.sharedCard, "TOPRIGHT", -14, -34 - (index - 1) * 24)
+        local zoneTag = m.sameZone and (" |cff00ff96(" .. m.zone .. ")|r") or (m.zone ~= "" and (" |cff999999(" .. m.zone .. ")|r") or "")
+        row.text:SetText(Members:ClassColorText(m.member, m.name) .. zoneTag .. " · " .. table.concat(m.quests, ", "))
+        row.invite:SetScript("OnClick", function() Members:InviteName(m.member.name) end)
+        row.whisper:SetScript("OnClick", function() Members:Whisper(m.member) end)
+        row:Show()
+    end
+    for index = limit + 1, #self.sharedRows do self.sharedRows[index]:Hide() end
+    self.sharedEmpty:SetShown(limit == 0)
+    self.sharedCard:SetHeight(limit == 0 and 66 or (40 + limit * 24))
+end
+
 function Groups:Refresh(fromTick)
     if self.content and self.content:IsVisible() and self.list then
         self:LayoutPage()
         self:RefreshForm()
         if self:IsHistoryMode() then
             if not fromTick and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Refresh() end
+        elseif self:IsLootMode() then
+            if not fromTick and GuildHelper.RaidLoot then GuildHelper.RaidLoot:Refresh() end
         else
+            if self.mode == "Q" then self:RefreshSharedQuests() end
             self:RefreshList()
             self:RefreshDetail()
         end
@@ -4251,6 +4524,7 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
         if Groups.scanningQuests then return end
         Groups.questActivities = nil
         Groups:CheckQuestListing()
+        Groups:BroadcastSharedQuests(false)
         if Groups.content and Groups.content:IsVisible() and Groups.mode == "Q" then Groups:Refresh() end
     elseif event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" then
         Groups.questActivities = nil
@@ -4276,6 +4550,7 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
         if event == "PLAYER_LOGIN" then
             Groups:RegisterChatRoleIcons()
             C_Timer.After(10, function() Groups:Request() end)
+            C_Timer.After(16, function() Groups:BroadcastSharedQuests(true) end)
         end
         Groups:Refresh()
     end

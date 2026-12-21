@@ -137,11 +137,40 @@ function Events:BuildForm(panel)
     form.icon:Hide()
     form.title = self:FormField(form, "LID_FBTITLE", 120, 18, -56, nil, "title")
     form.day = self:FormField(form, "LID_GROUPDATE", 10, 18, -112, 136, "day")
-    form.clock = self:FormField(form, "LID_EVENT_TIME", 5, 169, -112, 100, "clock")
-    form.import = self:Button(form, "LID_EVENT_IMPORT", 240, function()
+    form.clock = self:FormField(form, "LID_EVENT_TIME", 5, 169, -112, 86, "clock")
+    Groups:Text(form, "LID_EVENTREPEAT", 268, -112)
+    form.repeatPill = Members:CreateSelect(form, "")
+    form.repeatPill:SetPoint("TOPLEFT", form, "TOPLEFT", 268, -129)
+    form.repeatPill:SetScript("OnClick", function(button)
+        local opts = {}
+        for _, code in ipairs(self.repeatOrder) do
+            tinsert(opts, {value = code, label = GuildHelper:Trans(self.repeats[code])})
+        end
+        Members:OpenMenu(button, opts, self.draft and self.draft.repeatMode or "N", function(value)
+            if self.draft then self.draft.repeatMode = value end
+            self:RefreshMetaControls()
+        end)
+    end)
+    form.capacity = self:FormField(form, "LID_EVENTCAPACITY", 2, 404, -112, 54, "capacity")
+    form.import = self:Button(form, "LID_EVENT_IMPORT", 200, function()
         GuildHelper.Calendar:Pick(self.draft.day)
     end)
     form.import:SetPoint("TOPLEFT", form, "TOPLEFT", 18, -169)
+    form.bestLabel = Groups:Text(form, "LID_BESTTIMES", 230, -173)
+    form.bestPills = {}
+    for index = 1, 3 do
+        local pill = Members:CreatePill(form, "")
+        pill:SetScript("OnClick", function(sel)
+            if not self.draft or not sel.bestDay then return end
+            self.draft.day = sel.bestDay
+            self.draft.clock = sel.bestClock
+            self.form.day:SetText(sel.bestDay)
+            self.form.clock:SetText(sel.bestClock)
+            self:ValidateForm()
+        end)
+        pill:Hide()
+        form.bestPills[index] = pill
+    end
     form.invalid = Groups:Text(form, "LID_EVENT_INVALID_DATE", 18, -208, 12, "accent")
     form.invalid:SetPoint("RIGHT", form, "RIGHT", -18, 0)
     Groups:Text(form, "LID_EVENT_INFO", 18, -239)
@@ -195,7 +224,10 @@ function Events:BuildForm(panel)
             id = self:Publish(when, title, draft.info, draft.icon)
             if id then self:Announce(id) end
         end
-        if id then self:Select(id) end
+        if id then
+            self:SetMeta(id, draft.repeatMode or "N", tonumber(draft.capacity) or 0)
+            self:Select(id)
+        end
     end, true)
     form.submit:SetPoint("BOTTOMRIGHT", -18, 14)
     local cancel = self:Button(form, "LID_FBCANCEL", 120, function() self:Select(self.selected) end)
@@ -203,9 +235,34 @@ function Events:BuildForm(panel)
     form:Hide()
 end
 
+function Events:RefreshMetaControls()
+    if not self.form or not self.draft then return end
+    local rep = self.draft.repeatMode or "N"
+    Members:SetPillText(self.form.repeatPill, GuildHelper:Trans(self.repeats[rep] or "LID_NONE"))
+    local best = GuildHelper.History and GuildHelper.History:GetBestTimes(3) or {}
+    self.form.bestLabel:SetShown(#best > 0)
+    local prev = self.form.bestLabel
+    for index = 1, 3 do
+        local pill = self.form.bestPills[index]
+        local item = best[index]
+        if item then
+            local _, dayStr, clockStr, weekday = GuildHelper.History:NextOccurrence(item.wday, item.hour)
+            pill.bestDay = dayStr
+            pill.bestClock = clockStr
+            Members:SetPillText(pill, format("%s %s (Ø%d)", strsub(weekday or "", 1, 2), clockStr, floor(item.avg + 0.5)))
+            pill:ClearAllPoints()
+            pill:SetPoint("LEFT", prev, "RIGHT", 6, 0)
+            pill:Show()
+            prev = pill
+        else
+            pill:Hide()
+        end
+    end
+end
+
 function Events:NewDraft()
     self:GetStore()
-    self.draft = {day = date("%Y-%m-%d", self:Today()), clock = "20:00", title = "", info = ""}
+    self.draft = {day = date("%Y-%m-%d", self:Today()), clock = "20:00", title = "", info = "", repeatMode = "N", capacity = "0"}
     self:LoadDraft()
     self:Refresh()
     if self.form then self.form.title:SetFocus() end
@@ -216,7 +273,8 @@ function Events:Edit(id)
     local event = bucket and bucket.event
     if not self:IsOwn(event) then return end
     local day, clock = event.when:match("^(%S+) (%S+)$")
-    self.draft = {event = id, day = day, clock = clock, title = event.title, info = event.info, icon = self:GetIcon(id)}
+    local rep, cap = self:GetMeta(id)
+    self.draft = {event = id, day = day, clock = clock, title = event.title, info = event.info, icon = self:GetIcon(id), repeatMode = rep, capacity = tostring(cap)}
     self:LoadDraft()
     self:Refresh()
 end
@@ -224,8 +282,9 @@ end
 function Events:LoadDraft()
     local draft = self.draft
     if not self.form or not draft then return end
-    local values = {day = draft.day, clock = draft.clock, title = draft.title, info = draft.info}
+    local values = {day = draft.day, clock = draft.clock, title = draft.title, info = draft.info, capacity = draft.capacity or "0"}
     for field, value in pairs(values) do self.form[field]:SetText(value) end
+    self:RefreshMetaControls()
     self:RefreshIconPreview()
     Theme:SetTrans(self.form.submit.text, draft.event and "LID_FBSAVE" or "LID_EVENT_CREATE")
     self:ValidateForm()
@@ -430,17 +489,20 @@ function Events:RefreshDetail()
     detail.delete:SetShown(canDelete)
     Theme:SetTrans(detail.delete.text, detail.confirmDelete == event.id and "LID_FBCONFIRM" or "LID_FBDELETE")
     detail.heading:SetPoint("RIGHT", detail, "RIGHT", own and -306 or canDelete and -164 or -16, 0)
+    local rep, cap = self:GetMeta(event.id)
+    local confirmed, waitlist, tentative, declined = self:SplitResponses(bucket)
+    local metaExtra = ""
+    if rep ~= "N" then metaExtra = metaExtra .. "  ·  " .. GuildHelper:Trans(self.repeats[rep]) end
+    if cap > 0 then metaExtra = metaExtra .. format("  ·  %d/%d", #confirmed, cap) end
     detail.heading:SetText(self:IconMarkup(self:GetIcon(event.id), 17) .. event.title)
-    detail.meta:SetText(self:AuthorLabel(event, detail.avatar) .. "  ·  " .. event.when)
+    detail.meta:SetText(self:AuthorLabel(event, detail.avatar) .. "  ·  " .. event.when .. metaExtra)
     local items = {}
     if event.info ~= "" then tinsert(items, {text = event.info}) end
     tinsert(items, {text = GuildHelper:Trans("LID_EVENT_RESPONSES"), color = "accent"})
-    local responses, comments = {}, {}
-    for _, row in pairs(bucket.responses) do tinsert(responses, row) end
+    local comments = {}
     for _, row in pairs(bucket.comments) do
         if row.text ~= "" then tinsert(comments, row) end
     end
-    table.sort(responses, function(a, b) return a.author < b.author end)
     table.sort(comments, function(a, b)
         if a.revision ~= b.revision then return a.revision < b.revision end
         return a.comment < b.comment
@@ -448,17 +510,27 @@ function Events:RefreshDetail()
     local inviteOpen = self:InviteOpen(event)
     detail.inviteOpen = inviteOpen
     local canInviteAll = false
-    for _, row in ipairs(responses) do
-        local meta = "  ·  " .. GuildHelper:Trans(self.roles[row.role]) .. "  ·  " .. GuildHelper:Trans(self.responded[row.status])
-        local item = {author = row, meta = meta, text = row.text}
-        local target = inviteOpen and row.status ~= "D" and self:InviteTarget(row)
-        if target then
-            if row.status == "A" then canInviteAll = true end
-            item.tooltip = GuildHelper:Trans(Members:GetInviteLabel())
-            item.action = function() Members:InviteName(target) end
+    local function appendResponses(list, tagPrefix)
+        for index, row in ipairs(list) do
+            local tag = tagPrefix and format(tagPrefix, index) or GuildHelper:Trans(self.responded[row.status])
+            local meta = "  ·  " .. GuildHelper:Trans(self.roles[row.role]) .. "  ·  " .. tag
+            local item = {author = row, meta = meta, text = row.text}
+            local target = inviteOpen and row.status ~= "D" and self:InviteTarget(row)
+            if target then
+                if row.status == "A" and not tagPrefix then canInviteAll = true end
+                item.tooltip = GuildHelper:Trans(Members:GetInviteLabel())
+                item.action = function() Members:InviteName(target) end
+            end
+            tinsert(items, item)
         end
-        tinsert(items, item)
     end
+    appendResponses(confirmed)
+    if #waitlist > 0 then
+        tinsert(items, {text = GuildHelper:Trans("LID_EVENTWAITLIST") .. " (" .. #waitlist .. ")", color = "accent"})
+        appendResponses(waitlist, GuildHelper:Trans("LID_EVENTWAITLIST") .. " #%d")
+    end
+    appendResponses(tentative)
+    appendResponses(declined)
     detail.inviteAll:SetShown(canInviteAll)
     tinsert(items, {text = GuildHelper:Trans("LID_FBCOMMENTS"), color = "accent"})
     if #comments == 0 then tinsert(items, {text = GuildHelper:Trans("LID_FBNOCOMMENTS"), color = "muted"}) end
