@@ -729,6 +729,12 @@ function Orders:Refresh()
     self:RenderDraft(page, draft)
     if draft then
         self:RenderDraftMaterials(page, draft)
+        local hc = GuildHelper.Hardcore
+        if hc and hc:IsActive() and (hc:IsSelfFound() or hc:IsMemberSelfFound(draft.crafter)) then
+            page.error:SetText("|cffff6666" .. GuildHelper:Trans("LID_HCSFORDERBLOCK") .. "|r")
+            page.error:Show()
+            page.submit:SetEnabled(false)
+        end
     elseif selected then
         local contact = incoming and selected.requester or selected.crafter
         self:ShowContact(page, contact)
@@ -784,6 +790,7 @@ function Orders:Refresh()
         if page.track:IsShown() then
             page.track:SetChecked(trade.IsRecipeTracked(selected.recipe, false))
             page.track:SetScript("OnClick", function(button)
+                if not GuildHelper.Theme:IsNative() then button:SetChecked(not button:GetChecked()) end
                 trade.SetRecipeTracked(selected.recipe, button:GetChecked(), false)
                 button:SetChecked(trade.IsRecipeTracked(selected.recipe, false))
             end)
@@ -877,10 +884,10 @@ function Orders:Build(content)
     page.openRecipe = Members:CreateButton(side, "LID_ORDER_OPEN_RECIPE")
     page.openRecipe:SetPoint("BOTTOMLEFT", 12, 50)
     page.openRecipe:SetWidth(164)
-    page.track = CreateFrame("CheckButton", nil, side, "UICheckButtonTemplate")
-    page.track:SetPoint("LEFT", page.openRecipe, "RIGHT", 6, 0)
+    page.track = GuildHelper.Settings:CreateCheck(side)
+    page.track:SetPoint("LEFT", page.openRecipe, "RIGHT", 10, 0)
     local trackLabel = Theme:Text(page.track, 12, "text")
-    trackLabel:SetPoint("LEFT", page.track, "RIGHT", 2, 0)
+    trackLabel:SetPoint("LEFT", page.track, "RIGHT", 6, 0)
     Theme:SetTrans(trackLabel, "LID_ORDER_TRACK_RECIPE")
     page.form = Professions:CreateList(side)
     page.form:SetPoint("TOPLEFT", 10, -145)

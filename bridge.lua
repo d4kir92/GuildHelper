@@ -55,6 +55,116 @@ function Bridge:IsRaidLocked()
     return store ~= nil and store.raidLock == true
 end
 
+function Bridge:SanitizeLink(text)
+    if type(text) ~= "string" then return nil end
+    text = strtrim(text:gsub("[~%c\r\n]", ""))
+    if text == "" or text:find("%s") then return nil end
+    if #text > 110 then text = strsub(text, 1, 110) end
+
+    return text
+end
+
+function Bridge:GetDiscordLink()
+    local store = self:GetStore()
+
+    return store and store.discord or nil
+end
+
+function Bridge:GetWebsiteLink()
+    local store = self:GetStore()
+
+    return store and store.website or nil
+end
+
+function Bridge:BroadcastLinks()
+    local store = self:GetStore()
+    if not store or not store.linksRevision or not GuildHelper:IsGuildOfficer() then return end
+    local discord = self:SanitizeLink(store.discord) or ""
+    local website = self:SanitizeLink(store.website) or ""
+    GuildHelper.Sync:Send(format("GSL~%d~%s~%s", store.linksRevision, discord, website), "GSL")
+end
+
+function Bridge:SaveLinks(discord, website)
+    local store = self:GetStore()
+    if not store or not GuildHelper:IsGuildOfficer() then return end
+    store.discord = self:SanitizeLink(discord)
+    store.website = self:SanitizeLink(website)
+    store.linksRevision = max(time(), (store.linksRevision or 0) + 1)
+    self:BroadcastLinks()
+    self:UpdateVisible()
+    if GuildHelper.Dashboard and GuildHelper.Dashboard.UpdateLinks then GuildHelper.Dashboard:UpdateLinks() end
+end
+
+function Bridge:OnLinksMessage(message, sender)
+    if message == "GSL~Q" then
+        if self:CanEdit() then self:BroadcastLinks() end
+
+        return
+    end
+
+    local revision, discord, website = message:match("^GSL~(%d+)~([^~]*)~([^~]*)$")
+    revision = tonumber(revision)
+    local store = self:GetStore()
+    if not revision or not store then return end
+    self.linksHeardAt = GetTime()
+    if revision <= (store.linksRevision or 0) then return end
+    if not self:IsOfficerName(sender) then return end
+    store.linksRevision = revision
+    store.discord = self:SanitizeLink(discord)
+    store.website = self:SanitizeLink(website)
+    self:UpdateVisible()
+    if GuildHelper.Dashboard and GuildHelper.Dashboard.UpdateLinks then GuildHelper.Dashboard:UpdateLinks() end
+end
+
+function Bridge:SanitizeCommunity(key)
+    if type(key) ~= "string" then return nil end
+    key = strtrim(key)
+    if key == "" or not key:match("^%d+:%d+$") then return nil end
+
+    return key
+end
+
+function Bridge:GetCommunityChannel()
+    local store = self:GetStore()
+
+    return store and store.community or ""
+end
+
+function Bridge:BroadcastCommunity()
+    local store = self:GetStore()
+    if not store or not store.communityRevision or not GuildHelper:IsGuildOfficer() then return end
+    local community = self:SanitizeCommunity(store.community) or ""
+    GuildHelper.Sync:Send(format("GSC~%d~%s", store.communityRevision, community), "GSC")
+end
+
+function Bridge:SaveCommunity(key)
+    local store = self:GetStore()
+    if not store or not GuildHelper:IsGuildOfficer() then return end
+    store.community = self:SanitizeCommunity(key)
+    store.communityRevision = max(time(), (store.communityRevision or 0) + 1)
+    self:BroadcastCommunity()
+    self:UpdateVisible()
+end
+
+function Bridge:OnCommunityMessage(message, sender)
+    if message == "GSC~Q" then
+        if self:CanEdit() then self:BroadcastCommunity() end
+
+        return
+    end
+
+    local revision, community = message:match("^GSC~(%d+)~([^~]*)$")
+    revision = tonumber(revision)
+    local store = self:GetStore()
+    if not revision or not store then return end
+    self.communityHeardAt = GetTime()
+    if revision <= (store.communityRevision or 0) then return end
+    if not self:IsOfficerName(sender) then return end
+    store.communityRevision = revision
+    store.community = self:SanitizeCommunity(community)
+    self:UpdateVisible()
+end
+
 function Bridge:GetRankIndex(name)
     local Groups = GuildHelper.Groups
     local key = Groups:Name(name)
@@ -394,16 +504,20 @@ end
 
 function Bridge:OnQuery()
     local store = self:GetStore()
-    if store and (store.rev or store.liveRepeatRevision or store.settingsRevision) and self:CanEdit() then
+    if store and (store.rev or store.liveRepeatRevision or store.settingsRevision or store.linksRevision or store.communityRevision) and self:CanEdit() then
         C_Timer.After(random(3, 15), function()
             Bridge:Broadcast()
             Bridge:BroadcastLiveRepeat()
             Bridge:BroadcastSettings()
+            Bridge:BroadcastLinks()
+            Bridge:BroadcastCommunity()
         end)
-    elseif store and store.settingsRevision and GuildHelper:IsGuildOfficer() then
+    elseif store and (store.settingsRevision or store.linksRevision or store.communityRevision) and GuildHelper:IsGuildOfficer() then
         local asked = GetTime()
         C_Timer.After(random(20, 40), function()
-            if (Bridge.settingsHeardAt or 0) < asked then Bridge:BroadcastSettings() end
+            if store.settingsRevision and (Bridge.settingsHeardAt or 0) < asked then Bridge:BroadcastSettings() end
+            if store.linksRevision and (Bridge.linksHeardAt or 0) < asked then Bridge:BroadcastLinks() end
+            if store.communityRevision and (Bridge.communityHeardAt or 0) < asked then Bridge:BroadcastCommunity() end
         end)
     end
 end
@@ -773,7 +887,7 @@ function Bridge:OnMemberSpecs(payload, guild, sender)
     GuildHelper.Sync:Notify()
 end
 
-function Bridge:CreateBox(parent, width, password)
+function Bridge:CreateBox(parent, width, password, maxLetters)
     local box = CreateFrame("EditBox", nil, parent, Theme:IsNative() and "InputBoxTemplate" or nil)
     box:SetSize(width, 26)
     if Theme:IsNative() then
@@ -785,7 +899,7 @@ function Bridge:CreateBox(parent, width, password)
     end
 
     box:SetAutoFocus(false)
-    box:SetMaxLetters(24)
+    box:SetMaxLetters(maxLetters or 24)
     if password then box:SetPassword(true) end
     box:SetScript("OnEnterPressed", function(sel) sel:ClearFocus() end)
     box:SetScript("OnEscapePressed", function(sel) sel:ClearFocus() end)
@@ -795,8 +909,8 @@ function Bridge:CreateBox(parent, width, password)
     return box
 end
 
-function Bridge:CreateLabeledBox(parent, y, label, password)
-    local box = self:CreateBox(parent, 220, password)
+function Bridge:CreateLabeledBox(parent, y, label, password, width, maxLetters)
+    local box = self:CreateBox(parent, width or 220, password, maxLetters)
     box:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -18, y)
     local title = Theme:Text(parent, 13, "text")
     title:SetPoint("LEFT", parent, "TOPLEFT", 18, y - 13)
@@ -837,11 +951,26 @@ end
 
 function Bridge:Build(content, entry)
     Window:CreatePageTitle(content, entry.label)
-    local locked = Theme:Text(content, 14, "muted")
+    local scroll = CreateFrame("ScrollFrame", nil, content)
+    scroll:SetPoint("TOPLEFT", content, "TOPLEFT", Window.PADDING, -80)
+    scroll:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", -Window.PADDING, Window.PADDING)
+    local scrollBody = CreateFrame("Frame", nil, scroll)
+    scrollBody:SetSize(560, 820)
+    scroll:SetScrollChild(scrollBody)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(sel, delta)
+        sel:SetVerticalScroll(min(max(sel:GetVerticalScroll() - delta * 40, 0), sel:GetVerticalScrollRange()))
+    end)
+    scroll:SetScript("OnSizeChanged", function(_, width) scrollBody:SetWidth(max(540, width)) end)
+    scroll:SetScript("OnScrollRangeChanged", function(sel)
+        sel:SetVerticalScroll(min(sel:GetVerticalScroll(), sel:GetVerticalScrollRange()))
+    end)
+    if GuildHelper.Feedback and GuildHelper.Feedback.AddThumb then GuildHelper.Feedback:AddThumb(scroll, 2) end
+    local locked = Theme:Text(scrollBody, 14, "muted")
     locked:SetJustifyH("LEFT")
     locked:SetWordWrap(true)
     Theme:SetTrans(locked, "LID_BRIDGENOPERMISSION")
-    local access = self:CreatePanel(content, 132, "LID_MANAGEMENTACCESS")
+    local access = self:CreatePanel(scrollBody, 132, "LID_MANAGEMENTACCESS")
     local accessLeader = self:CreateInfoLine(access, -38)
     local accessOfficer = self:CreateInfoLine(access, -60)
     local rankLabel = Theme:Text(access, 12, "muted")
@@ -850,7 +979,7 @@ function Bridge:Build(content, entry)
     local rankSelect = GuildHelper.Members:CreateSelect(access, "")
     rankSelect:SetPoint("LEFT", rankLabel, "RIGHT", 10, 0)
     rankSelect:SetScript("OnClick", function(button) Bridge:OpenRankMenu(button) end)
-    local officer = self:CreatePanel(content, 84, "LID_MANAGEMENTOFFICERSETTINGS")
+    local officer = self:CreatePanel(scrollBody, 200, "LID_MANAGEMENTOFFICERSETTINGS")
     officer:SetPoint("TOPLEFT", access, "BOTTOMLEFT", 0, -12)
     local raidLock = GuildHelper.Settings:CreateCheck(officer)
     raidLock:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -40)
@@ -861,9 +990,61 @@ function Bridge:Build(content, entry)
     raidLabel:SetJustifyH("LEFT")
     raidLabel:SetWordWrap(true)
     Theme:SetTrans(raidLabel, "LID_MANAGEMENTRAIDLOCK")
-    local body = CreateFrame("Frame", nil, content)
+    local linksLine = Theme:Line(officer, "divider")
+    linksLine:SetHeight(1)
+    linksLine:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -74)
+    linksLine:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -74)
+    local discordBox = self:CreateLabeledBox(officer, -86, "LID_GUILDDISCORD", false, 300, 110)
+    local websiteBox = self:CreateLabeledBox(officer, -120, "LID_GUILDWEBSITE", false, 300, 110)
+    discordBox:SetScript("OnTabPressed", function() websiteBox:SetFocus() end)
+    websiteBox:SetScript("OnTabPressed", function() discordBox:SetFocus() end)
+    local function saveLinks()
+        discordBox:ClearFocus()
+        websiteBox:ClearFocus()
+        Bridge:SaveLinks(discordBox:GetText(), websiteBox:GetText())
+    end
+    discordBox:SetScript("OnEnterPressed", saveLinks)
+    websiteBox:SetScript("OnEnterPressed", saveLinks)
+    local saveLinksBtn = self:CreateButton(officer, "LID_FBSAVE", 110, saveLinks, true)
+    saveLinksBtn:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -156)
+    local commLine = Theme:Line(officer, "divider")
+    commLine:SetHeight(1)
+    commLine:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -196)
+    commLine:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -196)
+    local commLabel = Theme:Text(officer, 13, "text")
+    commLabel:SetPoint("TOPLEFT", officer, "TOPLEFT", 18, -212)
+    Theme:SetTrans(commLabel, "LID_GROUPCHATCOMMUNITY")
+    local commSelect = GuildHelper.Members:CreateSelect(officer, "")
+    commSelect:SetPoint("TOPRIGHT", officer, "TOPRIGHT", -18, -206)
+    local commText = GuildHelper.Members:PillLabel(commSelect)
+    if commText then
+        commText:ClearAllPoints()
+        commText:SetPoint("LEFT", commSelect, "LEFT", 10, 0)
+        if commSelect.Arrow then
+            commText:SetPoint("RIGHT", commSelect.Arrow, "LEFT", -4, 0)
+        else
+            commText:SetPoint("RIGHT", commSelect, "RIGHT", -10, 0)
+        end
+        commText:SetJustifyH("LEFT")
+        commText:SetWordWrap(false)
+    end
+    if commSelect.SetMotionScriptsWhileDisabled then commSelect:SetMotionScriptsWhileDisabled(true) end
+    commSelect:SetScript("OnClick", function(button)
+        if not GuildHelper.Groups or not GuildHelper.Groups.GetCommunityOptions then return end
+        local options = GuildHelper.Groups:GetCommunityOptions()
+        GuildHelper.Members:OpenMenu(button, options, Bridge:GetCommunityChannel(), function(value)
+            Bridge:SaveCommunity(value)
+        end)
+    end)
+    commSelect:HookScript("OnEnter", function(sel)
+        GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+        GameTooltip:SetText(GuildHelper:Trans(sel.hasCommunities and "LID_GROUPCHATCOMMUNITYTIP" or "LID_GROUPCHATCOMMUNITYEMPTY"), 1, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    commSelect:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    local body = CreateFrame("Frame", nil, scrollBody)
     body:SetPoint("TOPLEFT", officer, "BOTTOMLEFT", 0, -12)
-    body:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
+    body:SetPoint("BOTTOMRIGHT", scrollBody, "BOTTOMRIGHT", 0, 0)
     local panel = CreateFrame("Frame", nil, body)
     panel:SetPoint("TOPLEFT", body, "TOPLEFT", 0, 0)
     panel:SetSize(520, 300)
@@ -911,6 +1092,7 @@ function Bridge:Build(content, entry)
     repeatLabel:SetWordWrap(true)
     Theme:SetTrans(repeatLabel, "LID_GROUPCHATREPEATENABLED")
     ui.body = body
+    ui.scrollBody = scrollBody
     ui.locked = locked
     ui.access = access
     ui.accessLeader = accessLeader
@@ -919,6 +1101,12 @@ function Bridge:Build(content, entry)
     ui.rankSelect = rankSelect
     ui.officer = officer
     ui.raidLock = raidLock
+    ui.discordBox = discordBox
+    ui.websiteBox = websiteBox
+    ui.saveLinksBtn = saveLinksBtn
+    ui.commLine = commLine
+    ui.commLabel = commLabel
+    ui.commSelect = commSelect
     ui.content = content
     self.ui = ui
     Window:BuildPlaceholder(body, entry, recruitment)
@@ -951,11 +1139,12 @@ function Bridge:Update()
     local store = self:GetStore()
     local canEdit = self:CanEdit()
     local officer = GuildHelper:IsGuildOfficer()
-    local top = -80
-    ui.access:SetPoint("TOPLEFT", ui.content, "TOPLEFT", Window.PADDING, top)
+    local top = 0
+    ui.access:ClearAllPoints()
+    ui.access:SetPoint("TOPLEFT", ui.scrollBody, "TOPLEFT", 0, top)
     ui.locked:ClearAllPoints()
-    ui.locked:SetPoint("TOPLEFT", ui.content, "TOPLEFT", Window.PADDING, top)
-    ui.locked:SetPoint("RIGHT", ui.content, "RIGHT", -Window.PADDING, 0)
+    ui.locked:SetPoint("TOPLEFT", ui.scrollBody, "TOPLEFT", 0, top)
+    ui.locked:SetPoint("RIGHT", ui.scrollBody, "RIGHT", 0, 0)
     ui.locked:SetShown(not officer)
     ui.access:SetShown(officer)
     ui.officer:SetShown(officer)
@@ -966,8 +1155,34 @@ function Bridge:Update()
         ui.rankSelect:SetShown(canEdit)
         if canEdit then GuildHelper.Members:SetPillText(ui.rankSelect, self:GetRankName(self:GetOfficerRank())) end
         ui.raidLock:SetChecked(self:IsRaidLocked())
+        if ui.discordBox and not ui.discordBox:HasFocus() then ui.discordBox:SetText(self:GetDiscordLink() or "") end
+        if ui.websiteBox and not ui.websiteBox:HasFocus() then ui.websiteBox:SetText(self:GetWebsiteLink() or "") end
+        local Groups = GuildHelper.Groups
+        local showComm = Groups ~= nil and Groups.HasCommunityAPI ~= nil and Groups:HasCommunityAPI()
+        ui.officer:SetHeight(showComm and 248 or 200)
+        if ui.commLine then ui.commLine:SetShown(showComm) end
+        if ui.commLabel then ui.commLabel:SetShown(showComm) end
+        if ui.commSelect then
+            ui.commSelect:SetShown(showComm)
+            if showComm then
+                local channels, map = Groups:GetCommunityChannels()
+                local selected = self:GetCommunityChannel()
+                local current = map[selected]
+                ui.commSelect.hasCommunities = #channels > 0
+                ui.commSelect:SetEnabled(#channels > 0 or selected ~= "")
+                ui.commSelect:SetAlpha((#channels > 0 or selected ~= "") and 1 or 0.55)
+                local label = (current and current.label) or (selected ~= "" and ("#" .. selected)) or GuildHelper:Trans("LID_NONE")
+                GuildHelper.Members:SetPillText(ui.commSelect, label)
+                if ui.commSelect:GetWidth() > 300 then ui.commSelect:SetWidth(300) end
+            end
+        end
+    else
+        if ui.discordBox then ui.discordBox:ClearFocus() end
+        if ui.websiteBox then ui.websiteBox:ClearFocus() end
     end
     ui.body:SetShown(canEdit)
+    local commExtra = (ui.officer and ui.officer:GetHeight() > 200) and 48 or 0
+    ui.scrollBody:SetHeight(canEdit and (820 + commExtra) or (officer and (370 + commExtra) or 120))
     if not canEdit then
         ui.name:ClearFocus()
         ui.password:ClearFocus()
@@ -1041,6 +1256,8 @@ Bridge.events:SetScript("OnEvent", function(_, event, ...)
             if guild then
                 sync:Send("GR~Q", "GR~Q", nil, guild)
                 sync:Send("GS~Q", "GS~Q", nil, guild)
+                sync:Send("GSL~Q", "GSL~Q", nil, guild)
+                sync:Send("GSC~Q", "GSC~Q", nil, guild)
             end
         end
         if not IsInGuild() and Bridge.joined then

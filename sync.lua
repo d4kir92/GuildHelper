@@ -699,7 +699,7 @@ function Sync:DropTarget(prefix, target)
     return dropped
 end
 
-Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", BR = "bridge", GR = "bridge", F = "groups"}
+Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", HC = "hardcore", BR = "bridge", GR = "bridge", GS = "bridge", GSL = "bridge", GSC = "bridge", F = "groups"}
 Sync.CATEGORYKINDS = {I = "info", S = "specs", T = "specs", M = "specs", A = "account", R = "avatar", V = "version", L = "layer", H = "history", P = "recipes", Q = "query", O = "orders"}
 function Sync:GetCategory(prefix, message)
     local map = GuildHelper.GuildMap
@@ -897,6 +897,11 @@ function Sync:OnMessage(message, channel, sender)
 
         return
     end
+    if strsub(message, 1, 3) == "HC~" and GuildHelper.Hardcore then
+        GuildHelper.Hardcore:OnMessage(message, sender)
+
+        return
+    end
     if strsub(message, 1, 3) == "BR~" and GuildHelper.Bridge then
         GuildHelper.Bridge:OnGuildMessage(message, sender)
 
@@ -909,6 +914,16 @@ function Sync:OnMessage(message, channel, sender)
     end
     if strsub(message, 1, 3) == "GS~" and GuildHelper.Bridge then
         GuildHelper.Bridge:OnSettingsMessage(message, sender)
+
+        return
+    end
+    if strsub(message, 1, 4) == "GSL~" and GuildHelper.Bridge then
+        GuildHelper.Bridge:OnLinksMessage(message, sender)
+
+        return
+    end
+    if strsub(message, 1, 4) == "GSC~" and GuildHelper.Bridge then
+        GuildHelper.Bridge:OnCommunityMessage(message, sender)
 
         return
     end

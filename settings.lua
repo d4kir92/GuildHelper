@@ -81,6 +81,7 @@ function Settings:CreateCheck(parent)
     end
 
     check.GetChecked = function(sel) return sel.checked == true end
+    check:SetChecked(false)
 
     return check
 end
@@ -432,6 +433,12 @@ function Settings:ToggleMapOption(option)
     end
     if self:IsMapOptionEnabled(option) then
         GuildHelper:SetConfig(option.key, not self:GetMapOption(option.key))
+        if option.key == "NOTIFYMUTEALL" and GuildHelper.Notifications then
+            GuildHelper.Notifications:SetMutedAll(self:GetMapOption("NOTIFYMUTEALL"))
+        end
+        if option.key == "HCDEATHPINS" and GuildHelper.Hardcore then
+            GuildHelper.Hardcore:RefreshMapPins()
+        end
         if option.key == "MMBTN" then GuildHelper:SetMinimapVisible(self:GetMapOption("MMBTN")) end
         if option.key == "STRONGCLASSCOLORS" then
             Theme:Refresh()
@@ -727,6 +734,8 @@ function Settings:GetNotificationOptions()
     if self.notificationOptions then return self.notificationOptions end
     local Notifications = GuildHelper.Notifications
     self.notificationOptions, self.newNotificationOptions, self.logNotificationOptions, self.holdNotificationOptions = {}, {}, {}, {}
+    self.muteAllOption = {key = "NOTIFYMUTEALL", default = false, label = "LID_NOTIFYMUTEALL", desc = "LID_NOTIFYMUTEALLDESC", display = true, added = Notifications.MUTEADDED, group = "LID_NOTIFYGENERAL"}
+    tinsert(self.notificationOptions, self.muteAllOption)
     for _, kind in ipairs(Notifications.HOLDKINDS) do
         local option = {key = "NOTIFYHOLD" .. kind, default = true, label = "LID_NOTIFYHOLD" .. kind, desc = "LID_NOTIFYHOLDDESC", display = true, added = Notifications.HOLDADDED, group = "LID_NOTIFYHOLD"}
         tinsert(self.holdNotificationOptions, option)
@@ -744,6 +753,14 @@ function Settings:GetNotificationOptions()
         tinsert(self.logNotificationOptions, option)
         tinsert(self.notificationOptions, option)
     end
+    self.hcNotificationOptions = {
+        {key = "NOTIFYHCSOS", default = true, label = "LID_HCSOSNOTIFY", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"},
+        {key = "HCDANGERWARN", default = true, label = "LID_HCDANGEROPT", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"},
+        {key = "HCDEATHPINS", default = true, label = "LID_HCDEATHPINSOPT", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"}
+    }
+    for _, option in ipairs(self.hcNotificationOptions) do
+        tinsert(self.notificationOptions, option)
+    end
     self.logAllOption = {key = "NOTIFYLOGALL", label = "LID_NOTIFYLOGALL", display = true, added = Notifications.ADDED, group = "LID_GUILDLOG", master = true}
 
     return self.notificationOptions
@@ -751,10 +768,14 @@ end
 
 function Settings:GetNotificationLayout()
     local list = {}
+    if self.muteAllOption then tinsert(list, self.muteAllOption) end
     for _, option in ipairs(self.holdNotificationOptions) do tinsert(list, option) end
     for _, option in ipairs(self.newNotificationOptions) do tinsert(list, option) end
     if #self.logNotificationOptions > 0 then tinsert(list, self.logAllOption) end
     for _, option in ipairs(self.logNotificationOptions) do tinsert(list, option) end
+    if GuildHelper.Hardcore and GuildHelper.Hardcore:IsActive() then
+        for _, option in ipairs(self.hcNotificationOptions or {}) do tinsert(list, option) end
+    end
 
     return list
 end
@@ -810,6 +831,17 @@ function Settings:GetWhatsNewSettings()
                 setting = {label = option.label, added = option.added}
             })
         end
+    end
+
+    if GuildHelper:IsGuildOfficer() then
+        local mgmt = {settingLabel = "LID_MANAGEMENT", level = 1}
+        local officerCat = {settingLabel = "LID_MANAGEMENTOFFICERSETTINGS", category = mgmt, level = 2}
+        tinsert(elements, {
+            settingLabel = "LID_GUILDLINKSWHATSNEW",
+            whatsNew = "LID_GUILDLINKSWHATSNEWDESC",
+            added = "2026-12-21",
+            category = officerCat,
+        })
     end
 
     return {elements = elements}

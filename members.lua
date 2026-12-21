@@ -515,6 +515,7 @@ function Members:Matches(member)
     local filter = self.filter
     if filter.onlineOnly and not member.online then return false end
     if filter.hideAlts and not member.declaredMain and member.alts == nil then return false end
+    if filter.selfFoundOnly and GuildHelper.Hardcore and GuildHelper.Hardcore:IsActive() and not GuildHelper.Hardcore:IsMemberSelfFound(member) then return false end
     if filter.class and member.classFile ~= filter.class then return false end
     if filter.rank and member.rankIndex ~= filter.rank then return false end
     if filter.text ~= "" and not strfind(member.search, filter.text, 1, true) then return false end
@@ -655,6 +656,7 @@ function Members:LoadFilter()
     self.filter.onlineOnly = saved.onlineOnly ~= false
     self.filter.hideAlts = saved.hideAlts == true
     self.filter.ownGuild = saved.ownGuild == true
+    self.filter.selfFoundOnly = saved.selfFoundOnly == true
     self.sortKey = self:IsValidSortKey(saved.sortKey) and saved.sortKey or "name"
     self.sortAsc = saved.sortAsc ~= false
     self.sortKey2 = self:IsValidSortKey(saved.sortKey2) and saved.sortKey2 ~= self.sortKey and saved.sortKey2 or nil
@@ -668,6 +670,7 @@ function Members:SaveFilter()
         onlineOnly = self.filter.onlineOnly,
         hideAlts = self.filter.hideAlts,
         ownGuild = self.filter.ownGuild,
+        selfFoundOnly = self.filter.selfFoundOnly,
         sortKey = self.sortKey,
         sortAsc = self.sortAsc,
         sortKey2 = self.sortKey2,
@@ -1831,7 +1834,7 @@ end
 function Members:CreateFilters(content)
     local filters = CreateFrame("Frame", nil, content)
     filters:SetPoint("TOPLEFT", content, "TOPLEFT", Window.PADDING, -68)
-    filters:SetSize(600, 28)
+    filters:SetSize(760, 28)
     self.filters = filters
     self.classPill = self:CreateSelect(filters)
     self.classPill:SetPoint("LEFT", filters, "LEFT", 0, 0)
@@ -1877,6 +1880,14 @@ function Members:CreateFilters(content)
         Members:ApplyFilter()
     end)
 
+    self.sfPill = self:CreatePill(filters)
+    self.sfPill:SetPoint("LEFT", self.guildPill, "RIGHT", 8, 0)
+    self.sfPill:SetScript("OnClick", function()
+        Members.filter.selfFoundOnly = not Members.filter.selfFoundOnly
+        Members.offset = 0
+        Members:ApplyFilter()
+    end)
+
     self.columnsPill = self:CreateSelect(content, nil, true)
     self.columnsPill:SetPoint("RIGHT", content, "TOPRIGHT", -Window.MARGIN - self.DETAILWIDTH - 12, -82)
     self.columnsPill:SetScript("OnClick", function(sel) Members:ToggleColumnMenu(sel) end)
@@ -1893,6 +1904,15 @@ function Members:UpdateFilters()
     self:SetPillActive(self.altsPill, self.filter.hideAlts)
     self:SetPillText(self.guildPill, GuildHelper:Trans("LID_OWNGUILDONLY"))
     self:SetPillActive(self.guildPill, self.filter.ownGuild)
+    if self.sfPill then
+        local hc = GuildHelper.Hardcore
+        local showSF = hc ~= nil and hc:IsActive()
+        self.sfPill:SetShown(showSF)
+        if showSF then
+            self:SetPillText(self.sfPill, hc:SelfFoundIconString(13) .. " " .. GuildHelper:Trans("LID_HCSELFFOUND"))
+            self:SetPillActive(self.sfPill, self.filter.selfFoundOnly == true)
+        end
+    end
     self:SetPillText(self.columnsPill, GuildHelper:Trans("LID_COLUMNS"))
     self:SetPillText(self.addPill, "+ " .. GuildHelper:Trans("LID_ADDMEMBER"))
     self:SetPillActive(self.columnsPill, self.columnMenu ~= nil and self.columnMenu:IsShown())
@@ -1952,7 +1972,12 @@ function Members:ShowTooltip(row)
     local layer = GuildHelper.Layer:GetTooltipLine(member)
     local r, g, b = self:GetClassColor(member)
     GameTooltip:SetOwner(row, "ANCHOR_CURSOR")
-    GameTooltip:AddLine(self:StatusName(member), r, g, b)
+    local hc = GuildHelper.Hardcore
+    local sfIcon = hc and hc:IsActive() and hc:SelfFoundTag(member, false, 14) or ""
+    GameTooltip:AddLine(sfIcon .. self:StatusName(member), r, g, b)
+    if hc and hc:IsActive() and hc:IsMemberSelfFound(member) then
+        GameTooltip:AddLine(hc:SelfFoundIconString(14) .. " " .. GuildHelper:Trans("LID_HCSELFFOUND"), 0.4, 0.8, 1)
+    end
     if member.level then GameTooltip:AddDoubleLine(LEVEL, member.level, 0.7, 0.7, 0.7, 1, 1, 1) end
     if member.className and member.className ~= "" then GameTooltip:AddDoubleLine(CLASS, member.className, 0.7, 0.7, 0.7, r, g, b) end
     if member.rank and member.rank ~= "" then GameTooltip:AddDoubleLine(GuildHelper:Trans("LID_RANK"), member.rank, 0.7, 0.7, 0.7, 1, 1, 1) end
@@ -2269,7 +2294,9 @@ function Members:FillRow(row, member, store)
     local dataArg = data or false
     local shown = self.COLUMNSHOWN
     self:FillAvatar(row.avatar, member, data, r, g, b)
-    row.name:SetText(self:StatusName(member))
+    local hc = GuildHelper.Hardcore
+    local sfTag = hc and hc:IsActive() and hc:SelfFoundTag(member, false, 14) or ""
+    row.name:SetText(sfTag .. self:StatusName(member))
     row.name:SetTextColor(r, g, b)
     local tag = ""
     if not shown.isMain then
@@ -2691,6 +2718,9 @@ function Members:CreateDetail(content)
     detail.sub = Theme:Text(body, 12, "muted")
     detail.sub:SetPoint("TOPLEFT", detail.name, "BOTTOMLEFT", 0, -4)
     detail.sub:SetPoint("RIGHT", body, "RIGHT", -12, 0)
+    detail.sub:SetJustifyH("LEFT")
+    detail.sub:SetJustifyV("TOP")
+    detail.sub:SetWordWrap(true)
     detail.ilvl = self:CreateStatCard(body, "LID_ILVL")
     detail.ilvl:SetPoint("TOPLEFT", body, "TOPLEFT", 16, -68)
     detail.rank = self:CreateStatCard(body, "LID_RANK")
@@ -2987,9 +3017,31 @@ function Members:UpdateDetail()
     local r, g, b = self:GetClassColor(member)
     local data = self:GetData(member)
     self:FillAvatar(detail.avatar, member, data, r, g, b)
-    detail.name:SetText(self:StatusName(member))
+    local hc = GuildHelper.Hardcore
+    local hcActive = hc and hc:IsActive()
+    local sfTag = hcActive and hc:SelfFoundTag(member, false, 16) or ""
+    detail.name:SetText(sfTag .. self:StatusName(member))
     detail.name:SetTextColor(r, g, b)
-    detail.sub:SetText(GuildHelper:Trans("LID_CLASSLEVEL", nil, member.className, member.level))
+    local subText = GuildHelper:Trans("LID_CLASSLEVEL", nil, member.className, member.level)
+    if hcActive then
+        local _, life = hc:GetLineageChain(member)
+        if life and life > 1 then subText = subText .. "\n" .. format(GuildHelper:Trans("LID_HCLIFENUM"), life) end
+        local locks = hc:GetMemberLockouts(member)
+        if #locks > 0 then
+            local now = hc:Now()
+            local names = {}
+            for _, item in ipairs(locks) do
+                tinsert(names, item.name .. " (" .. hc:FormatRemaining(item.resetAt - now) .. ")")
+            end
+
+            subText = subText .. "\n|cffff8888" .. GuildHelper:Trans("LID_HCLOCKOUTS") .. ": " .. table.concat(names, ", ") .. "|r"
+        end
+    end
+    detail.sub:SetText(subText)
+    local subHeight = detail.sub:GetStringHeight() or 14
+    local cardsTop = max(68, 44 + math.ceil(subHeight) + 10)
+    detail.ilvl:ClearAllPoints()
+    detail.ilvl:SetPoint("TOPLEFT", detail.body, "TOPLEFT", 16, -cardsTop)
     local showIlvl = self:ShowItemLevel()
     detail.ilvl:SetShown(showIlvl)
     detail.ilvl.value:SetText(self:GetItemLevel(member) or "–")
@@ -3005,7 +3057,7 @@ function Members:UpdateDetail()
     local professions, splits = sync:GroupProfessions(data and data.professions or {}, function(prof)
         return sync:GetProfessionID(prof[1], prof[4])
     end)
-    local y = -136
+    local y = -(cardsTop + 68)
     local hasSpecs = data ~= nil and data.specs ~= nil
     detail.specHeader:SetShown(hasSpecs)
     detail.specText:SetShown(hasSpecs)
@@ -3164,6 +3216,7 @@ function Members:Reset()
     self.addPill = nil
     self.filters = nil
     self.guildPill = nil
+    self.sfPill = nil
     self.rows = {}
     self.numVisible = 0
     self.layoutSig = nil

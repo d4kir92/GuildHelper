@@ -5,7 +5,7 @@ GuildHelper.Window = Window
 Window.WIDTH = 1200
 Window.HEIGHT = 570
 Window.MINWIDTH = 1060
-Window.MINHEIGHT = 612
+Window.MINHEIGHT = 646
 Window.MINSCALE = 0.5
 Window.MAXSCALE = 2
 Window.TEMPLATES = {"ButtonFrameTemplate", "PortraitFrameTemplate", "BasicFrameTemplateWithInset"}
@@ -147,6 +147,10 @@ Window.NAV = {
         label = "LID_GUILDLOG"
     },
     {
+        key = "hardcore",
+        label = "LID_HARDCORE"
+    },
+    {
         key = "management",
         label = "LID_MANAGEMENT"
     },
@@ -170,7 +174,7 @@ Window.FLAVORS = {
 }
 
 Window.builders = {}
-Window.NAVICONS = {dashboard = "INV_Misc_Map_01", members = "INV_Misc_GroupLooking", professions = "Trade_BlackSmithing", orders = "INV_Misc_Note_01", requests = "INV_Scroll_03", events = "INV_Misc_PocketWatch_01", groups = "INV_Misc_GroupNeedMore", raids = "INV_Misc_Head_Dragon_01", guildbank = "INV_Misc_Coin_01", calendar = "INV_Misc_PocketWatch_02", chars = "INV_Misc_Head_Human_01", log = "INV_Misc_Book_09", management = "INV_Misc_Gear_01", feedback = "INV_Misc_Note_01", settings = "Trade_Engineering"}
+Window.NAVICONS = {dashboard = "INV_Misc_Map_01", members = "INV_Misc_GroupLooking", professions = "Trade_BlackSmithing", orders = "INV_Misc_Note_01", requests = "INV_Scroll_03", events = "INV_Misc_PocketWatch_01", groups = "INV_Misc_GroupNeedMore", raids = "INV_Misc_Head_Dragon_01", guildbank = "INV_Misc_Coin_01", calendar = "INV_Misc_PocketWatch_02", chars = "INV_Misc_Head_Human_01", log = "INV_Misc_Book_09", hardcore = "INV_Misc_Bone_Skull_02", management = "INV_Misc_Gear_01", feedback = "INV_Misc_Note_01", settings = "Trade_Engineering"}
 
 function Window:ApplyNavigation()
     local collapsed = GuildHelper:GetConfig("NAVCOLLAPSED", false)
@@ -185,17 +189,21 @@ function Window:ApplyNavigation()
         if button.count then self:PositionNavCount(button, collapsed) end
     end
     self.navToggle.icon:SetRotation(collapsed and -math.pi / 2 or math.pi / 2)
+    self.navToggle:ClearAllPoints()
+    self.navToggle:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", collapsed and 21 or 24, 10)
+    self.navToggle:SetWidth(30)
     self.versionText:SetText(format(collapsed and "v%s" or "GuildHelper v%s", GuildHelper:GetVersion() or ""))
     self.versionText:ClearAllPoints()
     if collapsed then
-        self.versionText:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", 8, 40)
-        self.versionText:SetWidth(self.SIDEBAR - 16)
+        self.versionText:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", 6, 40)
+        self.versionText:SetWidth(self.SIDEBAR - 12)
         self.versionText:SetJustifyH("CENTER")
     else
         self.versionText:SetPoint("LEFT", self.navToggle, "RIGHT", 8, 0)
         self.versionText:SetWidth(self.SIDEBAR - 70)
         self.versionText:SetJustifyH("LEFT")
     end
+    self:UpdateMuteButton()
     for _, content in pairs(self.pageFrames) do
         content:SetPoint("TOPLEFT", self.frame, "TOPLEFT", self.SIDEBAR + 1, 0)
     end
@@ -386,6 +394,9 @@ Window.GUILDLESSNAV = {
 }
 
 function Window:IsNavVisible(key)
+    if key == "hardcore" then
+        return IsInGuild() and GuildHelper.Hardcore ~= nil and GuildHelper.Hardcore:IsActive()
+    end
     if key == "management" then
         if GuildHelper:GetViewRank() then return GuildHelper:IsGuildOfficer() end
 
@@ -397,13 +408,19 @@ function Window:IsNavVisible(key)
 end
 
 function Window:LayoutNav()
+    local total = 0
+    for _, button in ipairs(self.navButtons) do
+        if self:IsNavVisible(button.entry.key) then total = total + 1 end
+    end
+
+    local step = total > 15 and 30 or 32
     local index = 0
     for _, button in ipairs(self.navButtons) do
         local visible = self:IsNavVisible(button.entry.key)
         button:SetShown(visible)
         if visible then
             index = index + 1
-            button:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 18, -77 - (index - 1) * 32)
+            button:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 18, -77 - (index - 1) * step)
         end
     end
 
@@ -906,6 +923,67 @@ function Window:UpdateViewBar()
     bar:SetWidth(floor(bar.label:GetUnboundedStringWidth() + bar.select:GetWidth() + 30))
 end
 
+function Window:CreateMuteButton()
+    local Members = GuildHelper.Members
+    if not Members or not Members.CreatePill then return end
+    local button = Members:CreatePill(self.frame, "")
+    button:SetFrameLevel(self.frame:GetFrameLevel() + 10)
+    button.icon = Theme:Icon(button, "bell", 14, "text")
+    button:SetScript("OnClick", function()
+        if GuildHelper.Notifications then
+            GuildHelper.Notifications:SetMutedAll(not GuildHelper.Notifications:IsMutedAll())
+        end
+    end)
+    button:HookScript("OnEnter", function(sel)
+        GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+        GameTooltip:SetText(GuildHelper:Trans("LID_NOTIFYMUTEALL"), 1, 1, 1)
+        GameTooltip:AddLine(GuildHelper:Trans("LID_NOTIFYMUTEALLDESC"), 0.8, 0.8, 0.8, true)
+        GameTooltip:Show()
+    end)
+    button:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    self.muteButton = button
+    self:UpdateMuteButton()
+end
+
+function Window:UpdateMuteButton()
+    local button = self.muteButton
+    local Members = GuildHelper.Members
+    if not button or not Members then return end
+    local collapsed = GuildHelper:GetConfig("NAVCOLLAPSED", false)
+    local muted = GuildHelper.Notifications and GuildHelper.Notifications:IsMutedAll() or false
+    if button.icon then
+        button.icon:SetTexture(Theme.MEDIA .. (muted and "belloff" or "bell"))
+        Theme:SetKey(button.icon, muted and "accent" or "text")
+        button.icon:ClearAllPoints()
+    end
+
+    button:ClearAllPoints()
+    if collapsed then
+        button:SetPoint("BOTTOM", self.versionText, "TOP", 0, 6)
+        Members:SetPillText(button, "")
+        button:SetWidth(28)
+        if button.icon then
+            button.icon:SetSize(15, 15)
+            button.icon:SetPoint("CENTER", button, "CENTER", 0, 0)
+        end
+    else
+        button:SetPoint("BOTTOMLEFT", self.frame, "BOTTOMLEFT", 18, 42)
+        Members:SetPillText(button, GuildHelper:Trans(muted and "LID_POPUPSOFF" or "LID_POPUPSON"))
+        if button.icon then
+            button.icon:SetSize(14, 14)
+            button.icon:SetPoint("LEFT", button, "LEFT", 11, 0)
+            button:SetWidth(button:GetWidth() + 16)
+            if button.text then
+                button.text:ClearAllPoints()
+                button.text:SetPoint("LEFT", button.icon, "RIGHT", 6, 0)
+            end
+        end
+    end
+
+    Members:SetPillActive(button, muted)
+    button:Show()
+end
+
 function Window:Create()
     local frame = self:CreateMainFrame()
     frame:SetSize(self.WIDTH, self.HEIGHT)
@@ -923,7 +1001,8 @@ function Window:Create()
     self.frame = frame
     self:SetupMainFrame(frame)
     self:CreateSidebar()
-    self:CreateCloseButton()
+    self.closeButton = self:CreateCloseButton()
+    self:CreateMuteButton()
     self:CreateResizeGrip()
     self:CreateViewBar()
     self:ApplySize()
@@ -931,6 +1010,7 @@ function Window:Create()
         if GuildHelper.Notifications then GuildHelper.Notifications:Suppress() end
         Window:UpdateLogo()
         Window:UpdateGuildName()
+        Window:UpdateMuteButton()
         Window:UpdateViewBar()
         Window:SelectPage(Window.current or GuildHelper:GetConfig("PAGE", "dashboard"))
         if GuildHelper.Settings then GuildHelper.Settings:ShowSetup() end
@@ -947,6 +1027,7 @@ function Window:Create()
     Theme:OnRefresh(function()
         Window:UpdateLogo()
         Window:UpdateGuildName()
+        Window:UpdateMuteButton()
         Window:UpdateViewBar()
     end)
 

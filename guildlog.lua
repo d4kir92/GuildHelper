@@ -718,6 +718,26 @@ function Log:OnLevelUp(level)
     self:Send("level", level, stamp)
 end
 
+Log:RegisterType("death", {
+    text = function(entry)
+        local zone = entry.zone and entry.zone ~= "" and entry.zone or "?"
+        if entry.killer and entry.killer ~= "" then
+            return format(GuildHelper:Trans("LID_LOGDEATHKILLER"), entry.short, entry.value or 1, zone, entry.killer)
+        end
+
+        return format(GuildHelper:Trans("LID_LOGDEATH"), entry.short, entry.value or 1, zone)
+    end
+})
+
+function Log:RecordDeath(death)
+    if type(death) ~= "table" or not death.name then return end
+    self:Add("death", death.name, death.level or 1, death.time or self:Now(), true, {
+        class = death.class,
+        zone = death.zone,
+        killer = death.killer
+    })
+end
+
 Log:RegisterType("level", {
     text = function(entry) return format(GuildHelper:Trans("LID_LOGLEVEL"), entry.short, entry.value) end,
     receive = function(self, sender, value, stamp)
@@ -782,7 +802,8 @@ Log.FILTERS = {
     {key = "profession", label = "LID_LOGFILTERPROF", available = function() return Log:GetProfessionCap() ~= nil end},
     {key = "legacy", label = "LID_LOGFILTERLEGACY", available = function() return GuildHelper:IsForever() end},
     {key = "dungeon", label = "LID_LOGFILTERDUNGEON"},
-    {key = "raid", label = "LID_LOGFILTERRAID"}
+    {key = "raid", label = "LID_LOGFILTERRAID"},
+    {key = "death", label = "LID_LOGFILTERDEATH", available = function() return GuildHelper.Hardcore ~= nil and GuildHelper.Hardcore:IsActive() end}
 }
 
 function Log:ParseDate(text, endOfDay)
@@ -812,10 +833,8 @@ end
 function Log:CreateDateBox(content, label)
     local text = Theme:Text(content, 12, "muted")
     Theme:SetTrans(text, label)
-    local box = Theme:FlatNative(CreateFrame("EditBox", nil, content, "InputBoxTemplate"))
+    local box = Groups:CreateBox(content, 10)
     box:SetSize(92, 24)
-    box:SetAutoFocus(false)
-    box:SetMaxLetters(10)
     box:SetScript("OnTextChanged", function() self:UpdateRange() end)
     box:SetScript("OnEnterPressed", function(sel) sel:ClearFocus() end)
     box:SetScript("OnEscapePressed", function(sel) sel:SetText("") sel:ClearFocus() end)
@@ -1069,7 +1088,11 @@ function Log:Build(content)
     self.hint:SetPoint("LEFT", title, "RIGHT", 16, -1)
     Theme:SetTrans(self.hint, "LID_LOGHINT")
     self.test = GuildHelper.Members:CreateButton(content, "LID_LOGTEST")
-    self.test:SetPoint("TOPRIGHT", content, "TOPRIGHT", -Window.MARGIN, -26)
+    if not Theme:IsNative() and Window.closeButton then
+        self.test:SetPoint("RIGHT", Window.closeButton, "LEFT", -10, 0)
+    else
+        self.test:SetPoint("TOPRIGHT", content, "TOPRIGHT", -Window.MARGIN, -26)
+    end
     self.test:SetWidth(max(120, self.test.text:GetStringWidth() + 32))
     self.test:SetScript("OnClick", function() self:AddTestEntries() end)
     content.OnPageShow = function()

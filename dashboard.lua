@@ -429,11 +429,125 @@ function Dashboard:CreateStats(content)
     self.stats = stats
 end
 
+function Dashboard:ShowLinkPopup(titleKey, url)
+    if not url or url == "" then return end
+    local popup = self.linkPopup
+    if not popup then
+        popup = CreateFrame("Frame", nil, Window.frame)
+        popup:SetFrameStrata("DIALOG")
+        popup:SetClampedToScreen(true)
+        popup:SetSize(380, 108)
+        popup:SetPoint("CENTER", Window.frame, "CENTER", 0, 0)
+        popup.ghNoInside = true
+        Theme:Panel(popup, "card", "border", 9)
+        popup.title = Theme:Text(popup, 13, "text")
+        popup.title:SetPoint("TOPLEFT", popup, "TOPLEFT", 14, -12)
+        popup.close = Members:CreatePill(popup, "×")
+        popup.close:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -6, -6)
+        popup.close:SetScript("OnClick", function() popup:Hide() end)
+        popup.hint = Theme:Text(popup, 11, "muted")
+        popup.hint:SetPoint("TOPLEFT", popup, "TOPLEFT", 14, -34)
+        Theme:SetTrans(popup.hint, "LID_LINKCOPYHINT")
+        local box = CreateFrame("EditBox", nil, popup, Theme:IsNative() and "InputBoxTemplate" or nil)
+        box:SetPoint("TOPLEFT", popup, "TOPLEFT", 14, -56)
+        box:SetPoint("TOPRIGHT", popup, "TOPRIGHT", -14, -56)
+        box:SetHeight(28)
+        if Theme:IsNative() then
+            Theme:FlatNative(box)
+        else
+            box:SetTextInsets(10, 10, 0, 0)
+            box.fill, box.border = Theme:Panel(box, "control", "border", 7)
+            Theme:Track(box, "text", "text", 12.5)
+        end
+
+        box:SetAutoFocus(false)
+        box:SetScript("OnTextChanged", function(sel, userInput)
+            if userInput and popup.url then
+                sel:SetText(popup.url)
+                sel:HighlightText()
+            end
+        end)
+        box:SetScript("OnEditFocusGained", function(sel)
+            if popup.url then
+                sel:SetText(popup.url)
+                sel:HighlightText()
+            end
+        end)
+        box:SetScript("OnEscapePressed", function() popup:Hide() end)
+        box:SetScript("OnEnterPressed", function() popup:Hide() end)
+        popup.box = box
+        self.linkPopup = popup
+    end
+
+    popup.url = url
+    Theme:SetTrans(popup.title, titleKey)
+    popup.box:SetText(url)
+    popup:Show()
+    popup.box:SetFocus()
+    popup.box:HighlightText()
+end
+
+function Dashboard:CreateLinkPill(content, labelKey, getUrl)
+    local pill = Members:CreatePill(content, GuildHelper:Trans(labelKey))
+    pill:SetScript("OnClick", function()
+        local url = getUrl()
+        if url then Dashboard:ShowLinkPopup(labelKey, url) end
+    end)
+    pill:HookScript("OnEnter", function(sel)
+        local url = getUrl()
+        if not url then return end
+        GameTooltip:SetOwner(sel, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(GuildHelper:Trans(labelKey), 1, 1, 1)
+        GameTooltip:AddLine(url, 0.4, 0.8, 1, true)
+        GameTooltip:AddLine(GuildHelper:Trans("LID_LINKCOPYHINT"), 0.8, 0.8, 0.8, true)
+        GameTooltip:Show()
+    end)
+    pill:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    pill:Hide()
+
+    return pill
+end
+
+function Dashboard:UpdateLinks()
+    if not self.discordPill or not self.websitePill then return end
+    local inGuild = IsInGuild()
+    local Bridge = GuildHelper.Bridge
+    local discord = inGuild and Bridge and Bridge:GetDiscordLink() or nil
+    local website = inGuild and Bridge and Bridge:GetWebsiteLink() or nil
+    Members:SetPillText(self.discordPill, GuildHelper:Trans("LID_GUILDDISCORD"))
+    Members:SetPillText(self.websitePill, GuildHelper:Trans("LID_GUILDWEBSITE"))
+    self.discordPill:SetShown(discord ~= nil)
+    self.websitePill:SetShown(website ~= nil)
+    local anchor = not Theme:IsNative() and Window.closeButton or nil
+    local function place(pill, prev)
+        pill:ClearAllPoints()
+        if prev then
+            pill:SetPoint("RIGHT", prev, "LEFT", -6, 0)
+        elseif anchor then
+            pill:SetPoint("RIGHT", anchor, "LEFT", -10, 0)
+        else
+            pill:SetPoint("TOPRIGHT", self.content, "TOPRIGHT", -Window.MARGIN, -26)
+        end
+    end
+
+    local prev
+    if website then
+        place(self.websitePill, prev)
+        prev = self.websitePill
+    end
+
+    if discord then
+        place(self.discordPill, prev)
+    end
+end
+
 function Dashboard:Build(content)
     self.content = content
     local title = Window:CreatePageTitle(content, "LID_DASHBOARD")
     self.guildName = Theme:Text(content, 13, "muted")
     self.guildName:SetPoint("BOTTOMLEFT", title, "BOTTOMRIGHT", 10, 1)
+    self.discordPill = self:CreateLinkPill(content, "LID_GUILDDISCORD", function() return GuildHelper.Bridge and GuildHelper.Bridge:GetDiscordLink() end)
+    self.websitePill = self:CreateLinkPill(content, "LID_GUILDWEBSITE", function() return GuildHelper.Bridge and GuildHelper.Bridge:GetWebsiteLink() end)
     local body = self:CreatePage(content)
     self:CreateMOTD(body)
     self:CreateStats(body)
@@ -491,6 +605,7 @@ function Dashboard:Build(content)
     end
     content.OnPageHide = function()
         if Dashboard.newsFilters then Dashboard.newsFilters:Hide() end
+        if Dashboard.linkPopup then Dashboard.linkPopup:Hide() end
     end
 end
 
@@ -898,11 +1013,13 @@ function Dashboard:Update()
     if self.newsFilterButton then Members:SetPillText(self.newsFilterButton, GuildHelper:Trans("LID_NEWSFILTERS")) end
     if not inGuild then
         self.guildName:SetText("")
+        self:UpdateLinks()
 
         return
     end
 
     self.guildName:SetText(GetGuildInfo("player") or "")
+    self:UpdateLinks()
     self:UpdateMOTD()
     self:UpdateNews()
     self:UpdateStats()
@@ -923,7 +1040,11 @@ end
 
 function Dashboard:Reset()
     if self.newsFilters then self.newsFilters:Hide() end
+    if self.linkPopup then self.linkPopup:Hide() end
     self.newsFilters = nil
+    self.linkPopup = nil
+    self.discordPill = nil
+    self.websitePill = nil
     self.content = nil
     self.motd = nil
     self.information = nil

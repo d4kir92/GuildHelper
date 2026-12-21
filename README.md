@@ -1,107 +1,82 @@
 # GuildHelper
 
-GuildHelper gives your guild its own window with a dashboard, an extended member list, a guild group finder, guild members on the world map, and quick guild invites from chat.
+GuildHelper is an all-in-one guild hub inside World of Warcraft — built for **WoW Forever** and all Classic and Retail versions, with full support for **11 languages** and **5 live-switchable designs**.
 
-Many features share data between guild members who also use GuildHelper (item level, professions, specs, main character). Members without the addon are still listed with all data the game provides.
+No external websites, no accounts, and **no automatic guild chat spam by default** — background synchronization is bundled, throttled, and silent.
+
+## Highlights
+
+- **11 languages** (`enUS`, `deDE`, `esES`, `esMX`, `frFR`, `itIT`, `koKR`, `ptBR`, `ruRU`, `zhCN`, `zhTW`), switchable live independently of the game client.
+- **5 live-switchable designs:** Material Dark, Material Light, Obsidian, WoW Forever (native Blizzard style), and Daylight UI.
+- **Live Guild World Map:** See online guild members on the world map, including flight-path indicators, zone markers, and optional name/level labels.
+- **Full Guild Bank:** View all 98 slots across every tab, search across all tabs, and let the guild leader control public vs. rank-restricted visibility.
+- **Raid Planning & Raid History:** Schedule raids with WoW calendar sync, mass invite, missing-player tracking, boss/loot history (including trade tracking and multi-day Raid IDs), and 30/60-day attendance rates.
+- **Professions, Crafting Orders & Mailbox Panel:** Browse guild recipes, check reagents and bag/bank stock, place guild crafting orders, and manage order handovers right at the mailbox.
+- **Quiet by design:** Automatic live-group guild chat reposts are off by default (leader opt-in only), and a 1-click **Pop-ups: On/Off** button mutes all notification pop-ups whenever you want peace and quiet.
 
 ## Features
 
 ### Dashboard
 
-- Message of the day and guild information.
-- Guild statistics: members online / total, members with GuildHelper, average item level of online members.
-- "Who is where": online members grouped by zone. Click a name to open the member in the member list.
-- Guild news.
-- "My guild card": your rank, your public note and, with the right to see it, your officer note.
-- Guild professions: how many members have each profession and the best skill level.
+- Message of the day, guild information, and guild news with filter checkboxes.
+- **Guild Discord & Website links** (configurable by officers and the guild leader under Management, 1-click copy from the Dashboard header).
+- Live guild statistics: online / total members, GuildHelper users, average item level.
+- **Who is where**, **Guild professions**, and **Online history** chart showing when your guild is most active.
+- Integrated guild chat history with clickable links and direct input.
 
-### Members
+### Members & My Characters
 
-- Searchable and sortable member list with level, main and secondary spec, zone, rank, item level, last seen, public note and officer note.
-- Filters for class, rank, online only and hide alts. The filters are remembered.
-- Main and alt detection: from the main character set in GuildHelper, or from guild notes that contain another member's name.
-- Detail panel with notes, specs, professions, alts or main, and buttons to whisper or invite the member.
-- The columns adapt to the window size.
-- Classic flavors: a layer column shows the layer of online members who use GuildHelper. Green means the same layer as you. The layer is read from nearby creatures (target, mouseover, nameplates), so it appears once you have seen an NPC.
-- Optional "Version" column (off by default, enable it in the column menu) shows which GuildHelper version each member uses. Newer versions than yours are highlighted, older ones are dimmed.
+- Searchable, filterable member table with primary and secondary column sorting (saved per character), AFK/DND status icons, avatars, specs, professions, notes, Twitch names, and last seen.
+- Automatic main/alt linking across all your characters in the guild.
+- **My Characters** overview showing all your account characters in the guild with gold and `/played` tracking (stored locally).
+- Classic Era / TBC / Wrath / Cata / Mists: live **Layer** column showing who is on your layer.
 
-### Professions and crafting orders
+### Group Finder & Raids
 
-- Find guild crafters by profession or by recipe, and see the materials a recipe needs.
-- Each recipe shows the skill level it is learned at.
-- Shift+click a recipe, its result or a material to link it in chat while the chat input is open.
-- Guild crafting orders: choose a crafter, note which materials you already have, and choose mail or trade for the handover. Open orders are shared with the guild, and you are notified about them.
+- **Dungeons & Outdoor:** Live Dungeon, Planned Dungeon, Quest, and Zone tabs with multi-dungeon selection, level filtering, and slot reservations.
+- **Raids:** Live Raid and Planned Raid tabs with WoW calendar synchronization, role/spec sign-ups, Raid planning vs. Sign-ups split, **Invite all** (with automatic party-to-raid conversion), and a **Missing (N)** list/filter showing planned players who are not yet in the group.
+- **Raid History & Attendance:** Tracks guild raid bosses, Rare+ loot (including Master Looter icons and loot trades), multi-day Raid IDs, and **30-day / 60-day / All-time attendance rates** per player.
+- **Optional guild chat posts:** Publishing or updating a listing only posts when you click the button; automatic reposting is disabled by default and can only be enabled by the guild leader.
 
-### Group finder
+### Professions, Crafting Orders & Wanted / Giveaway
 
-- **Live:** post a group for a dungeon or raid. The open tank, healer and damage slots are calculated from your current group and update automatically. The post closes when the group is full.
-- **Planned:** schedule a group up to two weeks ahead with day, time and slot counts. Planned groups stay visible to the guild while you are offline.
-- Guild members apply with their role directly from the list.
-- Optional note for every group.
-- **Guild chat posts:** publishing a group also posts it to guild chat, in a language you choose. The buttons say what they do: "Publish & post to guild", "Update & post to guild" after a change, or "Post to guild" to post the same group again.
-- **Automatic repost:** the guild leader can turn on automatic reposting of live groups for the whole guild (repeat every 2 to 20 minutes). When it is off, the group finder says so and you post again with the button.
-- Groups are never posted to guild chat while the game blocks addon chat messages (for example during boss encounters). They are posted once it is allowed again.
+- Recipe database with skill level ("Learned at"), reagent tooltips, and item comparisons.
+- Guild crafting orders with craft count, provided materials, bag/bank stock checks, and an integrated **Mailbox panel** (also supports Daylight UI).
+- **Wanted & Giveaway** board for guild requests and giveaways with comments and live sync.
 
-### World map
+### Guild Bank, Events, Calendar & Guild Log
 
-- Shows guild members who use GuildHelper on the world map.
-- Members on a flight are shown with their faction icon.
-- Tooltip with name, level, rank and flight status.
-- Optional level and name labels on the pins.
+- **Guild Bank:** Original 98-slot view, cross-tab search, and per-tab release controls by the guild leader.
+- **Events & Calendar:** Create guild events with custom icons, role RSVPs, comments, and WoW calendar import; view guild events, WoW events, and planned groups in month or week view.
+- **Guild Log:** Tracks level-ups, profession milestones, dungeon/raid clears, Legacy achievements on WoW Forever, joins/leaves, and rank changes — with optional congratulation buttons on pop-ups.
+- **Ideas & Bugs:** Built-in guild board for suggestions and bug reports with voting, comments, and subscriptions.
 
-### Guild invites from chat
+### Guild Bridge & Management
 
-- The word `ginv` in chat becomes a clickable link: left or right click invites the sender to your guild.
-- Optional keyword: when someone writes `ginv <your word>`, a popup asks whether you want to invite them.
+- **Officer & Leader controls:** Define officer ranks, optionally restrict raid creation to officers, and set shared **Guild Discord** and **Website** links.
+- **Guild Bridge:** Link multiple guilds via a shared hidden chat channel with relayed guild chat (`<Guild> message`) and shared member info.
+- **Quick Guild Invites:** Clickable `[ginv]` links in chat plus an optional secret keyword prompt.
 
-### Character
+### Notifications
 
-- Choose your main character once per account and guild. All your alts are then linked to it automatically.
-- Set role and spec for your main and secondary spec.
-- Optional Twitch name, shown in your member details.
+- Separate toggles for group listings, sign-ups, crafting orders, Wanted & Giveaway comments, ideas/bugs, and guild log events.
+- Automatic pause during combat, dungeons, raids, or battlegrounds.
+- **1-click Mute all pop-ups** toggle right in the window header and in Settings.
 
-### Designs and languages
+## Supported WoW Versions
 
-- Four designs, switchable live: Material Dark (default), Material Light, Obsidian, and Forever (native WoW window style).
-- Choose the addon language independently from the game language.
-- Resizable window: drag the grip in the bottom-right corner to resize, Shift+drag to scale, right-click to reset.
-
-## Supported clients
-
+- **WoW Forever**
 - Retail
 - Mists of Pandaria Classic
 - Cataclysm Classic
-- Wrath of the Lich King Classic / Titan
+- Wrath of the Lich King Classic / Titan Reforged
 - The Burning Crusade Classic
 - Classic Era
-- WoW Forever
-
-## Installation
-
-1. Copy the `GuildHelper` folder into your World of Warcraft `Interface/AddOns` directory.
-2. Enable **GuildHelper** in the character-selection add-on list.
-3. Log in or reload the user interface.
 
 ## Usage
 
-Enter `/guildhelper` or `/guhe` in chat, or left-click the minimap button, to open the window. Right-click the minimap button to hide it.
-
-Language, design, world map options, guild invite options and your character settings are on the **Settings** page of the window.
-
-## Notes
-
-- Addons cannot change guild notes or the message of the day. The edit links in GuildHelper open the Blizzard guild window, where you can change them yourself.
-- Item level, professions, specs and main characters are only shown for members who also use GuildHelper.
-
-## Localization
-
-GuildHelper includes translations for all World of Warcraft client locales:
-
-`deDE`, `enUS`, `esES`, `esMX`, `frFR`, `itIT`, `koKR`, `ptBR`, `ruRU`, `zhCN`, and `zhTW`.
-
-## Credits
-
-- The skill level a recipe is learned at ("Learned at") comes from [Wowhead](https://www.wowhead.com/) profession data.
+- Open the window with `/guildhelper`, `/guhe`, the minimap button, or the configurable keybinding (default `Shift+J`).
+- Resize the window from the bottom-right grip, `Shift+drag` to scale, `Right-click` to reset.
 
 ## License
 

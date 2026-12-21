@@ -4,6 +4,7 @@ Notifications.ADDED = "2026-11-26"
 Notifications.NEW_TYPES = {"NEWLIVE", "NEWPLANNED", "APPLICATION", "NEWIDEA", "NEWBUG"}
 Notifications.GROUPS = {{label = "LID_GROUPFINDER", kinds = {"NEWLIVE", "NEWPLANNED", "APPLICATION"}}, {label = "LID_FEEDBACK", kinds = {"NEWIDEA", "NEWBUG"}}, {label = "LID_REQUESTS", kinds = {"REQUESTCOMMENT"}}}
 Notifications.HOLDADDED = "2026-11-27"
+Notifications.MUTEADDED = "2026-12-21"
 Notifications.HOLDKINDS = {"PVP", "PARTY", "RAID"}
 Notifications.HOLDTYPES = {pvp = "PVP", arena = "PVP", party = "PARTY", raid = "RAID"}
 GuildHelper.Notifications = Notifications
@@ -102,6 +103,10 @@ function Notifications:Create()
         elseif notice.log then
             GuildHelper.Window:SelectPage("log")
             GuildHelper.Window.frame:Show()
+        elseif notice.hcTitle then
+            if GuildHelper.HardcorePage and notice.sosSender then GuildHelper.HardcorePage.tab = "sos" end
+            GuildHelper.Window:SelectPage("hardcore")
+            GuildHelper.Window.frame:Show()
         elseif notice.request and notice.guild == GuildHelper.Sync:GetGuildKey() then
             GuildHelper.Requests:Open(notice.request)
         elseif notice.order and notice.guild == GuildHelper.Sync:GetGuildKey() then
@@ -160,6 +165,25 @@ end
 
 function Notifications:IsEnabled(setting)
     return GuildHelper:GetConfig(setting, true) == true
+end
+
+function Notifications:IsMutedAll()
+    return GuildHelper:GetConfig("NOTIFYMUTEALL", false) == true
+end
+
+function Notifications:SetMutedAll(muted)
+    muted = muted == true
+    GuildHelper:SetConfig("NOTIFYMUTEALL", muted)
+    if muted then
+        for index = #self.queue, 1, -1 do
+            if not self.queue[index].debug then table.remove(self.queue, index) end
+        end
+
+        if self.current and not self.current.test and not self.current.debug then self:Dismiss() end
+    end
+
+    if GuildHelper.Settings and GuildHelper.Settings.notificationRows then GuildHelper.Settings:UpdateMap() end
+    if GuildHelper.Window and GuildHelper.Window.UpdateMuteButton then GuildHelper.Window:UpdateMuteButton() end
 end
 
 function Notifications:MuteCurrent()
@@ -237,6 +261,7 @@ function Notifications:Suppress()
 end
 
 function Notifications:Enqueue(notice)
+    if not notice.debug and self:IsMutedAll() then return end
     local window = GuildHelper.Window.frame
     if not notice.order then
         if window and window:IsShown() then return end
@@ -318,6 +343,13 @@ function Notifications:LogEntry(text, setting, congrats)
     local guild = GuildHelper.Sync:GetGuildKey()
     if not guild or type(text) ~= "string" or text == "" then return end
     self:Enqueue({log = text:gsub("|H.-|h(.-)|h", "%1"), guild = guild, setting = setting, congrats = congrats, queued = self:GetDisplayTime()})
+end
+
+function Notifications:HardcoreAlert(title, text, setting, sosSender)
+    local guild = GuildHelper.Sync:GetGuildKey()
+    if not guild or type(title) ~= "string" or type(text) ~= "string" then return end
+    if setting and not self:IsEnabled(setting) then return end
+    self:Enqueue({hcTitle = title, hcText = text, setting = setting, sosSender = sosSender, guild = guild, queued = self:GetDisplayTime()})
 end
 
 function Notifications:GetDebugSamples()
@@ -437,7 +469,7 @@ end
 
 function Notifications:Render()
     if self.editing then return end
-    if not self.current or InCombatLockdown() or (not self.current.test and self:IsHeld()) then
+    if not self.current or InCombatLockdown() or (not self.current.test and not self.current.debug and self:IsMutedAll()) or (not self.current.test and self:IsHeld()) then
         if self.frame then self.frame:Hide() end
         return
     end
@@ -473,6 +505,14 @@ function Notifications:Render()
         self:ShowActions("log", self.current.congrats and "LID_NOTIFICATIONCONGRATS" or nil)
         self.frame.title:SetText(GuildHelper:Trans("LID_GUILDLOG"))
         self.frame.text:SetText(self.current.log)
+        self.frame:Show()
+        return
+    end
+    if self.current.hcTitle then
+        self:Create()
+        self:ShowActions("hardcore")
+        self.frame.title:SetText(self.current.hcTitle)
+        self.frame.text:SetText(self.current.hcText or "")
         self.frame:Show()
         return
     end
@@ -541,6 +581,7 @@ function Notifications:Tick()
     end
     local guild = GuildHelper.Sync:GetGuildKey()
     if self.current and self.current.guild ~= guild then self:Dismiss() end
+    if self.current and not self.current.test and not self.current.debug and self:IsMutedAll() then self:Dismiss() end
     if self.editing then return end
     if self.current then
         if self.confirming or (self.frame and self.frame:IsMouseOver()) then self.expires = self:GetDisplayTime() + 8 end
@@ -555,7 +596,7 @@ function Notifications:Tick()
                 self.current = table.remove(self.queue, 1)
                 self.expires = self:GetDisplayTime() + 8
                 break
-            elseif not notice.order and not notice.applicant and not notice.category and not notice.log and not notice.repost and not GuildHelper.Feedback:Find(notice.id) then
+            elseif not notice.order and not notice.applicant and not notice.category and not notice.log and not notice.hcTitle and not notice.repost and not GuildHelper.Feedback:Find(notice.id) then
                 if self:GetDisplayTime() - notice.queued < 30 then return end
                 table.remove(self.queue, 1)
             else

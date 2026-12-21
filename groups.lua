@@ -1127,6 +1127,59 @@ function Groups:Total(entry)
     return (entry.TANK or 0) + (entry.HEALER or 0) + (entry.DAMAGER or 0)
 end
 
+Groups.OPTIONALCODES = {TANK = "T", HEALER = "H", DAMAGER = "D"}
+Groups.OPTIONALROLES = {T = "TANK", H = "HEALER", D = "DAMAGER"}
+
+function Groups:CopyOptionalRoles(opt)
+    if type(opt) ~= "table" then return nil end
+    local copy, any = {}, false
+    for _, role in ipairs(GuildHelper.Specs.ROLES) do
+        if opt[role.value] then
+            copy[role.value] = true
+            any = true
+        end
+    end
+
+    return any and copy or nil
+end
+
+function Groups:EncodeOptionalRoles(opt)
+    if type(opt) ~= "table" then return "" end
+    local codes = {}
+    for _, role in ipairs(GuildHelper.Specs.ROLES) do
+        if opt[role.value] and self.OPTIONALCODES[role.value] then tinsert(codes, self.OPTIONALCODES[role.value]) end
+    end
+
+    return table.concat(codes)
+end
+
+function Groups:DecodeOptionalRoles(text)
+    if type(text) ~= "string" or #text > 3 then return nil, false end
+    if text == "" then return nil, true end
+    local opt, any = {}, false
+    for index = 1, #text do
+        local role = self.OPTIONALROLES[text:sub(index, index)]
+        if not role or opt[role] then return nil, false end
+        opt[role] = true
+        any = true
+    end
+
+    return any and opt or nil, true
+end
+
+function Groups:IsRoleOptional(entry, role)
+    if not entry or type(entry.opt) ~= "table" or not entry.opt[role] then return false end
+    if entry.activity and self:IsOutdoor(self:GetListingMode(entry)) then return false end
+
+    return (entry[role] or 0) == 0 and self:Total(entry) > 0
+end
+
+function Groups:CanApplyWithRole(entry, role)
+    if not entry or not GuildHelper.Specs:GetRole(role) then return false end
+
+    return (entry[role] or 0) > 0 or self:IsRoleOptional(entry, role)
+end
+
 function Groups:CountAccepted(entry)
     local counts = {}
     for _, applicant in pairs(entry.applicants or {}) do
@@ -1150,8 +1203,21 @@ function Groups:UpdatePlannedNeeds(entry)
     if entry.kind ~= "P" or not self:IsOwn(entry) then return end
     entry.slots = self:GetSlots(entry)
     local accepted, reserved = self:CountAccepted(entry), self:CountReserved(entry.reserved)
+    local loose = 0
     for _, role in ipairs(GuildHelper.Specs.ROLES) do
-        entry[role.value] = max(0, (entry.slots[role.value] or 0) - (accepted[role.value] or 0) - (reserved[role.value] or 0))
+        local avail = max(0, (entry.slots[role.value] or 0) - (reserved[role.value] or 0))
+        local taken = accepted[role.value] or 0
+        if taken > avail then
+            loose = loose + taken - avail
+            entry[role.value] = 0
+        else
+            entry[role.value] = avail - taken
+        end
+    end
+    for _, role in ipairs({"DAMAGER", "HEALER", "TANK"}) do
+        local used = min(loose, entry[role])
+        entry[role] = entry[role] - used
+        loose = loose - used
     end
 end
 
@@ -1211,7 +1277,7 @@ end
 
 function Groups:GetStatusOptions(entry, applicant)
     local options = {}
-    local full = not applicant.accepted and (entry[applicant.role] or 0) == 0
+    local full = not applicant.accepted and not self:CanApplyWithRole(entry, applicant.role)
     local waiting = not self:CanConfirm(entry, applicant)
     for _, status in ipairs(self:GetMenuStatuses(entry, applicant)) do
         local blocked = (full and self.statuses[status].slot) or (waiting and status == self.CONFIRMED)
@@ -1224,7 +1290,7 @@ end
 function Groups:SetStatus(entry, applicant, status)
     if not entry or not applicant or not self:UsesStatus(entry) or not self:IsOwn(entry) or not self.statuses[status] then return end
     local slot = self.statuses[status].slot == true
-    if slot and not applicant.accepted and (entry[applicant.role] or 0) == 0 then return end
+    if slot and not applicant.accepted and not self:CanApplyWithRole(entry, applicant.role) then return end
     if not self:CanChangeStatus(entry, applicant) or (status == self.CONFIRMED and not self:CanConfirm(entry, applicant)) then return end
     entry.slots = self:GetSlots(entry)
     applicant.accepted = slot or nil
@@ -1242,7 +1308,7 @@ function Groups:Accept(entry, applicant)
     if self:UsesStatus(entry) and entry.calendarTitle and applicant and not applicant.inCalendar then return self:InviteToCalendar(entry, applicant) end
     if self:UsesStatus(entry) then return self:SetStatus(entry, applicant, self.CONFIRMED) end
     if not entry or not applicant or entry.kind ~= "P" or not self:IsOwn(entry) or applicant.accepted then return end
-    if (entry[applicant.role] or 0) == 0 then return end
+    if not self:CanApplyWithRole(entry, applicant.role) then return end
     entry.slots = self:GetSlots(entry)
     applicant.accepted = true
     applicant.unread = nil
@@ -1370,6 +1436,7 @@ function Groups:Broadcast(entry, syncSignups)
     self.sent[entry.key] = GetTime()
     self:Send(text .. "~" .. self:CleanText(entry.note, 252 - #text), "G" .. entry.id)
     self:BroadcastExtra(entry, firstBroadcast or syncSignups)
+    self:BroadcastOptional(entry, firstBroadcast or syncSignups)
     if firstBroadcast or syncSignups then self:BroadcastSignups(entry) end
     if entry.kind == "L" then self:BroadcastRoster(entry, firstBroadcast or syncSignups) end
 end
@@ -1400,6 +1467,14 @@ function Groups:BroadcastExtra(entry, force)
     for index, chunk in ipairs(chunks) do
         self:Send(header .. index .. "~" .. #chunks .. chunk, "X" .. entry.id .. ":" .. index)
     end
+end
+
+function Groups:BroadcastOptional(entry, force)
+    local codes = self:EncodeOptionalRoles(entry.opt)
+    local previous = entry.optSignature or ""
+    if (codes == "" and previous == "") or (not force and codes == previous) then return end
+    entry.optSignature = codes
+    self:Send("O~" .. entry.id .. "~" .. codes, "O" .. entry.id)
 end
 
 function Groups:BroadcastRoster(entry, force)
@@ -1436,7 +1511,7 @@ function Groups:BroadcastSignups(entry)
     local chunks, payload = {}, ""
     for _, applicant in pairs(entry.applicants or {}) do
         local status = self:UsesStatus(entry) and applicant.status
-        if (entry.kind == "P" or (applicant.expires or 0) > GetTime()) and (applicant.accepted or status or (entry[applicant.role] or 0) > 0) then
+        if (entry.kind == "P" or (applicant.expires or 0) > GetTime()) and (applicant.accepted or status or self:CanApplyWithRole(entry, applicant.role)) then
             local suffix = status and status ~= self:GetStatus({accepted = applicant.accepted}) and tostring(status) or ""
             local record = "~" .. applicant.name .. "~" .. applicant.role .. (applicant.accepted and "!" or "") .. suffix
             if #header + #payload + #record > 235 then
@@ -1552,6 +1627,7 @@ function Groups:Publish()
         entry.chatRepeatMinutes = draft.chatRepeatMinutes
     end
     entry.reserved = self:CopyReserved(draft.reserved)
+    entry.opt = not self:IsOutdoor(self.mode) and self:CopyOptionalRoles(draft.optional) or nil
     local counts = entry.kind == "L" and self:GetRecruitmentNeeds(self.mode, activity, entry.soloRole, nil, entry.reserved) or draft
     for _, role in ipairs(GuildHelper.Specs.ROLES) do
         entry[role.value] = counts[role.value]
@@ -1961,7 +2037,9 @@ function Groups:RestoreLiveEntry(entry, signupSerial)
     draft.soloChoice = entry.soloChoice or entry.soloRole
     draft.activities = self:GetActivityKeys(entry)
     draft.reserved = self:CopyReserved(entry.reserved) or {}
+    draft.optional = self:CopyOptionalRoles(entry.opt)
     entry.extraSignature = nil
+    entry.optSignature = nil
     draft.chatLanguage = entry.chatLanguage
     draft.chatRepeatMinutes = entry.chatRepeatMinutes
     if self.mode == mode then
@@ -2088,7 +2166,7 @@ function Groups:Apply()
     if entry.applied then
         self:Withdraw(entry)
         if calendar then calendar:RespondInvite(self:GetCalendarTitle(entry), entry.when, entry.owner, false) end
-    elseif (entry[role] or 0) > 0 then
+    elseif self:CanApplyWithRole(entry, role) then
         if entry.kind == "L" then
             for _, other in pairs(self.live) do
                 self:Withdraw(other)
@@ -2195,7 +2273,7 @@ function Groups:ReadSignupSnapshot(owner, parts)
         local key = self:Name(name)
         if parts[i + 1] == self.REMOVEDROLE then
             if self:IsSelfName(name) then snapshot.selfRemoved = true end
-        elseif key and GuildHelper.Specs:GetRole(role) and (accepted or status or (entry[role] or 0) > 0) then
+        elseif key and GuildHelper.Specs:GetRole(role) and (accepted or status or self:CanApplyWithRole(entry, role)) then
             if self:IsSelfName(name) then
                 snapshot.selfAccepted = accepted and role or nil
                 snapshot.selfStatus = status
@@ -2289,6 +2367,18 @@ function Groups:ReadExtra(owner, parts)
     return true
 end
 
+function Groups:ReadOptional(owner, parts)
+    if #parts ~= 4 or not parts[3] then return false end
+    local entry = self:Find(owner .. "#" .. parts[3])
+    if not entry or self:IsOwn(entry) or self:IsOutdoor(self:GetListingMode(entry)) then return false end
+    local opt, ok = self:DecodeOptionalRoles(parts[4])
+    if not ok then return false end
+    if self:EncodeOptionalRoles(entry.opt) == self:EncodeOptionalRoles(opt) then return false end
+    entry.opt = opt
+
+    return true
+end
+
 function Groups:ReadApplication(owner, sender, parts)
     local target, id = self:Name(parts[3]), parts[4]
     if not target or not id or not id:match("^%d+:%d+$") then return false end
@@ -2308,7 +2398,7 @@ function Groups:ReadApplication(owner, sender, parts)
     local keepsAccepted = previous and previous.accepted and previous.role == parts[5]
     if parts[2] == "W" and #parts == 4 then
         entry.applicants[owner] = nil
-    elseif parts[2] == "A" and #parts == 5 and GuildHelper.Specs:GetRole(parts[5]) and (keepsAccepted or (previous and previous.status and (previous.role == parts[5] or previous.invite)) or (entry[parts[5]] or 0) > 0) then
+    elseif parts[2] == "A" and #parts == 5 and GuildHelper.Specs:GetRole(parts[5]) and (keepsAccepted or (previous and previous.status and (previous.role == parts[5] or previous.invite)) or self:CanApplyWithRole(entry, parts[5])) then
         local isNew = previous == nil
         local own = self:IsOwn(entry)
         local keep = previous and (previous.role == parts[5] or previous.invite)
@@ -2376,6 +2466,8 @@ function Groups:OnMessage(message, sender)
         changed = self:ReadRoster(owner, parts)
     elseif command == "X" then
         changed = self:ReadExtra(owner, parts)
+    elseif command == "O" then
+        changed = self:ReadOptional(owner, parts)
     elseif command == "K" and #parts == 4 then
         local entry = self.live[owner .. "#" .. parts[3]]
         local leader = parts[4] ~= "" and self:Name(parts[4]) or nil
@@ -2419,6 +2511,7 @@ function Groups:TickOwnLive(own, now)
             self:Broadcast(own)
         else
             self:BroadcastExtra(own)
+            self:BroadcastOptional(own)
             self:BroadcastRoster(own)
         end
     end
@@ -2447,7 +2540,7 @@ function Groups:Tick()
             self.live[key] = nil
         else
             for name, applicant in pairs(entry.applicants or {}) do
-                if (applicant.expires or 0) <= now or (entry[applicant.role] or 0) == 0 then entry.applicants[name] = nil end
+                if (applicant.expires or 0) <= now or not self:CanApplyWithRole(entry, applicant.role) then entry.applicants[name] = nil end
             end
         end
     end
@@ -2472,7 +2565,7 @@ function Groups:Tick()
         end
         if entry.applied then
             local interval = entry.kind == "L" and self.INTERVAL or self.PLANINTERVAL
-            if entry.kind == "L" and (entry[entry.applied] or 0) == 0 then
+            if entry.kind == "L" and not self:CanApplyWithRole(entry, entry.applied) then
                 self:Withdraw(entry)
             elseif self.seen[entry.key] and now - self.seen[entry.key] < self.TTL and now - (self.applySent[entry.key] or -interval) >= interval then
                 self:SendApplication(entry)
@@ -2517,6 +2610,45 @@ function Groups:GetMassInviteNames(entry)
     end
 
     return names
+end
+
+function Groups:GetMissingPlanned(entry, planning)
+    local missing = {}
+    if not entry or not self:UsesStatus(entry) then return missing end
+    planning = planning or self:SplitApplicants(entry)
+    for _, applicant in ipairs(planning) do
+        if not self:IsSelfName(applicant.name) and not self:IsInOwnGroup(applicant.name) then tinsert(missing, applicant) end
+    end
+
+    return missing
+end
+
+function Groups:ShowMissingTooltip(owner, entry)
+    if not entry or not self:UsesStatus(entry) then return end
+    local missing = self:GetMissingPlanned(entry)
+    GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+    GameTooltip:SetText(format(GuildHelper:Trans("LID_GROUPMISSING"), #missing), 1, 1, 1)
+    if #missing == 0 then
+        GameTooltip:AddLine(GuildHelper:Trans("LID_GROUPMISSINGNONE"), 0.2, 0.9, 0.4, true)
+    else
+        for _, applicant in ipairs(missing) do
+            local member = GuildHelper.Members:FindByName(applicant.name)
+            local nameText = applicant.name
+            if member then
+                local r, g, b = GuildHelper.Members:GetClassColor(member)
+                nameText = format("|cff%02x%02x%02x%s|r", r * 255, g * 255, b * 255, applicant.name)
+            end
+
+            local right = (member and member.online) and (member.zone ~= "" and member.zone or GuildHelper:Trans("LID_ONLINE")) or GuildHelper:Trans("LID_GROUPOFFLINE")
+            local rr, rg, rb = (member and member.online) and 0.8 or 0.6, (member and member.online) and 0.8 or 0.6, (member and member.online) and 0.8 or 0.6
+            GameTooltip:AddDoubleLine(nameText, right, 1, 1, 1, rr, rg, rb)
+        end
+
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine(GuildHelper:Trans("LID_GROUPMISSINGTIP"), 0.75, 0.75, 0.75, true)
+    end
+
+    GameTooltip:Show()
 end
 
 function Groups:IsMassInviting(entry)
@@ -2600,8 +2732,15 @@ function Groups:Needs(entry)
     end
 
     local parts = {}
+    local optHex = GuildHelper.Theme:GetHex("accent")
+    local optTag = GuildHelper:Trans("LID_GROUPOPTTAG")
     for _, role in ipairs(GuildHelper.Specs.ROLES) do
-        tinsert(parts, GuildHelper.Specs:GetIconString(GuildHelper.Specs.ROLEICONS, role.coords) .. tostring(entry[role.value] or 0))
+        local count = entry[role.value] or 0
+        local label = tostring(count)
+        if count == 0 and self:IsRoleOptional(entry, role.value) then
+            label = optHex .. optTag .. "|r"
+        end
+        tinsert(parts, GuildHelper.Specs:GetIconString(GuildHelper.Specs.ROLEICONS, role.coords) .. label)
     end
 
     return table.concat(parts, "   ")
@@ -2645,6 +2784,7 @@ function Groups:LoadDraft(entry)
     draft.activity = entry.activity
     draft.activities = self:GetActivityKeys(entry)
     draft.reserved = self:CopyReserved(entry.reserved) or {}
+    draft.optional = self:CopyOptionalRoles(entry.opt)
     draft.note = entry.note or ""
     draft.chatLanguage = entry.chatLanguage or GuildHelper:GetLanguage()
     local stamp = date("*t", entry.when)
@@ -2664,6 +2804,7 @@ function Groups:NewDraft()
     local draft = self.draft[self.mode]
     draft.editing = nil
     draft.note = ""
+    draft.optional = nil
     self:ClearDraftReserved(draft)
     self:SyncNote()
     self:Refresh()
@@ -2761,9 +2902,13 @@ function Groups:CreateBox(parent, letters, numeric)
     box:SetAutoFocus(false)
     box:SetMaxLetters(letters)
     if numeric then box:SetNumeric(true) end
-    if not Theme:IsNative() then
+    if Theme:IsNative() then
+        Theme:FlatNative(box)
+    else
         box:SetTextInsets(8, 8, 0, 0)
-        Theme:Panel(box, "control", "border", 6)
+        box.fill, box.border = Theme:Panel(box, "control", "border", 6)
+        box:SetScript("OnEditFocusGained", function(sel) if sel.border then Theme:SetKey(sel.border, "accent") end end)
+        box:SetScript("OnEditFocusLost", function(sel) if sel.border then Theme:SetKey(sel.border, "border") end end)
     end
 
     Theme:Track(box, "text", "text", 13)
@@ -3016,6 +3161,66 @@ function Groups:LayoutReservations(y, outdoor, canAdd)
     return 40 + (#list > 0 and (row + 1) * 32 or 0)
 end
 
+function Groups:BuildOptionalRoles(form)
+    local Members = GuildHelper.Members
+    self.optionalLabel = self:Text(form, "LID_GROUPOPTIONALROLES", 14, -85)
+    self.optionalPills = {}
+    for index, role in ipairs(GuildHelper.Specs.ROLES) do
+        local roleValue = role.value
+        local pill = Members:CreatePill(form, "")
+        pill.roleValue = roleValue
+        if pill.SetMotionScriptsWhileDisabled then pill:SetMotionScriptsWhileDisabled(true) end
+        pill:SetScript("OnClick", function()
+            local draft = self.draft[self.mode]
+            draft.optional = draft.optional or {}
+            if draft.optional[roleValue] then
+                draft.optional[roleValue] = nil
+            else
+                draft.optional[roleValue] = true
+            end
+            if self:EncodeOptionalRoles(draft.optional) == "" then draft.optional = nil end
+            self:Refresh()
+        end)
+        pill:HookScript("OnEnter", function(sel)
+            GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+            GameTooltip:SetText(GuildHelper:Trans(sel.isRequired and "LID_GROUPOPTIONALNEEDEDTIP" or "LID_GROUPOPTIONALTIP"), 1, 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        pill:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        self.optionalPills[index] = pill
+    end
+end
+
+function Groups:LayoutOptionalRoles(y, outdoor, counts)
+    local Members, Specs = GuildHelper.Members, GuildHelper.Specs
+    local shown = not outdoor
+    self.optionalLabel:SetShown(shown)
+    if not shown then
+        for _, pill in ipairs(self.optionalPills) do pill:Hide() end
+
+        return 0
+    end
+    self.optionalLabel:SetPoint("TOPLEFT", self.form, "TOPLEFT", 14, y)
+    local draft = self.draft[self.mode]
+    local x = 150
+    for index, role in ipairs(Specs.ROLES) do
+        local pill = self.optionalPills[index]
+        local required = counts ~= nil and (counts[role.value] or 0) > 0
+        local active = not required and draft.optional ~= nil and draft.optional[role.value] == true
+        pill.isRequired = required
+        Members:SetPillText(pill, Specs:Format({role = role.value}))
+        Members:SetPillActive(pill, active)
+        pill:SetEnabled(not required)
+        pill:SetAlpha(required and 0.45 or 1)
+        pill:ClearAllPoints()
+        pill:SetPoint("TOPLEFT", self.form, "TOPLEFT", x, y + 7)
+        pill:Show()
+        x = x + pill:GetWidth() + 8
+    end
+
+    return 34
+end
+
 function Groups:BuildForm(content)
     local Members = GuildHelper.Members
     self.form = CreateFrame("Frame", nil, content)
@@ -3097,6 +3302,7 @@ function Groups:BuildForm(content)
         self.countBoxes[index] = box
     end
 
+    self:BuildOptionalRoles(self.form)
     self:BuildReservations(self.form)
     self.noteLabel = self:Text(self.form, "LID_GROUPNOTE", 14, -85)
     self.noteBox = self:CreateBox(self.form, 100)
@@ -3297,6 +3503,17 @@ function Groups:BuildDetail(content)
     self.massInviteButton:SetSize(130, 24)
     self.massInviteButton:SetScript("OnClick", function() self:MassInvite(self:Find(self.selected)) end)
     self.massInviteButton:Hide()
+    self.missingPill = GuildHelper.Members:CreatePill(self.planning, "")
+    self.missingPill:SetPoint("RIGHT", self.massInviteButton, "LEFT", -6, 0)
+    self.missingPill:SetScript("OnClick", function()
+        self.missingOnly = not self.missingOnly
+        self:UpdateDetail(self:Find(self.selected))
+    end)
+    self.missingPill:HookScript("OnEnter", function(sel)
+        self:ShowMissingTooltip(sel, self:Find(self.selected))
+    end)
+    self.missingPill:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    self.missingPill:Hide()
     self.requests = Dashboard:CreateList(Dashboard:CreateCard(self.detail, "LID_GROUPAPPLICANTS"))
     for _, widget in ipairs({self.inviteMemberButton, self.inviteBox}) do
         widget:SetParent(self.requests)
@@ -3478,9 +3695,9 @@ function Groups:SplitApplicants(entry)
     return planning, rest
 end
 
-function Groups:RefreshRequests(entry, planning, rest)
+function Groups:RefreshRequests(entry, planning, rest, planningEmpty)
     if not planning then planning, rest = self:SplitApplicants(entry) end
-    self:FillRequests(self.planning, self.planningRows, entry, planning, "LID_GROUPRAIDPLANEMPTY", true)
+    self:FillRequests(self.planning, self.planningRows, entry, planning, planningEmpty or "LID_GROUPRAIDPLANEMPTY", true)
     self:FillRequests(self.requests, self.requestRows, entry, rest, "LID_GROUPNOAPPLICANTS")
 end
 
@@ -3566,6 +3783,18 @@ function Groups:FillRequests(list, rows, entry, applicants, emptyKey, planningLi
             local status = usesStatus and self:FormatApplicantStatus(entry, applicant) or GuildHelper.Theme:GetHex("online") .. GuildHelper:Trans("LID_GROUPACCEPTED") .. "|r"
             role = role ~= "" and role .. "  -  " .. status or status
         end
+        if planningList and (IsInGroup() or self.missingOnly) then
+            local inGroup = self:IsSelfName(applicant.name) or self:IsInOwnGroup(applicant.name)
+            local presence
+            if inGroup then
+                presence = GuildHelper.Theme:GetHex("online") .. GuildHelper:Trans("LID_GROUPINGROUP") .. "|r"
+            elseif member and not member.online then
+                presence = GuildHelper.Theme:GetHex("muted") .. GuildHelper:Trans("LID_GROUPOFFLINE") .. "|r"
+            else
+                presence = GuildHelper.Theme:GetHex("accent") .. GuildHelper:Trans("LID_GROUPMISSINGTAG") .. "|r"
+            end
+            role = role ~= "" and role .. "  ·  " .. presence or presence
+        end
         local details = role ~= "" and "\n" .. role or ""
         local zone = member and (member.zone or "") ~= "" and "  " .. GuildHelper.Theme:GetHex("muted") .. member.zone .. "|r" or ""
         local label = applicant.name
@@ -3580,9 +3809,9 @@ function Groups:FillRequests(list, rows, entry, applicants, emptyKey, planningLi
         row.needsAccept = needsAccept
         GuildHelper.Theme:SetTrans(row.button.text, needsAccept and "LID_GROUPACCEPT" or GuildHelper.Members:GetInviteLabel())
         if outside then
-            row.button:SetEnabled(own and not self:IsInvitePending(applicant) and (applicant.accepted or (entry[applicant.role] or 0) > 0))
+            row.button:SetEnabled(own and not self:IsInvitePending(applicant) and (applicant.accepted or self:CanApplyWithRole(entry, applicant.role)))
         elseif needsAccept then
-            row.button:SetEnabled(own and (entry[applicant.role] or 0) > 0 and (not usesStatus or self:CanConfirm(entry, applicant)))
+            row.button:SetEnabled(own and self:CanApplyWithRole(entry, applicant.role) and (not usesStatus or self:CanConfirm(entry, applicant)))
         else
             row.button:SetEnabled(canInvite)
         end
@@ -3623,6 +3852,8 @@ function Groups:FillRequests(list, rows, entry, applicants, emptyKey, planningLi
     if not list.empty then
         list.empty = self:Text(list.body, emptyKey, 8, -5)
         list.empty:SetPoint("RIGHT", list.body, "RIGHT", -8, 0)
+    else
+        GuildHelper.Theme:SetTrans(list.empty, emptyKey)
     end
     list.empty:SetShown(#applicants == 0)
     list.body:SetHeight(max(30, #applicants * rowHeight))
@@ -3666,8 +3897,10 @@ function Groups:RefreshForm()
     pill.art:SetShown(texture ~= nil)
     Members:PillLabel(pill):SetPoint("LEFT", pill, "LEFT", texture and 100 or 8, 0)
     local counts = not planned and self:GetRecruitmentNeeds(self.mode, activity, draft.soloRole, nil, draft.reserved)
-    local reserveHeight = self:LayoutReservations((planned and -109 or -85) - extra, outdoor, planned or self:Total(counts) > 0)
-    local shift = extra + reserveHeight
+    local baseY = (planned and -109 or -85) - extra
+    local optHeight = self:LayoutOptionalRoles(baseY, outdoor, planned and draft or counts)
+    local reserveHeight = self:LayoutReservations(baseY - optHeight, outdoor, planned or self:Total(counts) > 0)
+    local shift = extra + optHeight + reserveHeight
     self.form:SetHeight((planned and 288 or 264) + shift)
     self.needsLabel:SetPoint("TOPLEFT", self.form, "TOPLEFT", 14, -51 - extra)
     self.liveNeeds:SetPoint("TOPLEFT", self.form, "TOPLEFT", 150, -51 - extra)
@@ -3687,6 +3920,7 @@ function Groups:RefreshForm()
         Members:SetPillText(self.soloRolePill, GuildHelper.Specs:Format(self:SyncSoloRole(draft)) or GuildHelper:Trans("LID_GROUPCHOOSEROLE"))
     end
     if not planned then
+        if not outdoor then counts.opt = draft.optional end
         local needs = outdoor and tostring(self:Total(counts)) or self:Needs(counts)
         if not showSoloRole then needs = needs .. "   " .. GuildHelper:Trans("LID_GROUPFROMGROUP") end
         self.liveNeeds:SetText(needs)
@@ -3809,6 +4043,11 @@ function Groups:RefreshList()
         elseif entry.invitedRole then
             info = info .. "   " .. GuildHelper.Theme:GetHex("online") .. GuildHelper:Trans("LID_GROUPINVITEDYOU") .. "|r"
         end
+        local hc = GuildHelper.Hardcore
+        if hc and hc:IsActive() and not self:IsRaid(entry) and not self:IsOutdoor(self:GetListingMode(entry)) then
+            local locked = hc:IsMemberLockedFor(hc:OwnDisplayName(), activity and activity.mapID, self:GetActivityName(entry))
+            if locked then info = info .. "   |cffff6666[" .. GuildHelper:Trans("LID_HCLOCKOUTLOCKED") .. "]|r" end
+        end
 
         row.info:SetText(info)
         row.note:SetText(entry.note or "")
@@ -3830,7 +4069,22 @@ function Groups:RefreshDetail()
     local foreign = entry ~= nil and not own
     self.detailTitle:SetText(entry and self:GetActivityName(entry) or GuildHelper:Trans("LID_GROUPSELECT"))
     self.detailInfo:SetText(entry and ((entry.name or "") .. " · " .. (entry.kind == "P" and self:FormatWhen(entry.when) or GuildHelper:Trans("LID_GROUPLIVETAG"))) or "")
-    self.detailNeeds:SetText(entry and self:Needs(entry) or "")
+    local needsText = entry and self:Needs(entry) or ""
+    local hc = GuildHelper.Hardcore
+    if entry and hc and hc:IsActive() and not self:IsRaid(entry) and not self:IsOutdoor(self:GetListingMode(entry)) then
+        local act = self:GetActivity(entry.activity)
+        local actName = self:GetActivityName(entry)
+        local isLocked, lockInfo = hc:IsMemberLockedFor(hc:OwnDisplayName(), act and act.mapID, actName)
+        if isLocked and lockInfo then
+            needsText = needsText .. "  ·  |cffff6666" .. GuildHelper:Trans("LID_HCLOCKOUTLOCKED") .. " (" .. hc:FormatRemaining(lockInfo.resetAt - hc:Now()) .. ")|r"
+        end
+
+        local free, lockedList = hc:GetDungeonLockoutSummary(act and act.mapID, actName, act and act.level, act and act.maxLevel)
+        if #free > 0 or #lockedList > 0 then
+            needsText = needsText .. "  ·  " .. format(GuildHelper:Trans("LID_HCLOCKOUTSUMMARY"), #free, #lockedList)
+        end
+    end
+    self.detailNeeds:SetText(needsText)
     self.detailNote:SetText(entry and entry.note or "")
     local showRoster = entry ~= nil and (entry.kind == "L" or (entry.reserved ~= nil and #entry.reserved > 0))
     self.roster:SetShown(showRoster)
@@ -3853,13 +4107,33 @@ function Groups:RefreshDetail()
     self.inviteBox:SetShown(showInvite)
     self.inviteMemberButton:SetShown(showInvite)
     if not showInvite then self.inviteSuggest:Hide() end
+    if not entry or entry.key ~= self.missingEntryKey then
+        self.missingEntryKey = entry and entry.key or nil
+        self.missingOnly = nil
+    end
     local planning, rest = self:SplitApplicants(entry)
     local showPlanning = entry ~= nil and self:UsesStatus(entry)
+    local missing = showPlanning and self:GetMissingPlanned(entry, planning) or {}
+    local shownPlanning = (showPlanning and self.missingOnly) and missing or planning
     self.planning:SetShown(showPlanning)
     self.massInviteButton:SetShown(showPlanning and own)
     if showPlanning and own then
         GuildHelper.Theme:SetTrans(self.massInviteButton.text, self:IsMassInviting(entry) and "LID_GROUPMASSINVITING" or "LID_GROUPMASSINVITE")
         self.massInviteButton:SetEnabled(self:CanMassInvite(entry))
+    end
+    if self.missingPill then
+        local showMissing = showPlanning and #planning > 1
+        self.missingPill:SetShown(showMissing)
+        if showMissing then
+            self.missingPill:ClearAllPoints()
+            if own then
+                self.missingPill:SetPoint("RIGHT", self.massInviteButton, "LEFT", -6, 0)
+            else
+                self.missingPill:SetPoint("TOPRIGHT", self.planning, "TOPRIGHT", -10, -6)
+            end
+            GuildHelper.Members:SetPillText(self.missingPill, format(GuildHelper:Trans("LID_GROUPMISSING"), #missing))
+            GuildHelper.Members:SetPillActive(self.missingPill, self.missingOnly == true)
+        end
     end
     self.requests:SetShown(entry ~= nil)
     self.requests:ClearAllPoints()
@@ -3871,7 +4145,7 @@ function Groups:RefreshDetail()
         self.planning:SetPoint("BOTTOMRIGHT", self.detail, "BOTTOM", -4, 6)
         self.requests:SetPoint("TOPLEFT", self.detail, "TOP", 4, -requestsTop)
     elseif showPlanning then
-        local height = 42 + max(30, #planning * self.REQUESTROW)
+        local height = 42 + max(30, #shownPlanning * self.REQUESTROW)
         self.planning:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 6, -requestsTop)
         self.planning:SetPoint("TOPRIGHT", self.detail, "TOPRIGHT", -6, -requestsTop)
         self.planning:SetHeight(height)
@@ -3890,7 +4164,7 @@ function Groups:RefreshDetail()
     self.whisper:SetPoint("LEFT", answering and self.answerDecline or self.apply, "RIGHT", 10, 0)
     self.whisper:SetShown(foreign)
     if entry then
-        self:RefreshRequests(entry, planning, rest)
+        self:RefreshRequests(entry, shownPlanning, rest, self.missingOnly and "LID_GROUPMISSINGNONE" or nil)
         if own then
             for _, applicant in pairs(entry.applicants or {}) do applicant.unread = nil end
         end
@@ -3904,7 +4178,7 @@ function Groups:RefreshDetail()
 
     self.rolePill:SetEnabled(true)
     GuildHelper.Theme:SetTrans(self.apply.text, applied and "LID_GROUPWITHDRAW" or "LID_GROUPAPPLY")
-    self.apply:SetEnabled(self:IsReady() and (applied ~= nil or (not entry.removedSelf and (entry[self:GetApplicationRole(entry)] or 0) > 0)))
+    self.apply:SetEnabled(self:IsReady() and (applied ~= nil or (not entry.removedSelf and self:CanApplyWithRole(entry, self:GetApplicationRole(entry)))))
 end
 
 function Groups:Refresh(fromTick)

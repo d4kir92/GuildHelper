@@ -85,4 +85,6 @@ calendar.lua
 bridge.lua
 guildlog.lua
 raidhistory.lua
+hardcore.lua
+hardcorepage.lua
 feedbackshare.lua

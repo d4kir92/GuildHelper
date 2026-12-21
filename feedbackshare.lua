@@ -4,8 +4,8 @@ GuildHelper.FeedbackShare = Share
 Share.PREFIX = "GHFeedShare"
 Share.CHANNEL = "GuildHelperDev"
 Share.PASSWORD = "ghfs7311"
-Share.DEVELOPERS = {"Dakir Klaue-CAMWOWEURealmPvE", "Dakir Flitzhuf-CAMWOWEURealmRP", "Xira Mondwächter-CAMWOWEURealmPvP"}
-Share.DEVELOPERGUIDS = {["Player-6855-0014A410"] = "Dakir Klaue", ["Player-6944-001833C7"] = "Dakir Flitzhuf", ["Player-6938-011B4142"] = "Xira Mondwächter"}
+Share.DEVELOPERS = {"Dakir Klaue-CAMWOWEURealmPvE", "Dakir Durstig-CAMWOWEURealmPvE", "Dakir Flitzhuf-CAMWOWEURealmRP", "Xira Mondwächter-CAMWOWEURealmPvP"}
+Share.DEVELOPERGUIDS = {["Player-6855-0014A410"] = "Dakir Klaue", ["Player-6855-0BBEADAA"] = "Dakir Durstig", ["Player-6944-001833C7"] = "Dakir Flitzhuf", ["Player-6938-011B4142"] = "Xira Mondwächter"}
 Share.COOLDOWN = 60
 Share.STAY = 300
 Share.ANSWERAGAIN = 600

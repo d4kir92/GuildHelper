@@ -31,6 +31,9 @@ local RaidHistory = {
     BOSSROW = 26,
     LOOTROW = 26,
     TRADEROW = 22,
+    ATTENDROW = 28,
+    ATTENDWINDOWS = {30, 60, 0},
+    ATTENDLABELS = {[30] = "LID_RAIDHISTDAYS30", [60] = "LID_RAIDHISTDAYS60", [0] = "LID_FBALL"},
     QUALITYFILTERS = {3, 4, 5},
     QUALITYLABELS = {[3] = "LID_RAIDHISTQ3", [4] = "LID_RAIDHISTQ4", [5] = "LID_RAIDHISTQ5"},
     ROLECODES = {
@@ -78,6 +81,9 @@ local RaidHistory = {
     },
     qualityFilter = 3,
     query = "",
+    view = "runs",
+    attendDays = 60,
+    attendQuery = "",
     pendingSend = {},
     replay = {},
     recentLocal = {},
@@ -2936,6 +2942,112 @@ function RaidHistory:GetFilteredRuns()
     return list
 end
 
+function RaidHistory:CalculateAttendance(days, query)
+    local store = self:GetStore()
+    local span = days ~= nil and days or self.attendDays
+    local now = self:Now()
+    local cutoff = type(span) == "number" and span > 0 and (now - span * 86400) or 0
+    local runs = {}
+    for _, source in ipairs({store and store.runs or {}, self.testRuns}) do
+        for _, run in pairs(source) do
+            local stamp = max(run.updated or 0, run.started or 0)
+            if self:HasContent(run) and stamp >= cutoff and type(run.players) == "table" and next(run.players) ~= nil then
+                tinsert(runs, run)
+            end
+        end
+    end
+
+    table.sort(runs, function(a, b)
+        local at = max(a.updated or 0, a.started or 0)
+        local bt = max(b.updated or 0, b.started or 0)
+        if at ~= bt then return at > bt end
+
+        return tostring(a.id) > tostring(b.id)
+    end)
+
+    local byKey = {}
+    for _, run in ipairs(runs) do
+        self:NormalizeRunPlayers(run)
+        local stamp = max(run.updated or 0, run.started or 0)
+        local runTitle = self:GetRunTitle(run)
+        local runTime = run.started or stamp
+        for pKey, pData in pairs(run.players) do
+            if type(pData) == "table" then
+                local entry = byKey[pKey]
+                if not entry then
+                    entry = {
+                        key = pKey,
+                        name = pData.name or pKey,
+                        class = pData.class,
+                        count = 0,
+                        lastTime = 0,
+                        roleCounts = {},
+                        runs = {}
+                    }
+
+                    byKey[pKey] = entry
+                end
+
+                if type(pData.name) == "string" and pData.name ~= ""
+                    and (not entry.name or (GuildHelper:IsForever() and pData.name:find(" ", 1, true) and not entry.name:find(" ", 1, true))) then
+                    entry.name = pData.name
+                end
+
+                if pData.class and not entry.class then entry.class = pData.class end
+                entry.count = entry.count + 1
+                if stamp > entry.lastTime then entry.lastTime = stamp end
+                if pData.role and self.ROLECODES[pData.role] then
+                    entry.roleCounts[pData.role] = (entry.roleCounts[pData.role] or 0) + 1
+                end
+
+                tinsert(entry.runs, {id = run.id, title = runTitle, time = runTime})
+            end
+        end
+    end
+
+    local filter = strlower(strtrim(query ~= nil and query or self.attendQuery or ""))
+    local totalRuns = #runs
+    local players = {}
+    for _, entry in pairs(byKey) do
+        local nameMatch = filter == "" or strlower(entry.name or ""):find(filter, 1, true) ~= nil
+        if nameMatch then
+            entry.pct = totalRuns > 0 and floor(entry.count * 100 / totalRuns + 0.5) or 0
+            entry.role = self:DominantRole(entry.roleCounts)
+            tinsert(players, entry)
+        end
+    end
+
+    table.sort(players, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        if a.lastTime ~= b.lastTime then return a.lastTime > b.lastTime end
+
+        return strlower(a.name or "") < strlower(b.name or "")
+    end)
+
+    return players, totalRuns
+end
+
+function RaidHistory:ShowAttendanceTooltip(owner, entry)
+    if not entry then return end
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:SetText(self:ColorPlayer(entry.name, entry.class))
+    GameTooltip:AddLine(format(GuildHelper:Trans("LID_RAIDHISTATTENDRATIO"), entry.count, self.attendTotalRuns or entry.count, entry.pct), 0.85, 0.85, 0.85)
+    if entry.runs and #entry.runs > 0 then
+        GameTooltip:AddLine(" ")
+        local limit = min(#entry.runs, 15)
+        for index = 1, limit do
+            local item = entry.runs[index]
+            GameTooltip:AddDoubleLine(item.title, date("%d.%m.%Y", item.time or 0), 1, 1, 1, 0.7, 0.7, 0.7)
+        end
+
+        if #entry.runs > limit then
+            GameTooltip:AddLine(format(GuildHelper:Trans("LID_GROUPCHATMORE"), #entry.runs - limit), 0.7, 0.7, 0.7)
+        end
+    end
+
+    GameTooltip:Show()
+end
+
 function RaidHistory:CountRunLoot(run, minQuality)
     local count = 0
     local threshold = minQuality or self.MINQUALITY
@@ -3130,20 +3242,42 @@ function RaidHistory:Build(content)
     panel:Hide()
     self.panel = panel
 
+    self.viewPills = {}
+    local viewOrder = {
+        {key = "runs", label = "LID_RAIDHISTRUNS"},
+        {key = "attendance", label = "LID_RAIDHISTATTENDANCE"}
+    }
+    local prevView
+    for _, item in ipairs(viewOrder) do
+        local pill = Members:CreatePill(panel, GuildHelper:Trans(item.label))
+        pill.viewKey = item.key
+        pill.labelKey = item.label
+        if prevView then
+            pill:SetPoint("LEFT", prevView, "RIGHT", 6, 0)
+        else
+            pill:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
+        end
+
+        pill:SetScript("OnClick", function()
+            self.view = item.key
+            self:Refresh()
+        end)
+        self.viewPills[item.key] = pill
+        prevView = pill
+    end
+
     local left = Dashboard:CreateCard(panel, "LID_RAIDHISTRUNS")
-    left:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
+    left:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -34)
     left:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", 0, 0)
     left:SetWidth(self.COLUMN)
     self.runsCard = left
 
-    local search = Theme:FlatNative(CreateFrame("EditBox", nil, left, "InputBoxTemplate"))
+    local search = Groups:CreateBox(left, 60)
     search:SetPoint("TOPLEFT", left, "TOPLEFT", 12, -32)
     search:SetPoint("TOPRIGHT", left, "TOPRIGHT", -12, -32)
-    search:SetHeight(24)
-    search:SetAutoFocus(false)
-    search:SetMaxLetters(60)
-    local placeholder = Theme:Text(search, 11, "muted")
-    placeholder:SetPoint("LEFT", search, "LEFT", 6, 0)
+    search:SetHeight(26)
+    local placeholder = Theme:Text(search, 11.5, "muted")
+    placeholder:SetPoint("LEFT", search, "LEFT", Theme:IsNative() and 6 or 9, 0)
     Theme:SetTrans(placeholder, "LID_RAIDHISTSEARCH")
     search:SetScript("OnTextChanged", function(sel)
         local text = sel:GetText() or ""
@@ -3241,10 +3375,10 @@ function RaidHistory:Build(content)
 
     local sub = Theme:Text(subBtn, 12, "muted")
     sub:SetPoint("TOPLEFT", subBtn, "TOPLEFT", 0, 0)
-    sub:SetPoint("RIGHT", subBtn, "RIGHT", 0, 0)
+    sub:SetPoint("BOTTOMRIGHT", subBtn, "BOTTOMRIGHT", 0, 0)
     sub:SetJustifyH("LEFT")
     sub:SetJustifyV("TOP")
-    sub:SetWordWrap(false)
+    sub:SetWordWrap(true)
     self.detailSub = sub
 
     local meta = Theme:Text(header, 12, "accent")
@@ -3324,6 +3458,111 @@ function RaidHistory:Build(content)
     self.detailEmpty:SetJustifyH("LEFT")
     self.detailEmpty:SetWordWrap(true)
     Theme:SetTrans(self.detailEmpty, "LID_RAIDHISTSELECT")
+
+    local attend = Dashboard:CreateCard(panel, "LID_RAIDHISTATTENDANCE")
+    attend:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -34)
+    attend:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", 0, 0)
+    attend:Hide()
+    self.attendCard = attend
+
+    local attendSummary = Theme:Text(attend, 12, "muted")
+    attendSummary:SetPoint("LEFT", attend.title, "RIGHT", 14, 0)
+    self.attendSummary = attendSummary
+
+    self.attendPills = {}
+    local prevWindow
+    for index = #self.ATTENDWINDOWS, 1, -1 do
+        local span = self.ATTENDWINDOWS[index]
+        local pill = Members:CreatePill(attend, GuildHelper:Trans(self.ATTENDLABELS[span]))
+        pill.span = span
+        pill.labelKey = self.ATTENDLABELS[span]
+        if prevWindow then
+            pill:SetPoint("RIGHT", prevWindow, "LEFT", -6, 0)
+        else
+            pill:SetPoint("TOPRIGHT", attend, "TOPRIGHT", -12, -8)
+        end
+
+        pill:SetScript("OnClick", function()
+            self.attendDays = span
+            self:Refresh()
+        end)
+        self.attendPills[span] = pill
+        prevWindow = pill
+    end
+
+    local attendSearch = Groups:CreateBox(attend, 50)
+    attendSearch:SetPoint("TOPLEFT", attend, "TOPLEFT", 12, -36)
+    attendSearch:SetSize(240, 26)
+    local attendPlaceholder = Theme:Text(attendSearch, 11.5, "muted")
+    attendPlaceholder:SetPoint("LEFT", attendSearch, "LEFT", Theme:IsNative() and 6 or 9, 0)
+    Theme:SetTrans(attendPlaceholder, "LID_RAIDHISTATTENDSEARCH")
+    attendSearch:SetScript("OnTextChanged", function(sel)
+        local text = sel:GetText() or ""
+        attendPlaceholder:SetShown(text == "")
+        if self.attendQuery == text then return end
+        self.attendQuery = text
+        self:RefreshAttendance()
+    end)
+    attendSearch:SetScript("OnEnterPressed", function(sel) sel:ClearFocus() end)
+    attendSearch:SetScript("OnEscapePressed", function(sel)
+        sel:SetText("")
+        sel:ClearFocus()
+    end)
+    self.attendSearchBox = attendSearch
+
+    local headerRow = CreateFrame("Frame", nil, attend)
+    headerRow:SetPoint("TOPLEFT", attend, "TOPLEFT", 12, -68)
+    headerRow:SetPoint("TOPRIGHT", attend, "TOPRIGHT", -24, -68)
+    headerRow:SetHeight(20)
+    local hPlayer = Theme:Text(headerRow, 11, "muted")
+    hPlayer:SetPoint("LEFT", headerRow, "LEFT", 8, 0)
+    Theme:SetTrans(hPlayer, "LID_NAME", true)
+    local hLast = Theme:Text(headerRow, 11, "muted")
+    hLast:SetPoint("RIGHT", headerRow, "RIGHT", -8, 0)
+    hLast:SetWidth(96)
+    hLast:SetJustifyH("RIGHT")
+    Theme:SetTrans(hLast, "LID_RAIDHISTLASTRAID", true)
+    local hRate = Theme:Text(headerRow, 11, "muted")
+    hRate:SetPoint("RIGHT", hLast, "LEFT", -12, 0)
+    hRate:SetWidth(90)
+    hRate:SetJustifyH("RIGHT")
+    Theme:SetTrans(hRate, "LID_RAIDHISTATTENDRATE", true)
+    local hRuns = Theme:Text(headerRow, 11, "muted")
+    hRuns:SetPoint("RIGHT", hRate, "LEFT", -12, 0)
+    hRuns:SetWidth(86)
+    hRuns:SetJustifyH("RIGHT")
+    Theme:SetTrans(hRuns, "LID_RAIDS", true)
+
+    local attendDivider = Theme:Line(attend, "divider")
+    attendDivider:SetHeight(1)
+    attendDivider:SetPoint("TOPLEFT", attend, "TOPLEFT", 12, -88)
+    attendDivider:SetPoint("TOPRIGHT", attend, "TOPRIGHT", -12, -88)
+
+    local attendScroll = CreateFrame("ScrollFrame", nil, attend)
+    attendScroll:SetPoint("TOPLEFT", attend, "TOPLEFT", 12, -92)
+    attendScroll:SetPoint("BOTTOMRIGHT", attend, "BOTTOMRIGHT", -16, 8)
+    local attendBody = CreateFrame("Frame", nil, attendScroll)
+    attendBody:SetSize(max(1, attendScroll:GetWidth()), 1)
+    attendScroll:SetScrollChild(attendBody)
+    attendScroll:EnableMouseWheel(true)
+    attendScroll:SetScript("OnMouseWheel", function(sel, delta)
+        sel:SetVerticalScroll(min(max(sel:GetVerticalScroll() - delta * 40, 0), sel:GetVerticalScrollRange()))
+    end)
+    attendScroll:SetScript("OnSizeChanged", function(_, width) attendBody:SetWidth(max(1, width)) end)
+    attendScroll:SetScript("OnScrollRangeChanged", function(sel)
+        sel:SetVerticalScroll(min(sel:GetVerticalScroll(), sel:GetVerticalScrollRange()))
+    end)
+    Feedback:AddThumb(attendScroll, -4)
+    self.attendScroll = attendScroll
+    self.attendBody = attendBody
+    self.attendRows = {}
+
+    self.attendEmpty = Theme:Text(attend, 12, "muted")
+    self.attendEmpty:SetPoint("TOPLEFT", attend, "TOPLEFT", 16, -104)
+    self.attendEmpty:SetPoint("RIGHT", attend, "RIGHT", -16, 0)
+    self.attendEmpty:SetJustifyH("LEFT")
+    self.attendEmpty:SetWordWrap(true)
+    Theme:SetTrans(self.attendEmpty, "LID_RAIDHISTATTENDEMPTY")
 end
 
 function RaidHistory:FindSelected()
@@ -3486,20 +3725,20 @@ function RaidHistory:GetTradeRow(index)
     row = CreateFrame("Button", nil, self.detailBody)
     row:SetHeight(self.TRADEROW)
     row:RegisterForClicks("RightButtonUp")
-    row.bg = Theme:Round(row, "control", 4)
-    row.bg:ClearAllPoints()
-    row.bg:SetPoint("TOPLEFT", row, "TOPLEFT", 28, -1)
-    row.bg:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 1)
-    row.accent = Theme:Line(row, "accent")
+    row.bgFrame = CreateFrame("Frame", nil, row)
+    row.bgFrame:SetPoint("TOPLEFT", row, "TOPLEFT", 28, -1)
+    row.bgFrame:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -4, 1)
+    row.bg = Theme:Round(row.bgFrame, "control", 4)
+    row.accent = Theme:Line(row.bgFrame, "accent")
     row.accent:SetWidth(2)
-    row.accent:SetPoint("TOPLEFT", row, "TOPLEFT", 28, -3)
-    row.accent:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 28, 3)
-    row.time = Theme:Text(row, 11, "muted")
-    row.time:SetPoint("RIGHT", row, "RIGHT", -10, 0)
+    row.accent:SetPoint("TOPLEFT", row.bgFrame, "TOPLEFT", 0, -2)
+    row.accent:SetPoint("BOTTOMLEFT", row.bgFrame, "BOTTOMLEFT", 0, 2)
+    row.time = Theme:Text(row.bgFrame, 11, "muted")
+    row.time:SetPoint("RIGHT", row.bgFrame, "RIGHT", -6, 0)
     row.time:SetJustifyH("RIGHT")
     row.time:SetWidth(84)
-    row.text = Theme:Text(row, 11, "muted")
-    row.text:SetPoint("LEFT", row, "LEFT", 38, 0)
+    row.text = Theme:Text(row.bgFrame, 11, "muted")
+    row.text:SetPoint("LEFT", row.bgFrame, "LEFT", 10, 0)
     row.text:SetPoint("RIGHT", row.time, "LEFT", -10, 0)
     row.text:SetJustifyH("LEFT")
     row.text:SetWordWrap(false)
@@ -3524,12 +3763,115 @@ function RaidHistory:Hide()
     if self.panel then self.panel:Hide() end
 end
 
+function RaidHistory:GetAttendRow(index)
+    local row = self.attendRows[index]
+    if row then return row end
+    row = CreateFrame("Button", nil, self.attendBody)
+    row:SetPoint("TOPLEFT", self.attendBody, "TOPLEFT", 0, -(index - 1) * self.ATTENDROW)
+    row:SetPoint("TOPRIGHT", self.attendBody, "TOPRIGHT", 0, -(index - 1) * self.ATTENDROW)
+    row:SetHeight(self.ATTENDROW - 2)
+    row.stripe = row:CreateTexture(nil, "BACKGROUND")
+    row.stripe:SetAllPoints(row)
+    row.stripe:SetColorTexture(0.5, 0.5, 0.5, 0.06)
+    row.stripe:SetShown(index % 2 == 0)
+    row.hoverBg = Theme:Round(row, "rowHover", 5)
+    row.hoverBg:SetShown(false)
+    row.last = Theme:Text(row, 12, "muted")
+    row.last:SetPoint("RIGHT", row, "RIGHT", -16, 0)
+    row.last:SetWidth(96)
+    row.last:SetJustifyH("RIGHT")
+    row.rate = Theme:Text(row, 12.5, "text")
+    row.rate:SetPoint("RIGHT", row.last, "LEFT", -12, 0)
+    row.rate:SetWidth(90)
+    row.rate:SetJustifyH("RIGHT")
+    row.runs = Theme:Text(row, 12, "muted")
+    row.runs:SetPoint("RIGHT", row.rate, "LEFT", -12, 0)
+    row.runs:SetWidth(86)
+    row.runs:SetJustifyH("RIGHT")
+    row.name = Theme:Text(row, 12.5, "text")
+    row.name:SetPoint("LEFT", row, "LEFT", 8, 0)
+    row.name:SetPoint("RIGHT", row.runs, "LEFT", -10, 0)
+    row.name:SetJustifyH("LEFT")
+    row.name:SetWordWrap(false)
+    row:SetScript("OnEnter", function(sel)
+        sel.hoverBg:SetShown(true)
+        if sel.entry then self:ShowAttendanceTooltip(sel, sel.entry) end
+    end)
+    row:SetScript("OnLeave", function(sel)
+        sel.hoverBg:SetShown(false)
+        GameTooltip:Hide()
+    end)
+    row:SetScript("OnClick", function(sel)
+        if not sel.entry then return end
+        local member = self:FindGuildMember(sel.entry.name, nil, sel.entry.class)
+        if member then Members:Focus(member) end
+    end)
+    self.attendRows[index] = row
+
+    return row
+end
+
+function RaidHistory:RefreshAttendance()
+    if not self.attendCard or not self.attendCard:IsVisible() then return end
+    for _, span in ipairs(self.ATTENDWINDOWS) do
+        local pill = self.attendPills and self.attendPills[span]
+        if pill then
+            Members:SetPillText(pill, GuildHelper:Trans(pill.labelKey))
+            Members:SetPillActive(pill, self.attendDays == span)
+        end
+    end
+
+    local players, totalRuns = self:CalculateAttendance(self.attendDays, self.attendQuery)
+    self.attendTotalRuns = totalRuns
+    if self.attendSummary then
+        self.attendSummary:SetText(format(GuildHelper:Trans("LID_RAIDHISTATTENDSUMMARY"), totalRuns, #players))
+    end
+
+    for index, entry in ipairs(players) do
+        local row = self:GetAttendRow(index)
+        row.entry = entry
+        local icon = entry.role and self:RoleIcon(entry.role) or ""
+        row.name:SetText((icon ~= "" and (icon .. " ") or "") .. self:ColorPlayer(entry.name, entry.class))
+        row.runs:SetText(format("%d / %d", entry.count, totalRuns))
+        local colorKey = entry.pct >= 75 and "online" or (entry.pct >= 50 and "accent" or "muted")
+        Theme:SetKey(row.rate, colorKey)
+        row.rate:SetTextColor(Theme:GetColor(colorKey))
+        row.rate:SetText(format("%d%%", entry.pct))
+        row.last:SetText(entry.lastTime > 0 and date("%d.%m.%Y", entry.lastTime) or "–")
+        row.hoverBg:SetShown(false)
+        row:Show()
+    end
+
+    for index = #players + 1, #self.attendRows do
+        self.attendRows[index].entry = nil
+        self.attendRows[index]:Hide()
+    end
+
+    self.attendBody:SetHeight(max(1, #players * self.ATTENDROW))
+    self.attendEmpty:SetShown(#players == 0)
+end
+
 function RaidHistory:ClearFocus()
     if self.searchBox then self.searchBox:ClearFocus() end
+    if self.attendSearchBox then self.attendSearchBox:ClearFocus() end
 end
 
 function RaidHistory:Refresh()
     if not self.panel or not self.panel:IsVisible() then return end
+    for key, pill in pairs(self.viewPills or {}) do
+        Members:SetPillText(pill, GuildHelper:Trans(pill.labelKey))
+        Members:SetPillActive(pill, self.view == key)
+    end
+
+    local attendanceView = self.view == "attendance"
+    if self.runsCard then self.runsCard:SetShown(not attendanceView) end
+    if self.detailCard then self.detailCard:SetShown(not attendanceView) end
+    if self.attendCard then self.attendCard:SetShown(attendanceView) end
+    if attendanceView then
+        self:RefreshAttendance()
+
+        return
+    end
     for _, quality in ipairs(self.QUALITYFILTERS) do
         local pill = self.qualityPills[quality]
         if pill then
@@ -3630,12 +3972,12 @@ function RaidHistory:RefreshDetail(run)
     end
 
     local lineCount = #lines
-    local extraH = max(0, lineCount - 1) * 15
+    local extraH = max(0, lineCount - 1) * 16
     self.detailHeader:SetHeight(76 + extraH)
     self.detailTitle:SetPoint("TOPLEFT", self.detailHeader, "TOPLEFT", textLeft, -2)
     if self.detailSubBtn then
         self.detailSubBtn:SetPoint("TOPLEFT", self.detailHeader, "TOPLEFT", textLeft, -24)
-        self.detailSubBtn:SetHeight(16 + extraH)
+        self.detailSubBtn:SetHeight(18 + extraH)
     else
         self.detailSub:SetPoint("TOPLEFT", self.detailHeader, "TOPLEFT", textLeft, -24)
     end

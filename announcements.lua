@@ -16,7 +16,7 @@ function Groups:GetChatCooldown()
 end
 
 function Groups:GetLiveChatState(entry, text)
-    return table.concat({text, entry.activity, entry.note or "", entry.chatLanguage or "", entry.soloRole or "", entry.rosterSignature or ""}, "\n")
+    return table.concat({text, entry.activity, entry.note or "", entry.chatLanguage or "", entry.soloRole or "", self:EncodeOptionalRoles(entry.opt), entry.rosterSignature or ""}, "\n")
 end
 
 function Groups:GetLiveAnnouncementDelay(entry, state, clock, now)
@@ -32,9 +32,17 @@ function Groups:AnnouncementText(entry)
     if self:IsOutdoor(self:GetListingMode(entry)) then
         needs[1] = GuildHelper:Trans("LID_GROUPNEEDS", lang) .. " " .. self:Total(entry)
     else
+        local optional = {}
         for _, role in ipairs(GuildHelper.Specs.ROLES) do
             local count = entry[role.value] or 0
-            if count > 0 then tinsert(needs, count .. " [" .. GuildHelper:Trans(role.label, lang) .. "]") end
+            if count > 0 then
+                tinsert(needs, count .. " [" .. GuildHelper:Trans(role.label, lang) .. "]")
+            elseif self:IsRoleOptional(entry, role.value) then
+                tinsert(optional, "[" .. GuildHelper:Trans(role.label, lang) .. "]")
+            end
+        end
+        if #optional > 0 then
+            tinsert(needs, format(GuildHelper:Trans("LID_GROUPCHATOPT", lang), table.concat(optional, " ")))
         end
     end
 
@@ -116,6 +124,7 @@ function Groups:HasDraftChanges(entry)
     if not activity or activity.value ~= entry.activity then return true end
     if table.concat(self:GetDraftActivities(self.mode), ",") ~= table.concat(self:GetActivityKeys(entry), ",") then return true end
     if self:ReservedSignature(draft.reserved) ~= self:ReservedSignature(entry.reserved) then return true end
+    if not self:IsOutdoor(self.mode) and self:EncodeOptionalRoles(draft.optional) ~= self:EncodeOptionalRoles(entry.opt) then return true end
     if self:CleanText(draft.note, 110) ~= (entry.note or "") then return true end
     if (draft.chatLanguage or GuildHelper:GetLanguage()) ~= (entry.chatLanguage or GuildHelper:GetLanguage()) then return true end
     if entry.kind == "L" then return draft.soloRole ~= entry.soloRole end
@@ -216,7 +225,7 @@ function Groups:TickAnnouncements(timed)
         self:PromptAnnouncement(selected, liveState, clock)
         return
     end
-    self:SendAnnouncement(selected, text, liveState)
+    self:SendAnnouncement(selected, text, liveState, not timed)
 end
 
 function Groups:PromptAnnouncement(entry, state, clock)
@@ -236,11 +245,85 @@ function Groups:PostNow(key)
         return
     end
     local text = self:AnnouncementText(entry)
-    self:SendAnnouncement(entry, text, entry.kind ~= "P" and self:GetLiveChatState(entry, text) or nil)
+    self:SendAnnouncement(entry, text, entry.kind ~= "P" and self:GetLiveChatState(entry, text) or nil, true)
     self:Refresh()
 end
 
-function Groups:SendAnnouncement(selected, text, liveState)
+function Groups:HasCommunityAPI()
+    return C_Club ~= nil and C_Club.GetSubscribedClubs ~= nil and C_Club.GetStreams ~= nil and C_Club.SendMessage ~= nil
+end
+
+function Groups:AddClubStreams(list, map, clubId, clubName, guildStreamType, officerStreamType)
+    local okStreams, streams = pcall(C_Club.GetStreams, clubId)
+    if not okStreams or type(streams) ~= "table" then return end
+    local valid = {}
+    for _, stream in ipairs(streams) do
+        if type(stream) == "table" and stream.streamId ~= nil and GuildHelper:CanAccessValues(stream.streamId, stream.name)
+            and (guildStreamType == nil or stream.streamType ~= guildStreamType)
+            and (officerStreamType == nil or stream.streamType ~= officerStreamType) then
+            tinsert(valid, stream)
+        end
+    end
+    for _, stream in ipairs(valid) do
+        local streamName = type(stream.name) == "string" and strtrim(stream.name) or ""
+        local label = (#valid > 1 and streamName ~= "") and (clubName .. " · " .. streamName) or clubName
+        local key = tostring(clubId) .. ":" .. tostring(stream.streamId)
+        local item = {value = key, label = label, clubId = clubId, streamId = stream.streamId}
+        tinsert(list, item)
+        map[key] = item
+    end
+end
+
+function Groups:GetCommunityChannels()
+    local list, map = {}, {}
+    if not self:HasCommunityAPI() then return list, map end
+    local okClubs, clubs = pcall(C_Club.GetSubscribedClubs)
+    if not okClubs or type(clubs) ~= "table" then return list, map end
+    local guildType = Enum and Enum.ClubType and Enum.ClubType.Guild
+    local guildClubId = C_Club.GetGuildClubId and select(2, pcall(C_Club.GetGuildClubId)) or nil
+    local guildStreamType = Enum and Enum.ClubStreamType and Enum.ClubStreamType.Guild
+    local officerStreamType = Enum and Enum.ClubStreamType and Enum.ClubStreamType.Officer
+    for _, club in ipairs(clubs) do
+        if type(club) == "table" and club.clubId ~= nil and GuildHelper:CanAccessValues(club.clubId, club.name)
+            and (guildType == nil or club.clubType ~= guildType)
+            and (guildClubId == nil or club.clubId ~= guildClubId) then
+            local clubName = type(club.name) == "string" and strtrim(club.name) or ""
+            if clubName ~= "" then self:AddClubStreams(list, map, club.clubId, clubName, guildStreamType, officerStreamType) end
+        end
+    end
+    table.sort(list, function(a, b) return strlower(a.label) < strlower(b.label) end)
+
+    return list, map
+end
+
+function Groups:ResolveCommunity(key)
+    if type(key) ~= "string" or key == "" then return nil end
+    local _, map = self:GetCommunityChannels()
+
+    return map[key]
+end
+
+function Groups:GetCommunityOptions()
+    local options = {{value = "", label = GuildHelper:Trans("LID_NONE")}}
+    local channels = self:GetCommunityChannels()
+    for _, item in ipairs(channels) do
+        tinsert(options, {value = item.value, label = item.label})
+    end
+
+    return options, #channels
+end
+
+function Groups:SendCommunityAnnouncement(text)
+    if not self:HasCommunityAPI() then return false end
+    local key = GuildHelper.Bridge and GuildHelper.Bridge:GetCommunityChannel() or ""
+    local target = self:ResolveCommunity(key)
+    if not target then return false end
+    local ok = pcall(C_Club.SendMessage, target.clubId, target.streamId, text)
+
+    return ok
+end
+
+function Groups:SendAnnouncement(selected, text, liveState, fromClick)
     local now, clock = time(), GetTime()
     local send = C_ChatInfo and C_ChatInfo.SendChatMessage or SendChatMessage
     if not send then return end
@@ -248,6 +331,7 @@ function Groups:SendAnnouncement(selected, text, liveState)
     if #text > 255 then return end
     self.chatSendingAt = clock
     send(text, "GUILD")
+    if fromClick then self:SendCommunityAnnouncement(text) end
     GuildHelper:SetConfig("GROUPCHATLAST", now)
     self.lastChatSend = clock
     selected.chatPending = nil
@@ -307,7 +391,9 @@ end
 function Groups:RefreshAnnouncementOptions(planned, extra)
     local draft = self.draft[self.mode]
     local y = (planned and -177 or -119) - extra
+    self.chatRepeatLabel:ClearAllPoints()
     self.chatRepeatLabel:SetPoint("TOPLEFT", self.form, "TOPLEFT", 14, -153 - extra)
+    self.chatRepeat:ClearAllPoints()
     self.chatRepeat:SetPoint("TOPLEFT", self.form, "TOPLEFT", 150, -146 - extra)
     self.chatLabel:ClearAllPoints()
     self.chatLabel:SetPoint("TOPLEFT", self.form, "TOPLEFT", 14, y)
@@ -357,6 +443,7 @@ function Groups:RegisterChatRoleIcons()
     local register = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or ChatFrame_AddMessageEventFilter
     if not register then return end
     register("CHAT_MSG_GUILD", function(...) return Groups:ChatRoleIcons(...) end)
+    register("CHAT_MSG_COMMUNITIES_CHANNEL", function(...) return Groups:ChatRoleIcons(...) end)
     self.chatRoleFilterRegistered = true
 end
 

@@ -355,7 +355,9 @@ function Requests:RenderDetail(row, bucket)
     page.title:SetText(title)
     page.icon:SetTexture(icon)
     Recipes:SetTooltip(page.header, nil, row.item > 0 and row.item or nil)
-    page.subtitle:SetText(Orders:ContactLabel(row.name, nil, true) .. "  ·  " .. Feedback:FormatDate(self:Created(row.id)))
+    local hc = GuildHelper.Hardcore
+    local sfAuthor = hc and hc:IsActive() and hc:SelfFoundTag(row.name) or ""
+    page.subtitle:SetText(sfAuthor .. Orders:ContactLabel(row.name, nil, true) .. "  ·  " .. Feedback:FormatDate(self:Created(row.id)))
     if page.detailRow ~= row.id then
         page.detailRow = row.id
         page.commentBox:SetText("")
@@ -379,6 +381,7 @@ function Requests:RenderDetail(row, bucket)
         end
     end)
     if own then
+        page.primary:SetEnabled(true)
         Theme:SetTrans(page.primary.text, "LID_REQ_MARKDONE")
         page.primary:SetScript("OnClick", function() self:SetStatus(row.id, "D") end)
         Theme:SetTrans(page.secondary.text, "LID_FBDELETE")
@@ -387,8 +390,18 @@ function Requests:RenderDetail(row, bucket)
             self:SetStatus(row.id, "X")
         end)
     else
+        local hcSelf = hc and hc:IsActive() and (hc:IsSelfFound() or hc:IsMemberSelfFound(row.name))
         Theme:SetTrans(page.primary.text, helping and ("LID_REQ_UNHELP_" .. row.mode) or ("LID_REQ_HELP_" .. row.mode))
-        page.primary:SetScript("OnClick", function() self:Help(row.id, not helping) end)
+        page.primary:SetEnabled(not hcSelf or helping)
+        page.primary:SetScript("OnClick", function()
+            if hcSelf and not helping then
+                GuildHelper:MSG(GuildHelper:Trans("LID_HCSFNOACTION"))
+
+                return
+            end
+
+            self:Help(row.id, not helping)
+        end)
         Theme:SetTrans(page.secondary.text, "LID_WHISPER")
         page.secondary:SetScript("OnClick", function()
             local target = Members:FindByName(row.name)
