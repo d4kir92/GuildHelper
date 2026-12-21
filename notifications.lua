@@ -1,8 +1,20 @@
 local _, GuildHelper = ...
 local Notifications = {queue = {}, seen = {}, started = time()}
 Notifications.ADDED = "2026-11-26"
-Notifications.NEW_TYPES = {"NEWLIVE", "NEWPLANNED", "APPLICATION", "NEWIDEA", "NEWBUG"}
-Notifications.GROUPS = {{label = "LID_GROUPFINDER", kinds = {"NEWLIVE", "NEWPLANNED", "APPLICATION"}}, {label = "LID_FEEDBACK", kinds = {"NEWIDEA", "NEWBUG"}}, {label = "LID_REQUESTS", kinds = {"REQUESTCOMMENT"}}}
+Notifications.NEW_TYPES = {"NEWLIVE", "NEWPLANNED", "APPLICATION", "NEWLIVERAID", "NEWPLANNEDRAID", "RAIDAPPLICATION", "NEWORDER", "NEWIDEA", "NEWBUG", "FEEDBACKCOMMENT", "NEWREQUEST", "NEWEVENT", "NEWPOLL"}
+Notifications.GROUPS = {
+    {label = "LID_GROUPFINDER", kinds = {"NEWLIVE", "NEWPLANNED", "APPLICATION"}},
+    {label = "LID_RAIDS", kinds = {"NEWLIVERAID", "NEWPLANNEDRAID", "RAIDAPPLICATION"}, added = "2026-12-21"},
+    {label = "LID_ORDER_TITLE", kinds = {"NEWORDER"}, added = "2026-12-21"},
+    {label = "LID_FEEDBACK", kinds = {"NEWIDEA", "NEWBUG", "FEEDBACKCOMMENT"}},
+    {label = "LID_REQUESTS", kinds = {"NEWREQUEST", "REQUESTCOMMENT"}},
+    {label = "LID_EVENTS", kinds = {"NEWEVENT"}, added = "2026-12-21"},
+    {label = "LID_POLLS", kinds = {"NEWPOLL"}, added = "2026-12-21"}
+}
+Notifications.ADDED_BY_KIND = {
+    FEEDBACKCOMMENT = "2026-12-21",
+    NEWREQUEST = "2026-12-21"
+}
 Notifications.HOLDADDED = "2026-11-27"
 Notifications.MUTEADDED = "2026-12-21"
 Notifications.HOLDKINDS = {"PVP", "PARTY", "RAID"}
@@ -14,18 +26,53 @@ Notifications.LEGACY_POPUP_KEYS = {
     "NOTIFYLOGPROFESSION", "NOTIFYLOGLEGACY", "NOTIFYLOGDUNGEON", "NOTIFYLOGRAID",
     "NOTIFYLOGDEATH", "NOTIFYHCSOS"
 }
+Notifications.CHAT_DEFAULT_ON = {
+    MAXLEVELCHAT = true,
+    CHATNEWEVENT = true,
+    CHATEVENTREMINDER = true,
+    CHATFEEDBACKCOMMENT = true,
+    CHATREQUESTCOMMENT = true,
+    CHATNEWORDER = true,
+    CHATAPPLICATION = true,
+    CHATRAIDAPPLICATION = true,
+    CHATWATCH = true
+}
 GuildHelper.Notifications = Notifications
 
 function Notifications:MigrateDefaults()
     GHTABPC = GHTABPC or {}
-    if GHTABPC.NOTIFYDEFAULTV2 then return end
-    local isExisting = next(GHTABPC) ~= nil
-    if isExisting then
-        for _, key in ipairs(self.LEGACY_POPUP_KEYS) do
-            if GHTABPC[key] == nil then GHTABPC[key] = true end
+    if not GHTABPC.NOTIFYDEFAULTV2 then
+        local isExisting = next(GHTABPC) ~= nil
+        if isExisting then
+            for _, key in ipairs(self.LEGACY_POPUP_KEYS) do
+                if GHTABPC[key] == nil then GHTABPC[key] = true end
+            end
         end
+        GHTABPC.NOTIFYDEFAULTV2 = true
     end
-    GHTABPC.NOTIFYDEFAULTV2 = true
+    if not GHTABPC.NOTIFYRAIDSPLIT then
+        local pairsList = {
+            {"NOTIFYNEWLIVE", "NOTIFYNEWLIVERAID"},
+            {"NOTIFYNEWPLANNED", "NOTIFYNEWPLANNEDRAID"},
+            {"NOTIFYAPPLICATION", "NOTIFYRAIDAPPLICATION"},
+            {"CHATNEWLIVE", "CHATNEWLIVERAID"},
+            {"CHATNEWPLANNED", "CHATNEWPLANNEDRAID"},
+            {"CHATAPPLICATION", "CHATRAIDAPPLICATION"},
+        }
+        for _, pair in ipairs(pairsList) do
+            if GHTABPC[pair[1]] ~= nil and GHTABPC[pair[2]] == nil then
+                GHTABPC[pair[2]] = GHTABPC[pair[1]]
+            end
+        end
+        GHTABPC.NOTIFYRAIDSPLIT = true
+    end
+    if not GHTABPC.NOTIFYEXTRASV1 then
+        if GHTABPC.SETUPDONE then
+            if GHTABPC.NOTIFYNEWORDER == nil then GHTABPC.NOTIFYNEWORDER = true end
+            if GHTABPC.NOTIFYFEEDBACKCOMMENT == nil then GHTABPC.NOTIFYFEEDBACKCOMMENT = true end
+        end
+        GHTABPC.NOTIFYEXTRASV1 = true
+    end
 end
 
 function Notifications:GetDisplayTime()
@@ -130,6 +177,16 @@ function Notifications:Create()
             GuildHelper.Window:SelectPage("events")
             GuildHelper.Window.frame:Show()
             if GuildHelper.Events and GuildHelper.Events.Select then GuildHelper.Events:Select(notice.eventReminder) end
+        elseif notice.newEvent and notice.guild == GuildHelper.Sync:GetGuildKey() then
+            GuildHelper.Window:SelectPage("events")
+            GuildHelper.Window.frame:Show()
+            if GuildHelper.Events and GuildHelper.Events.Select then GuildHelper.Events:Select(notice.newEvent) end
+        elseif notice.newPoll and notice.guild == GuildHelper.Sync:GetGuildKey() then
+            if GuildHelper.Polls then GuildHelper.Polls.selected = notice.newPoll end
+            GuildHelper.Window:SelectPage("polls")
+            GuildHelper.Window.frame:Show()
+        elseif notice.newRequest and notice.guild == GuildHelper.Sync:GetGuildKey() then
+            GuildHelper.Requests:Open(notice.newRequest)
         elseif notice.watchGroup and notice.guild == GuildHelper.Sync:GetGuildKey() then
             local entry = GuildHelper.Groups:Find(notice.watchGroup)
             if entry then GuildHelper.Groups:OpenListing(entry) end
@@ -199,7 +256,7 @@ end
 function Notifications:IsChatEnabled(setting)
     if type(setting) ~= "string" then return false end
 
-    return GuildHelper:GetConfig(setting, true) == true
+    return GuildHelper:GetConfig(setting, self.CHAT_DEFAULT_ON[setting] == true) == true
 end
 
 function Notifications:PrintChat(setting, text)
@@ -341,11 +398,13 @@ function Notifications:Application(id, applicant, author)
     local guild = GuildHelper.Sync:GetGuildKey()
     if not guild then return end
     local entry = GuildHelper.Groups and GuildHelper.Groups:Find(id)
+    local isRaid = entry and GuildHelper.Groups:GetRaidSize(entry.activity) ~= nil
+    local kind = isRaid and "RAIDAPPLICATION" or "APPLICATION"
     local activity = entry and GuildHelper.Groups:GetActivityName(entry) or ""
     local who = author or applicant or "?"
-    self:PrintChat("CHATAPPLICATION", format("%s: %s%s", GuildHelper:Trans("LID_NOTIFICATIONAPPLICATION"), who, activity ~= "" and (" — " .. activity) or ""))
-    if not self:IsEnabled("NOTIFYAPPLICATION") then return end
-    self:Enqueue({id = id, guild = guild, applicant = applicant, author = author, setting = "NOTIFYAPPLICATION", queued = self:GetDisplayTime()})
+    self:PrintChat("CHAT" .. kind, format("%s: %s%s", GuildHelper:Trans("LID_NOTIFICATION" .. kind), who, activity ~= "" and (" — " .. activity) or ""))
+    if not self:IsEnabled("NOTIFY" .. kind) then return end
+    self:Enqueue({id = id, guild = guild, applicant = applicant, author = author, setting = "NOTIFY" .. kind, queued = self:GetDisplayTime()})
 end
 
 function Notifications:NewEntry(id, owner, created, category, group)
@@ -379,7 +438,66 @@ function Notifications:Comment(id, comment)
     self.seen[key] = true
     local entry = GuildHelper.Feedback:Find(id)
     if entry and not GuildHelper.Feedback:IsSubscribed(entry) then return end
-    self:Enqueue({id = id, guild = guild, author = comment.author or comment.owner, owner = comment.owner, queued = self:GetDisplayTime()})
+    local author = comment.author or comment.owner or "?"
+    local title = entry and entry.title or ""
+    self:PrintChat("CHATFEEDBACKCOMMENT", format("%s: %s", GuildHelper:Trans("LID_NOTIFICATIONFEEDBACKCOMMENT"), format(GuildHelper:Trans("LID_NOTIFICATIONCOMMENTTEXT"), author, title)))
+    if not self:IsEnabled("NOTIFYFEEDBACKCOMMENT") then return end
+    self:Enqueue({id = id, guild = guild, author = comment.author or comment.owner, owner = comment.owner, setting = "NOTIFYFEEDBACKCOMMENT", queued = self:GetDisplayTime()})
+end
+
+function Notifications:NewOrder(id, order)
+    local guild = GuildHelper.Sync:GetGuildKey()
+    if not guild or not order then return end
+    local key = guild .. ":order:" .. tostring(id)
+    if self.seen[key] then return end
+    self.seen[key] = true
+    local recipe = GuildHelper.Recipes and GuildHelper.Recipes:Name(order.recipe) or tostring(order.recipe or "?")
+    local requester = GuildHelper.Orders and GuildHelper.Orders:ShortName(order.requester) or (order.requester or "?")
+    self:PrintChat("CHATNEWORDER", format("%s: %s (%s)", GuildHelper:Trans("LID_ORDER_NOTIFICATION"), recipe, requester))
+    if not self:IsEnabled("NOTIFYNEWORDER") then
+        order.notified = true
+
+        return
+    end
+    self:Enqueue({id = id, order = true, guild = guild, setting = "NOTIFYNEWORDER", queued = self:GetDisplayTime()})
+end
+
+function Notifications:NewRequest(row)
+    local guild = GuildHelper.Sync:GetGuildKey()
+    if not guild or not row or not row.id then return end
+    local key = guild .. ":newrequest:" .. row.id
+    if self.seen[key] then return end
+    self.seen[key] = true
+    local title = GuildHelper.Requests and GuildHelper.Requests:Display(row) or (row.text or "")
+    local author = GuildHelper.Orders and GuildHelper.Orders:ShortName(row.name) or (row.name or "?")
+    self:PrintChat("CHATNEWREQUEST", format("%s: %s (%s)", GuildHelper:Trans("LID_NOTIFICATIONNEWREQUEST"), title, author))
+    if not self:IsEnabled("NOTIFYNEWREQUEST") then return end
+    self:Enqueue({newRequest = row.id, reqTitle = title, reqAuthor = author, guild = guild, setting = "NOTIFYNEWREQUEST", queued = self:GetDisplayTime()})
+end
+
+function Notifications:NewEvent(event)
+    local guild = GuildHelper.Sync:GetGuildKey()
+    if not guild or not event or not event.id then return end
+    local key = guild .. ":newevent:" .. event.id
+    if self.seen[key] then return end
+    self.seen[key] = true
+    local title = event.title or ""
+    local when = event.when or ""
+    self:PrintChat("CHATNEWEVENT", format("%s: %s%s", GuildHelper:Trans("LID_NOTIFICATIONNEWEVENT"), title, when ~= "" and (" (" .. when .. ")") or ""))
+    if not self:IsEnabled("NOTIFYNEWEVENT") then return end
+    self:Enqueue({newEvent = event.id, eventTitle = title, eventWhen = when, guild = guild, setting = "NOTIFYNEWEVENT", queued = self:GetDisplayTime()})
+end
+
+function Notifications:NewPoll(poll)
+    local guild = GuildHelper.Sync:GetGuildKey()
+    if not guild or not poll or not poll.id then return end
+    local key = guild .. ":newpoll:" .. poll.id
+    if self.seen[key] then return end
+    self.seen[key] = true
+    local title = poll.title or ""
+    self:PrintChat("CHATNEWPOLL", format("%s: %s", GuildHelper:Trans("LID_NOTIFICATIONNEWPOLL"), title))
+    if not self:IsEnabled("NOTIFYNEWPOLL") then return end
+    self:Enqueue({newPoll = poll.id, pollTitle = title, guild = guild, setting = "NOTIFYNEWPOLL", queued = self:GetDisplayTime()})
 end
 
 function Notifications:RequestComment(comment)
@@ -527,7 +645,7 @@ function Notifications:GetDebugSamples()
     return sample
 end
 
-Notifications.DEBUGTYPES = {"NEWLIVE", "NEWPLANNED", "NEWIDEA", "NEWBUG", "LOG", "LEVEL", "LEGACY", "DUNGEON", "RAID", "APPLICATION", "COMMENT", "REPOST"}
+Notifications.DEBUGTYPES = {"NEWLIVE", "NEWPLANNED", "NEWLIVERAID", "NEWPLANNEDRAID", "NEWIDEA", "NEWBUG", "LOG", "LEVEL", "LEGACY", "DUNGEON", "RAID", "APPLICATION", "RAIDAPPLICATION", "COMMENT", "REPOST"}
 function Notifications:Debug(kind)
     kind = strupper(kind or "")
     local list = {}
@@ -553,8 +671,8 @@ function Notifications:Debug(kind)
             if value == "LEVEL" and GuildHelper.Log and GuildHelper.Log.PrintMaxLevelChat and GuildHelper:GetConfig("MAXLEVELCHAT", true) == true then
                 GuildHelper.Log:PrintMaxLevelChat(sample.author, GuildHelper.Log:GetMaxLevel())
             end
-        elseif value == "APPLICATION" then
-            notice.title, notice.page, notice.setting = GuildHelper:Trans("LID_NOTIFICATIONAPPLICATION"), "groups", "NOTIFYAPPLICATION"
+        elseif value == "APPLICATION" or value == "RAIDAPPLICATION" then
+            notice.title, notice.page, notice.setting = GuildHelper:Trans("LID_NOTIFICATION" .. value), value == "RAIDAPPLICATION" and "raids" or "groups", "NOTIFY" .. value
             notice.text = sample.author .. "\n" .. sample.activity
         elseif value == "REPOST" then
             notice.title, notice.text, notice.action = GuildHelper:Trans("LID_GROUPREPOSTTITLE"), sample.activity, "LID_GROUPREPOSTNOW"
@@ -562,9 +680,11 @@ function Notifications:Debug(kind)
             notice.title, notice.page = GuildHelper:Trans("LID_NOTIFICATIONCOMMENT"), "feedback"
             notice.text = format(GuildHelper:Trans("LID_NOTIFICATIONCOMMENTTEXT"), sample.author, sample.title)
         else
+            local isRaid = value == "NEWLIVERAID" or value == "NEWPLANNEDRAID"
+            local isGroup = value == "NEWLIVE" or value == "NEWPLANNED" or isRaid
             notice.title, notice.setting = GuildHelper:Trans("LID_NOTIFICATION" .. value), "NOTIFY" .. value
-            notice.page = (value == "NEWLIVE" or value == "NEWPLANNED") and "groups" or "feedback"
-            notice.text = (value == "NEWLIVE" or value == "NEWPLANNED") and sample.activity or sample.title
+            notice.page = isRaid and "raids" or (isGroup and "groups" or "feedback")
+            notice.text = isGroup and sample.activity or sample.title
         end
         tinsert(self.queue, notice)
     end
@@ -635,6 +755,30 @@ function Notifications:Render()
         self.frame:Show()
         return
     end
+    if self.current.newEvent then
+        self:Create()
+        self:ShowActions("events")
+        self.frame.title:SetText(GuildHelper:Trans("LID_NOTIFICATIONNEWEVENT"))
+        self.frame.text:SetText((self.current.eventTitle or "") .. (self.current.eventWhen and self.current.eventWhen ~= "" and ("\n" .. self.current.eventWhen) or ""))
+        self.frame:Show()
+        return
+    end
+    if self.current.newPoll then
+        self:Create()
+        self:ShowActions("polls")
+        self.frame.title:SetText(GuildHelper:Trans("LID_NOTIFICATIONNEWPOLL"))
+        self.frame.text:SetText(self.current.pollTitle or "")
+        self.frame:Show()
+        return
+    end
+    if self.current.newRequest then
+        self:Create()
+        self:ShowActions("requests")
+        self.frame.title:SetText(GuildHelper:Trans("LID_NOTIFICATIONNEWREQUEST"))
+        self.frame.text:SetText((self.current.reqTitle or "") .. (self.current.reqAuthor and self.current.reqAuthor ~= "" and ("\n" .. self.current.reqAuthor) or ""))
+        self.frame:Show()
+        return
+    end
     if self.current.watchGroup then
         local entry = GuildHelper.Groups:Find(self.current.watchGroup)
         if not entry then self:Dismiss() return end
@@ -688,7 +832,7 @@ function Notifications:Render()
         end
         self:Create()
         self:ShowActions(groups:GetPageForMode(groups:GetListingMode(entry)))
-        self.frame.title:SetText(GuildHelper:Trans("LID_NOTIFICATIONAPPLICATION"))
+        self.frame.title:SetText(GuildHelper:Trans(self.current.setting == "NOTIFYRAIDAPPLICATION" and "LID_NOTIFICATIONRAIDAPPLICATION" or "LID_NOTIFICATIONAPPLICATION"))
         self.frame.text:SetText(self.current.author .. "\n" .. groups:GetActivityName(entry))
         self.frame:Show()
         return

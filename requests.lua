@@ -210,6 +210,10 @@ function Requests:Merge(row, remote)
     else
         bucket.request = row
         if remote then self.heardAt[row.id] = GetTime() end
+        local notifications = GuildHelper.Notifications
+        if not current and row.status == "O" and notifications and not self:IsOwn(row) and self:Created(row.id) >= (notifications.started or 0) - 60 then
+            notifications:NewRequest(row)
+        end
     end
 
     self:Changed()

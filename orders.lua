@@ -336,10 +336,11 @@ end
 
 function Orders:Notify()
     local notifications = GuildHelper.Notifications
+    if not notifications then return end
     for id, order in pairs(self:GetStore() or {}) do
         if order and order.status == "O" and self:IsIncoming(order) and not order.notified and not self.queued[id] then
             self.queued[id] = true
-            notifications:Enqueue({id = id, order = true, guild = self.guild, queued = notifications:GetDisplayTime()})
+            notifications:NewOrder(id, order)
         end
     end
 end

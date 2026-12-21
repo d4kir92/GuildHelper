@@ -306,7 +306,7 @@ function Polls:OnMessage(message, sender)
             if c ~= "" and #opts < self.MAXOPTIONS then tinsert(opts, c) end
         end
         if #opts < 2 then return end
-        store.items[pId] = {
+        local poll = {
             id = pId,
             title = self:CleanText(pTitle, 90),
             author = Groups:Name(sender),
@@ -319,6 +319,11 @@ function Polls:OnMessage(message, sender)
             options = opts,
             votes = cur and cur.votes or {},
         }
+        store.items[pId] = poll
+        local notifications = GuildHelper.Notifications
+        if not cur and not poll.closed and poll.author ~= self:OwnKey() and notifications and poll.created >= (notifications.started or 0) - 60 then
+            notifications:NewPoll(poll)
+        end
         self:Changed()
 
         return

@@ -2368,7 +2368,8 @@ function Groups:ReadListing(owner, sender, parts)
     store[key] = entry
     self.seen[key] = GetTime()
     if GuildHelper.Notifications then
-        GuildHelper.Notifications:NewEntry(key, owner, tonumber(id:match("^%d+")), kind == "L" and "NEWLIVE" or "NEWPLANNED", true)
+        local category = raidSize and (kind == "L" and "NEWLIVERAID" or "NEWPLANNEDRAID") or (kind == "L" and "NEWLIVE" or "NEWPLANNED")
+        GuildHelper.Notifications:NewEntry(key, owner, tonumber(id:match("^%d+")), category, true)
     end
     self:NotifyIfWatched(entry)
 

@@ -188,15 +188,27 @@ function RaidLoot:BuildRollTab(panel)
         end
     end)
 
+    local function bindTip(btn, titleKey, descKey)
+        btn:HookScript("OnEnter", function(sel)
+            GameTooltip:SetOwner(sel, "ANCHOR_CURSOR")
+            GameTooltip:SetText(GuildHelper:Trans(titleKey), 1, 1, 1)
+            GameTooltip:AddLine(GuildHelper:Trans(descKey), 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end)
+        btn:HookScript("OnLeave", function() GameTooltip:Hide() end)
+    end
+
     self.announceWinBtn = Members:CreateButton(bar, "LID_RAIDLOOTANNOUNCEWIN", true)
     self.announceWinBtn:SetSize(160, 26)
     self.announceWinBtn:SetPoint("TOPLEFT", bar, "TOPLEFT", 12, -44)
     self.announceWinBtn:SetScript("OnClick", function() self:AnnounceWinner(false) end)
+    bindTip(self.announceWinBtn, "LID_RAIDLOOTANNOUNCEWIN", "LID_RAIDLOOTANNOUNCEWINTIP")
 
     self.announceP1Btn = Members:CreateButton(bar, "LID_RAIDLOOTANNOUNCEP1")
     self.announceP1Btn:SetSize(160, 26)
     self.announceP1Btn:SetPoint("LEFT", self.announceWinBtn, "RIGHT", 8, 0)
     self.announceP1Btn:SetScript("OnClick", function() self:AnnounceWinner(true) end)
+    bindTip(self.announceP1Btn, "LID_RAIDLOOTANNOUNCEP1", "LID_RAIDLOOTANNOUNCEP1TIP")
 
     self.clearRollBtn = Members:CreateButton(bar, "LID_RAIDLOOTCLEAR")
     self.clearRollBtn:SetSize(90, 26)
@@ -207,6 +219,8 @@ function RaidLoot:BuildRollTab(panel)
     self.resetP1Btn:SetSize(110, 26)
     self.resetP1Btn:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -12, -44)
     self.resetP1Btn:SetScript("OnClick", function() self:ResetPlusOne(false) end)
+    bindTip(self.resetP1Btn, "LID_RAIDLOOTRESETP1", "LID_RAIDLOOTRESETP1TIP")
+    bindTip(self.rollModePill, "LID_RAIDLOOTROLL", "LID_RAIDLOOTMODETIP")
 
     self.rollCard = self:CreateScrollCard(view, "LID_RAIDLOOTROLL")
     self.rollCard:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -10)

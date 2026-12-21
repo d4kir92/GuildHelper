@@ -499,6 +499,11 @@ function Events:Merge(row)
             bucket.icon = nil
             self.replay[row.id .. ":I"] = nil
         end
+        local notifications = GuildHelper.Notifications
+        if not current and notifications and not self:IsOwn(row) then
+            local created = tonumber((row.id or ""):sub(1, 8), 16) or 0
+            if created >= (notifications.started or 0) - 60 then notifications:NewEvent(row) end
+        end
     elseif row.kind == "R" then
         bucket.responses[row.author] = row
     else

@@ -725,13 +725,19 @@ function Settings:CreateCongratsPanel(content, anchor)
     if not Log or not Log.GetCongratsOptions then return nil end
     local options = Log:GetCongratsOptions()
     if #options == 0 then return nil end
+    local totalWidth = self.WIDTH + 16 + self.MAPWIDTH
+    local inputWidth = self.WIDTH - 36
+    local previewX = self.WIDTH + 16
     local panel = CreateFrame("Frame", nil, content)
     panel:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -16)
-    panel:SetSize(self.WIDTH, 100)
+    panel:SetSize(totalWidth, 100)
     Theme:Panel(panel, "panel", "border", 9)
     local header = Theme:Text(panel, 11, "muted")
     header:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -14)
     Theme:SetTrans(header, "LID_CONGRATSSETTINGS", true)
+    local previewHeader = Theme:Text(panel, 11, "muted")
+    previewHeader:SetPoint("TOPLEFT", panel, "TOPLEFT", previewX, -14)
+    Theme:SetTrans(previewHeader, "LID_CONGRATSPREVIEW", true)
     local desc = Theme:Text(panel, 11.5, "muted")
     desc:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -32)
     desc:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -18, -32)
@@ -746,13 +752,12 @@ function Settings:CreateCongratsPanel(content, anchor)
         label:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, y)
         Theme:SetTrans(label, option.label)
         local tokens = Theme:Text(panel, 11, "muted")
-        tokens:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -18, y)
-        tokens:SetText(table.concat(option.tokens, " "))
+        tokens:SetPoint("TOPRIGHT", panel, "TOPLEFT", 18 + inputWidth, y)
+        tokens:SetText(Log:GetCongratsTokenHint(option))
 
         local box = CreateFrame("EditBox", nil, panel, Theme:IsNative() and "InputBoxTemplate" or nil)
         box:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, y - 18)
-        box:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -18, y - 18)
-        box:SetHeight(26)
+        box:SetSize(inputWidth, 26)
         if not Theme:IsNative() then
             box:SetTextInsets(10, 10, 0, 0)
             box.fill, box.border = Theme:Panel(box, "control", "border", 7)
@@ -767,32 +772,60 @@ function Settings:CreateCongratsPanel(content, anchor)
         placeholder:SetJustifyH("LEFT")
         placeholder:SetWordWrap(false)
 
+        local previewBox = CreateFrame("Frame", nil, panel)
+        previewBox:SetPoint("TOPLEFT", panel, "TOPLEFT", previewX, y - 18)
+        previewBox:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -18, y - 18)
+        previewBox:SetHeight(26)
+        Theme:Panel(previewBox, "card", "divider", 7)
+        previewBox:EnableMouse(true)
+        local previewText = Theme:Text(previewBox, 12, "text")
+        previewText:SetPoint("LEFT", previewBox, "LEFT", 10, 0)
+        previewText:SetPoint("RIGHT", previewBox, "RIGHT", -10, 0)
+        previewText:SetJustifyH("LEFT")
+        previewText:SetWordWrap(false)
+
         local optKey = option.key
-        local function syncPlaceholder(sel)
-            placeholder:SetShown((sel:GetText() or "") == "")
+        local function syncRow(sel)
+            local text = sel:GetText() or ""
+            local isEmpty = strtrim(text) == ""
+            placeholder:SetShown(text == "")
+            local rendered = Log:PreviewCongrats(option, text)
+            previewText:SetText(rendered)
+            if isEmpty then
+                previewText:SetTextColor(0.45, 0.82, 0.45)
+            else
+                previewText:SetTextColor(0.25, 1, 0.25)
+            end
         end
-        box:SetScript("OnTextChanged", function(sel) syncPlaceholder(sel) end)
+        box:SetScript("OnTextChanged", function(sel) syncRow(sel) end)
         box:SetScript("OnEnterPressed", function(sel) sel:ClearFocus() end)
         box:SetScript("OnEscapePressed", function(sel)
             sel:SetText(Log:GetCustomCongratsTemplate(optKey))
-            syncPlaceholder(sel)
+            syncRow(sel)
             sel:ClearFocus()
         end)
         box:SetScript("OnEditFocusLost", function(sel)
             Log:SetCustomCongratsTemplate(optKey, sel:GetText())
             sel:SetText(Log:GetCustomCongratsTemplate(optKey))
-            syncPlaceholder(sel)
+            syncRow(sel)
         end)
         box:SetScript("OnEnter", function(sel)
             GameTooltip:SetOwner(sel, "ANCHOR_CURSOR")
             GameTooltip:SetText(GuildHelper:Trans(option.label), 1, 1, 1)
             GameTooltip:AddLine(Log:GetDefaultCongratsTemplate(option), 0.7, 0.7, 0.7, true)
-            GameTooltip:AddLine(table.concat(option.tokens, "  "), 0.4, 0.85, 1, true)
+            GameTooltip:AddLine(Log:GetCongratsTokenHint(option), 0.4, 0.85, 1, true)
             GameTooltip:Show()
         end)
         box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        previewBox:SetScript("OnEnter", function(sel)
+            GameTooltip:SetOwner(sel, "ANCHOR_CURSOR")
+            GameTooltip:SetText(GuildHelper:Trans("LID_CONGRATSPREVIEW"), 1, 1, 1)
+            GameTooltip:AddLine(Log:PreviewCongrats(option, box:GetText()), 0.25, 1, 0.25, true)
+            GameTooltip:Show()
+        end)
+        previewBox:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-        tinsert(self.congratsRows, {option = option, box = box, placeholder = placeholder})
+        tinsert(self.congratsRows, {option = option, box = box, placeholder = placeholder, preview = previewText, sync = syncRow})
         y = y - 54
     end
 
@@ -809,12 +842,9 @@ function Settings:UpdateCongrats()
         local defaultText = Log:GetDefaultCongratsTemplate(entry.option)
         entry.placeholder:SetText(defaultText)
         if not entry.box:HasFocus() then
-            local saved = Log:GetCustomCongratsTemplate(entry.option.key)
-            entry.box:SetText(saved)
-            entry.placeholder:SetShown(saved == "")
-        else
-            entry.placeholder:SetShown((entry.box:GetText() or "") == "")
+            entry.box:SetText(Log:GetCustomCongratsTemplate(entry.option.key))
         end
+        entry.sync(entry.box)
     end
 end
 
@@ -827,8 +857,14 @@ function Settings:UpdateBodyHeight()
     if self.tabsPanel then rightHeight = rightHeight + self.tabsPanel:GetHeight() + 16 end
     local leftHeight = 330 + 16
     if self.notificationPanel then leftHeight = leftHeight + self.notificationPanel:GetHeight() + 16 end
-    if self.congratsPanel then leftHeight = leftHeight + self.congratsPanel:GetHeight() + 16 end
-    self.body:SetHeight(max(630, leftHeight, rightHeight))
+    local topHeight = max(leftHeight, rightHeight)
+    local total = topHeight
+    if self.congratsPanel then
+        self.congratsPanel:ClearAllPoints()
+        self.congratsPanel:SetPoint("TOPLEFT", self.body, "TOPLEFT", 0, -topHeight)
+        total = topHeight + self.congratsPanel:GetHeight() + 16
+    end
+    self.body:SetHeight(max(630, total))
 end
 
 function Settings:UpdateTabs()
@@ -1097,7 +1133,8 @@ function Settings:GetNotificationOptions()
     end
     for _, group in ipairs(Notifications.GROUPS) do
         for _, kind in ipairs(group.kinds) do
-            local option = {key = "NOTIFY" .. kind, chatKey = "CHAT" .. kind, default = false, label = "LID_NOTIFICATION" .. kind, display = true, added = Notifications.ADDED, group = group.label}
+            local added = (Notifications.ADDED_BY_KIND and Notifications.ADDED_BY_KIND[kind]) or group.added or Notifications.ADDED
+            local option = {key = "NOTIFY" .. kind, chatKey = "CHAT" .. kind, default = false, label = "LID_NOTIFICATION" .. kind, display = true, added = added, group = group.label}
             tinsert(self.newNotificationOptions, option)
             tinsert(self.notificationOptions, option)
         end
@@ -1105,18 +1142,21 @@ function Settings:GetNotificationOptions()
             local watchOpt = {key = "NOTIFYWATCH", chatKey = "CHATWATCH", default = false, label = "LID_NOTIFYWATCH", desc = "LID_NOTIFYWATCHDESC", display = true, added = Notifications.MUTEADDED, group = group.label}
             tinsert(self.newNotificationOptions, watchOpt)
             tinsert(self.notificationOptions, watchOpt)
+        elseif group.label == "LID_EVENTS" then
+            local reminderOpt = {key = "NOTIFYEVENTREMINDER", chatKey = "CHATEVENTREMINDER", default = false, label = "LID_NOTIFYEVENTREMINDER", desc = "LID_NOTIFYEVENTREMINDERDESC", display = true, added = Notifications.MUTEADDED, group = group.label}
+            tinsert(self.newNotificationOptions, reminderOpt)
+            tinsert(self.notificationOptions, reminderOpt)
         end
     end
-    local reminderOpt = {key = "NOTIFYEVENTREMINDER", chatKey = "CHATEVENTREMINDER", default = false, label = "LID_NOTIFYEVENTREMINDER", desc = "LID_NOTIFYEVENTREMINDERDESC", display = true, added = Notifications.MUTEADDED, group = "LID_EVENTS"}
-    tinsert(self.newNotificationOptions, reminderOpt)
-    tinsert(self.notificationOptions, reminderOpt)
+    self.maxLevelNotifyOption = {key = "NOTIFYMAXLEVEL", chatKey = "MAXLEVELCHAT", default = false, label = "LID_MAXLEVELCHAT", desc = "LID_MAXLEVELCHATDESC", display = true, added = Notifications.MUTEADDED, group = "LID_GUILDLOG", indent = 1}
+    tinsert(self.logNotificationOptions, self.maxLevelNotifyOption)
+    tinsert(self.notificationOptions, self.maxLevelNotifyOption)
     for _, option in ipairs(GuildHelper.Log and GuildHelper.Log:GetNotifyOptions() or {}) do
         option.group, option.indent = "LID_GUILDLOG", 1
         option.chatKey = option.key:gsub("^NOTIFY", "CHAT")
         tinsert(self.logNotificationOptions, option)
         tinsert(self.notificationOptions, option)
     end
-    self.maxLevelNotifyRow = {key = "MAXLEVELCHAT", chatKey = "MAXLEVELCHAT", chatOnly = true, default = true, label = "LID_MAXLEVELCHAT", desc = "LID_MAXLEVELCHATDESC", display = true, added = Notifications.MUTEADDED, group = "LID_GUILDLOG", indent = 1}
     self.hcNotificationOptions = {
         {key = "NOTIFYHCSOS", chatKey = "CHATHCSOS", default = false, label = "LID_HCSOSNOTIFY", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"},
         {key = "HCDANGERWARN", default = true, label = "LID_HCDANGEROPT", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"},
@@ -1136,7 +1176,6 @@ function Settings:GetNotificationLayout()
     for _, option in ipairs(self.holdNotificationOptions) do tinsert(list, option) end
     for _, option in ipairs(self.newNotificationOptions) do tinsert(list, option) end
     if #self.logNotificationOptions > 0 then tinsert(list, self.logAllOption) end
-    if self.maxLevelNotifyRow then tinsert(list, self.maxLevelNotifyRow) end
     for _, option in ipairs(self.logNotificationOptions) do tinsert(list, option) end
     if GuildHelper.Hardcore and GuildHelper.Hardcore:IsActive() then
         for _, option in ipairs(self.hcNotificationOptions or {}) do tinsert(list, option) end
@@ -1151,19 +1190,21 @@ function Settings:GetChatOptions()
     self.chatOptions, self.newChatOptions, self.logChatOptions = {}, {}, {}
     for _, group in ipairs(Notifications.GROUPS) do
         for _, kind in ipairs(group.kinds) do
-            local option = {key = "CHAT" .. kind, default = true, label = "LID_NOTIFICATION" .. kind, display = true, added = Notifications.MUTEADDED, group = group.label}
+            local key = "CHAT" .. kind
+            local option = {key = key, default = Notifications.CHAT_DEFAULT_ON[key] == true, label = "LID_NOTIFICATION" .. kind, display = true, added = Notifications.MUTEADDED, group = group.label}
             tinsert(self.newChatOptions, option)
             tinsert(self.chatOptions, option)
         end
         if group.label == "LID_GROUPFINDER" then
-            local watchOpt = {key = "CHATWATCH", default = true, label = "LID_NOTIFYWATCH", desc = "LID_NOTIFYWATCHDESC", display = true, added = Notifications.MUTEADDED, group = group.label}
+            local watchOpt = {key = "CHATWATCH", default = Notifications.CHAT_DEFAULT_ON.CHATWATCH == true, label = "LID_NOTIFYWATCH", desc = "LID_NOTIFYWATCHDESC", display = true, added = Notifications.MUTEADDED, group = group.label}
             tinsert(self.newChatOptions, watchOpt)
             tinsert(self.chatOptions, watchOpt)
+        elseif group.label == "LID_EVENTS" then
+            local reminderOpt = {key = "CHATEVENTREMINDER", default = Notifications.CHAT_DEFAULT_ON.CHATEVENTREMINDER == true, label = "LID_NOTIFYEVENTREMINDER", desc = "LID_NOTIFYEVENTREMINDERDESC", display = true, added = Notifications.MUTEADDED, group = group.label}
+            tinsert(self.newChatOptions, reminderOpt)
+            tinsert(self.chatOptions, reminderOpt)
         end
     end
-    local reminderOpt = {key = "CHATEVENTREMINDER", default = true, label = "LID_NOTIFYEVENTREMINDER", desc = "LID_NOTIFYEVENTREMINDERDESC", display = true, added = Notifications.MUTEADDED, group = "LID_EVENTS"}
-    tinsert(self.newChatOptions, reminderOpt)
-    tinsert(self.chatOptions, reminderOpt)
     self.maxLevelChatOption = {key = "MAXLEVELCHAT", default = true, label = "LID_MAXLEVELCHAT", desc = "LID_MAXLEVELCHATDESC", display = true, added = Notifications.MUTEADDED, group = "LID_GUILDLOG", indent = 1}
     tinsert(self.logChatOptions, self.maxLevelChatOption)
     tinsert(self.chatOptions, self.maxLevelChatOption)
@@ -1173,7 +1214,7 @@ function Settings:GetChatOptions()
         tinsert(self.chatOptions, option)
     end
     self.hcChatOptions = {
-        {key = "CHATHCSOS", default = true, label = "LID_HCSOSNOTIFY", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"}
+        {key = "CHATHCSOS", default = false, label = "LID_HCSOSNOTIFY", display = true, added = Notifications.MUTEADDED, group = "LID_HARDCORE"}
     }
     for _, option in ipairs(self.hcChatOptions) do
         tinsert(self.chatOptions, option)
