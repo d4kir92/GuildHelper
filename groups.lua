@@ -180,6 +180,7 @@ function Groups:CheckGuild()
         self.selected = nil
         self.draft.P.editing, self.draft.S.editing = nil, nil
         self.lastQuery = nil
+        self.lastQuestRequest = nil
         self.viewedListings = nil
         self.announcements = {}
     end
@@ -376,8 +377,28 @@ function Groups:BroadcastSharedQuests(force)
     GuildHelper.Sync:Send("SQ~" .. sig, "SQ")
 end
 
+function Groups:RequestSharedQuests()
+    if not IsInGuild or not IsInGuild() then return end
+    local now = GetTime()
+    if self.lastQuestRequest and now - self.lastQuestRequest < 120 then return end
+    self.lastQuestRequest = now
+    GuildHelper.Sync:Send("SQ~Q", "SQ~Q")
+    self:BroadcastSharedQuests(false)
+end
+
 function Groups:OnSharedQuests(message, sender)
     if type(message) ~= "string" or self:IsSelfName(sender) then return end
+    if message == "SQ~Q" then
+        local now = GetTime()
+        if self.questAnswerPending or (self.lastQuestSend and now - self.lastQuestSend < 300) then return end
+        self.questAnswerPending = true
+        C_Timer.After(random(2, 12), function()
+            Groups.questAnswerPending = nil
+            Groups:BroadcastSharedQuests(true)
+        end)
+
+        return
+    end
     local key = self:Name(sender)
     if not key then return end
     local payload = strsub(message, 4)
@@ -2235,7 +2256,7 @@ end
 
 function Groups:Request()
     if not self:CheckGuild() then return end
-    if self.lastQuery and GetTime() - self.lastQuery < 10 then return end
+    if self.lastQuery and GetTime() - self.lastQuery < 30 then return end
     self.lastQuery = GetTime()
     self:Send("Q")
 end
@@ -2603,9 +2624,9 @@ function Groups:OnMessage(message, sender)
     local command = parts[2]
     local changed = false
     if command == "Q" and #parts == 2 then
-        if not self.pendingReply and GetTime() - (self.lastReply or 0) >= 5 then
+        if not self.pendingReply and GetTime() - (self.lastReply or 0) >= 30 then
             self.pendingReply = true
-            C_Timer.After(random(1, 3), function()
+            C_Timer.After(random(2, 6), function()
                 self.pendingReply = nil
                 self.lastReply = GetTime()
                 if self:CheckGuild() then self:BroadcastOwn() end
@@ -4555,7 +4576,10 @@ function Groups:Refresh(fromTick)
         elseif self:IsLootMode() then
             if not fromTick and GuildHelper.RaidLoot then GuildHelper.RaidLoot:Refresh() end
         else
-            if self.mode == "Q" then self:RefreshSharedQuests() end
+            if self.mode == "Q" then
+                self:RequestSharedQuests()
+                self:RefreshSharedQuests()
+            end
             self:RefreshList()
             self:RefreshDetail()
         end
@@ -4620,8 +4644,10 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
         if Groups.scanningQuests then return end
         Groups.questActivities = nil
         Groups:CheckQuestListing()
-        Groups:BroadcastSharedQuests(false)
-        if Groups.content and Groups.content:IsVisible() and Groups.mode == "Q" then Groups:Refresh() end
+        if Groups.content and Groups.content:IsVisible() and Groups.mode == "Q" then
+            Groups:BroadcastSharedQuests(false)
+            Groups:Refresh()
+        end
     elseif event == "QUEST_TURNED_IN" or event == "QUEST_REMOVED" then
         Groups.questActivities = nil
         Groups:CheckQuestListing(arg1)
@@ -4646,7 +4672,6 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
         if event == "PLAYER_LOGIN" then
             Groups:RegisterChatRoleIcons()
             C_Timer.After(10, function() Groups:Request() end)
-            C_Timer.After(16, function() Groups:BroadcastSharedQuests(true) end)
         end
         Groups:Refresh()
     end
