@@ -544,7 +544,7 @@ function Members:GetNameIndex()
     local cached = self.nameIndex
     if cached and cached.realm == realm then return cached end
     local Groups = GuildHelper.Groups
-    local keys, aliases = {}, {}
+    local keys, aliases, shorts = {}, {}, {}
     for _, member in ipairs(self.list) do
         local memberKey = Groups:Name(member.name)
         if memberKey then
@@ -557,8 +557,10 @@ function Members:GetNameIndex()
                 aliases[short] = false
             end
         end
+        local baseName = type(member.name) == "string" and strlower(strsplit("-", member.name))
+        if baseName and baseName ~= "" then shorts[baseName] = true end
     end
-    local index = {keys = keys, aliases = aliases, realm = realm}
+    local index = {keys = keys, aliases = aliases, shorts = shorts, realm = realm}
     self.nameIndex = index
     return index
 end
@@ -574,6 +576,31 @@ function Members:FindByName(name)
     local match = index.aliases[alias]
     if match == false then return nil, true end
     return match
+end
+
+function Members:HasCompleteRoster()
+    if not IsInGuild() then return false end
+    local total = GetNumGuildMembers and GetNumGuildMembers() or 0
+    if total <= 0 then return false end
+    self:ScanIfNeeded()
+    if self.scannedGuild ~= GuildHelper.Sync:GetGuildKey() then return false end
+    if #self.list ~= total then return false end
+
+    return self:GetSelf() ~= nil
+end
+
+function Members:IsInGuildByName(name)
+    if type(name) ~= "string" or name == "" then return false end
+    if GuildHelper.Groups and GuildHelper.Groups:IsSelfName(name) then return true end
+    local member, ambiguous = self:FindByName(name)
+    if member or ambiguous then return true end
+    local index = self:GetNameIndex()
+    local baseName = strlower(strsplit("-", name))
+    if (GuildHelper:IsForever() or not name:find("-", 1, true) or name:sub(-1) == "-") and index.shorts[baseName] then
+        return true
+    end
+
+    return false
 end
 
 function Members:GetAddonVersion(member, data)

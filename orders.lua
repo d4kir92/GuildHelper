@@ -42,7 +42,7 @@ function Orders:GetStore()
     if guild ~= self.guild then
         self.guild = guild
         self.pending, self.heard, self.heardComments, self.answers, self.queued, self.confirms = {}, {}, {}, {}, {}, {}
-        self.draft, self.selected, self.lastRequest = nil, nil, nil
+        self.draft, self.selected, self.lastRequest, self.lastRosterTotal = nil, nil, nil, nil
     end
     if not guild then return end
     GHTAB = GHTAB or {}
@@ -56,13 +56,28 @@ function Orders:Find(id)
     return store and store[id] or nil
 end
 
+function Orders:AreParticipantsInGuild(order)
+    if not order then return true end
+    if not Members or not Members.IsInGuildByName then return true end
+    if order.requester and not Groups:IsSelfName(order.requester) and not Members:IsInGuildByName(order.requester) then return false end
+    if order.crafter and not Groups:IsSelfName(order.crafter) and not Members:IsInGuildByName(order.crafter) then return false end
+
+    return true
+end
+
 function Orders:Prune(store)
     local now = time()
+    local checkRoster = Members and Members.HasCompleteRoster and Members:HasCompleteRoster() or false
     local changed
     for id, order in pairs(store or {}) do
-        if order and order.status ~= "O" then
-            order.archivedAt = order.archivedAt or now
-            if now - (order.closedAt or order.archivedAt) >= self.retention then
+        if order then
+            if order.status ~= "O" then
+                order.archivedAt = order.archivedAt or now
+                if now - (order.closedAt or order.archivedAt) >= self.retention then
+                    store[id] = false
+                    changed = true
+                end
+            elseif checkRoster and not self:AreParticipantsInGuild(order) then
                 store[id] = false
                 changed = true
             end
@@ -334,6 +349,7 @@ function Orders:OnMessage(message, sender)
     self.pending[key] = nil
     local order = self:Decode(id, table.concat(state.parts))
     if not order then return end
+    if order.status == "O" and Members and Members.HasCompleteRoster and Members:HasCompleteRoster() and not self:AreParticipantsInGuild(order) then return end
     local authority = sender == (order.status == "D" and order.crafter or order.requester)
     if mode == "S" and not authority then return end
     local previous = store[id]
@@ -1069,15 +1085,22 @@ end)
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("PLAYER_GUILD_UPDATE")
-if GuildHelper:IsForever() then events:RegisterEvent("GUILD_ROSTER_UPDATE") end
+events:RegisterEvent("GUILD_ROSTER_UPDATE")
 for _, event in ipairs({"BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED", "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "CURRENCY_DISPLAY_UPDATE"}) do
     pcall(events.RegisterEvent, events, event)
 end
 events:SetScript("OnEvent", function(_, event, arg1)
     if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
     if event == "GUILD_ROSTER_UPDATE" then
+        local pruned = false
+        if Members and Members.HasCompleteRoster and Members:HasCompleteRoster() and Members.scannedTotal ~= Orders.lastRosterTotal then
+            Orders.lastRosterTotal = Members.scannedTotal
+            pruned = Orders:Prune(Orders:GetStore()) and true or false
+        end
         if Orders.page and Orders.page:IsVisible() then
             Members:ScanIfNeeded()
+            Orders:Refresh()
+        elseif pruned then
             Orders:Refresh()
         end
         return

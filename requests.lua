@@ -21,7 +21,7 @@ function Requests:GetStore()
         self.guild = guild
         self.pending, self.replay, self.heardAt = {}, {}, {}
         self.lastRequest, self.replayAt, self.lastReplay = nil, nil, nil
-        self.heardRemoteAt, self.heardSameDigestAt = nil, nil
+        self.heardRemoteAt, self.heardSameDigestAt, self.lastRosterTotal = nil, nil, nil
         self.selected, self.draft = nil, nil
     end
 
@@ -60,24 +60,51 @@ function Requests:IsFresh(revision, archived)
     return revision >= now - keep and revision <= now + 86400
 end
 
+function Requests:IsAuthorInGuild(row)
+    local members = GuildHelper.Members
+    if not members or not members.IsInGuildByName then return true end
+    if self:IsOwn(row) then return true end
+
+    return members:IsInGuildByName(row.name or row.author)
+end
+
 function Requests:Prune(store)
     local seen = self:GetSeen()
+    local members = GuildHelper.Members
+    local checkRoster = members and members.HasCompleteRoster and members:HasCompleteRoster() or false
+    local changed = false
     for id, bucket in pairs(store or {}) do
         local req = bucket.request
-        local archived = req ~= nil and (req.status == "D" or req.status == "X")
-        if req and req.status == "X" then
-            bucket.helpers, bucket.comments = {}, {}
-        end
-        local revision = req and req.revision or 0
-        if not archived then
-            for _, helper in pairs(bucket.helpers or {}) do revision = max(revision, helper.revision) end
-            for _, comment in pairs(bucket.comments or {}) do revision = max(revision, comment.revision) end
-        end
-        if not self:IsFresh(revision, archived) then
+        if checkRoster and req and not self:IsAuthorInGuild(req) then
             store[id] = nil
             seen[id] = nil
+            changed = true
+        else
+            local archived = req ~= nil and (req.status == "D" or req.status == "X")
+            if req and req.status == "X" then
+                bucket.helpers, bucket.comments = {}, {}
+            elseif checkRoster and not archived then
+                for hKey, helper in pairs(bucket.helpers or {}) do
+                    if not self:IsAuthorInGuild(helper) then
+                        bucket.helpers[hKey] = nil
+                        changed = true
+                    end
+                end
+            end
+            local revision = req and req.revision or 0
+            if not archived then
+                for _, helper in pairs(bucket.helpers or {}) do revision = max(revision, helper.revision) end
+                for _, comment in pairs(bucket.comments or {}) do revision = max(revision, comment.revision) end
+            end
+            if not self:IsFresh(revision, archived) then
+                store[id] = nil
+                seen[id] = nil
+                changed = true
+            end
         end
     end
+
+    return changed
 end
 
 function Requests:Pack(row)
@@ -149,6 +176,12 @@ function Requests:Merge(row, remote)
     local store = self:GetStore()
     local archived = row.kind == "Q" and (row.status == "D" or row.status == "X")
     if not store or not self:IsFresh(row.revision, archived) then return end
+    if remote and (row.kind == "Q" or row.kind == "H") then
+        local members = GuildHelper.Members
+        if members and members.HasCompleteRoster and members:HasCompleteRoster() and not self:IsAuthorInGuild(row) then
+            return
+        end
+    end
     local bucket = store[row.id]
     if not bucket then
         bucket = {helpers = {}, comments = {}}
@@ -621,10 +654,22 @@ end
 Requests.events = CreateFrame("Frame")
 Requests.events:RegisterEvent("PLAYER_LOGIN")
 Requests.events:RegisterEvent("PLAYER_GUILD_UPDATE")
+Requests.events:RegisterEvent("GUILD_ROSTER_UPDATE")
 Requests.events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 Requests.events:SetScript("OnEvent", function(_, event, arg1)
     if event == "GET_ITEM_INFO_RECEIVED" then
         if Requests.page and Requests.page:IsVisible() then Requests:Changed() end
+
+        return
+    end
+
+    if event == "GUILD_ROSTER_UPDATE" then
+        local members = GuildHelper.Members
+        if members and members.HasCompleteRoster and members:HasCompleteRoster() and members.scannedTotal ~= Requests.lastRosterTotal then
+            Requests.lastRosterTotal = members.scannedTotal
+            local store = Requests:GetStore()
+            if store and Requests:Prune(store) then Requests:Changed() end
+        end
 
         return
     end
