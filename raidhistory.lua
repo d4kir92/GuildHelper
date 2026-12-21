@@ -2253,7 +2253,8 @@ function RaidHistory:Request()
     if self.lastRequest and now - self.lastRequest < self.REQUESTCOOLDOWN then return end
     self.lastRequest = now
     self:Prune(store)
-    Sync:Send("RH~Q~" .. self:Digest(store), "RH~Q", nil, self.guild)
+    local prefix = next(store.runs) == nil and "RH~Q~" or "RH~Q2~"
+    Sync:Send(prefix .. self:Digest(store), "RH~Q", nil, self.guild)
 end
 
 function RaidHistory:ScheduleLoginRequest()
@@ -2624,7 +2625,7 @@ function RaidHistory:OnMessage(message, sender, channel)
     local store = self:GetStore()
     if not store then return end
 
-    local digest = message:match("^RH~Q~(%d+~%d+)$")
+    local digest = message:match("^RH~Q2?~(%d+~%d+)$")
     if digest then
         local now = GetTime()
         local myDigest, records, legacyDigest = self:Digest(store)

@@ -21,6 +21,7 @@ function Requests:GetStore()
         self.guild = guild
         self.pending, self.replay, self.heardAt = {}, {}, {}
         self.lastRequest, self.replayAt, self.lastReplay = nil, nil, nil
+        self.heardRemoteAt, self.heardSameDigestAt = nil, nil
         self.selected, self.draft = nil, nil
     end
 
@@ -445,7 +446,19 @@ function Requests:Request()
     if self.lastRequest and now - self.lastRequest < 60 then return end
     self.lastRequest = now
     self:Prune(store)
-    Sync:Send("RQ~Q~" .. self:Digest(store), "RQ~Q", nil, self.guild)
+    local prefix = next(store) == nil and "RQ~Q~" or "RQ~Q2~"
+    Sync:Send(prefix .. self:Digest(store), "RQ~Q", nil, self.guild)
+end
+
+function Requests:ScheduleLoginRequest()
+    if self.loginRequestPending then return end
+    self.loginRequestPending = true
+    local scheduledAt = GetTime()
+    C_Timer.After(random(25, 50), function()
+        Requests.loginRequestPending = nil
+        if (Requests.heardRemoteAt or 0) >= scheduledAt or (Requests.heardSameDigestAt or 0) >= scheduledAt then return end
+        Requests:Request()
+    end)
 end
 
 function Requests:Shareable(store)
@@ -475,18 +488,21 @@ end
 function Requests:OnMessage(message, sender)
     local store = self:GetStore()
     if not store or Groups:IsSelfName(sender) then return end
-    local digest = message:match("^RQ~Q~(%d+~%d+)$")
+    local digest = message:match("^RQ~Q2?~(%d+~%d+)$")
     if digest then
         local now = GetTime()
+        self:Prune(store)
+        if digest == self:Digest(store) then
+            self.heardSameDigestAt = now
+
+            return
+        end
         if not self.replayAt and (not self.lastReplay or now - self.lastReplay >= self.ANSWERCOOLDOWN) then
-            self:Prune(store)
-            if digest ~= self:Digest(store) then
-                local records = self:Shareable(store)
-                if next(records) ~= nil then
-                    self.replayAt = now + random(25, 140) / 10
-                    self.replay = records
-                    self.lastReplay = now
-                end
+            local records = self:Shareable(store)
+            if next(records) ~= nil then
+                self.replayAt = now + random(25, 140) / 10
+                self.replay = records
+                self.lastReplay = now
             end
         end
 
@@ -498,6 +514,7 @@ function Requests:OnMessage(message, sender)
     index, count = tonumber(index), tonumber(count)
     if index < 1 or index > count or count > 8 or #part > 200 then return end
     local now = GetTime()
+    self.heardRemoteAt = now
     if self.replayAt then
         if now < self.replayAt then
             self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
@@ -613,7 +630,7 @@ Requests.events:SetScript("OnEvent", function(_, event)
     end
 
     Requests:GetStore()
-    C_Timer.After(10, function() Requests:Request() end)
+    Requests:ScheduleLoginRequest()
     Requests:Changed()
 end)
 Requests.elapsed = 0

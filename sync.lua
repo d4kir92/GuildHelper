@@ -799,6 +799,7 @@ function Sync:GetSubType(category, prefix, message)
     end
     if type(message) ~= "string" then return "?", false end
     if category == "requests" then
+        if message == "RQ~Q2" or strsub(message, 1, 6) == "RQ~Q2~" then return "RQ~Q2", true end
         if message == "RQ~Q" or strsub(message, 1, 5) == "RQ~Q~" then return "RQ~Q", true end
         local idx, kind = message:match("^RQ~%x+~(%d%d?)~%d%d?~([QHC])~")
         if idx == "1" then
@@ -819,8 +820,8 @@ function Sync:GetSubType(category, prefix, message)
         return "EV~other", false
     end
     if category == "raidhistory" then
-        local sub = message:match("^RH~([A-Z]+)")
-        if sub == "Q" then return "RH~Q", true end
+        local sub = message:match("^RH~([A-Z0-9]+)")
+        if sub == "Q" or sub == "Q2" then return "RH~" .. sub, true end
 
         return sub and ("RH~" .. sub) or "RH~other", false
     end
@@ -953,14 +954,18 @@ function Sync:TrackBurst(now, sec, category, senderKey)
 
     local burst = t.activeBurst
     if not burst and t.ghSecCount >= 10 then
-        local trigger
+        local trigger, fallback
         for index = #t.queries, 1, -1 do
             local q = t.queries[index]
             if now - q.t <= 20 then
-                trigger = q
-                break
+                if not fallback then fallback = q end
+                if q.cat == category then
+                    trigger = q
+                    break
+                end
             end
         end
+        trigger = trigger or fallback
 
         burst = {
             startT = now,
@@ -1080,6 +1085,7 @@ function Sync:RecordMessage(category, field, prefix, message, channel, sender)
             local q = {
                 t = now,
                 clock = date and date("%H:%M:%S") or "",
+                cat = category,
                 dir = field == "sent" and "TX" or "RX",
                 sub = subKey,
                 sender = field == "sent" and "self" or (sender and strsplit("-", sender) or "?"),
@@ -1087,7 +1093,7 @@ function Sync:RecordMessage(category, field, prefix, message, channel, sender)
                 payload = type(message) == "string" and strsub(message, 1, 48) or "",
             }
             tinsert(self.traffic.queries, q)
-            if #self.traffic.queries > 30 then tremove(self.traffic.queries, 1) end
+            if #self.traffic.queries > 50 then tremove(self.traffic.queries, 1) end
         end
         self:TrackBurst(now, sec, category, senderKey)
     end
