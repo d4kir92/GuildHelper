@@ -147,9 +147,14 @@ function Sync:GetOwnName()
 
     local guid = UnitGUID("player")
     if not GuildHelper:CanAccessValue(guid) or not guid then return ownName end
+    if self.ownNameCache and self.ownNameCache.guid == guid then return self.ownNameCache.name end
     for index = 1, GetNumGuildMembers() or 0 do
         local memberName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, memberGUID = GetGuildRosterInfo(index)
-        if GuildHelper:CanAccessValues(memberGUID, memberName) and memberGUID == guid and memberName then return memberName end
+        if GuildHelper:CanAccessValues(memberGUID, memberName) and memberGUID == guid and memberName then
+            self.ownNameCache = {guid = guid, name = memberName}
+
+            return memberName
+        end
     end
 
     return ownName
@@ -1132,6 +1137,7 @@ function Sync:Init()
         else
             if event == "PLAYER_GUILD_UPDATE" then
                 Sync.guildKeyCache.time = nil
+                Sync.ownNameCache = nil
                 Sync.lastAccount = nil
                 wipe(Sync.sent)
             end

@@ -9,10 +9,12 @@ local Dashboard = GuildHelper.Dashboard
 local Polls = {
     MAXOPTIONS = 6,
     REQUESTCOOLDOWN = 90,
-    ANSWERCOOLDOWN = 120,
+    ANSWERCOOLDOWN = 300,
+    REPLAYCLOSEDDAYS = 7,
     DURATIONS = {1, 3, 7, 14},
     selected = nil,
     composing = false,
+    heardPoll = {},
 }
 
 GuildHelper.Polls = Polls
@@ -274,7 +276,7 @@ function Polls:RequestSync()
     Sync:Send("PL~Q", "pl:q")
 end
 
-function Polls:AnswerQuery()
+function Polls:AnswerQuery(asked)
     if not IsInGuild() then return end
     local now = GetTime()
     if self.lastAnswer and now - self.lastAnswer < self.ANSWERCOOLDOWN then return end
@@ -282,9 +284,16 @@ function Polls:AnswerQuery()
     local store = self:GetStore()
     if not store then return end
     local ownKey = self:OwnKey()
+    local cutoff = self:Now() - self.REPLAYCLOSEDDAYS * 86400
     for _, poll in pairs(store.items) do
-        if GuildHelper:IsGuildOfficer() or (ownKey and poll.author == ownKey) then self:BroadcastPoll(poll) end
-        if ownKey and poll.votes and poll.votes[ownKey] then self:BroadcastVote(poll.id, ownKey, poll.votes[ownKey]) end
+        local relevant = self:IsOpen(poll) or (poll.rev or poll.created or 0) >= cutoff
+        if relevant then
+            local canShare = GuildHelper:IsGuildOfficer() or (ownKey and poll.author == ownKey)
+            if canShare and (self.heardPoll[poll.id] or 0) < (asked or 0) then
+                self:BroadcastPoll(poll)
+            end
+            if ownKey and poll.votes and poll.votes[ownKey] then self:BroadcastVote(poll.id, ownKey, poll.votes[ownKey]) end
+        end
     end
 end
 
@@ -293,7 +302,14 @@ function Polls:OnMessage(message, sender)
     local store = self:GetStore()
     if not store then return end
     if message == "PL~Q" then
-        C_Timer.After(random(2, 8), function() Polls:AnswerQuery() end)
+        local now = GetTime()
+        if self.answerPending or (self.lastAnswer and now - self.lastAnswer < self.ANSWERCOOLDOWN) then return end
+        self.answerPending = true
+        local asked = now
+        C_Timer.After(random(3, 12), function()
+            Polls.answerPending = nil
+            Polls:AnswerQuery(asked)
+        end)
 
         return
     end
@@ -314,6 +330,7 @@ function Polls:OnMessage(message, sender)
     local pId, pRev, pCreated, pExp, pMulti, pClosed, pAuthor, pTitle, pOpts =
         message:match("^PL~P~([^~]+)~(%d+)~(%d+)~(%d+)~([01])~([01])~([^~]*)~([^~]+)~(.*)$")
     if pId then
+        self.heardPoll[pId] = GetTime()
         local senderKey = Groups:Name(sender)
         local isOfficer = not GuildHelper.Bridge or GuildHelper.Bridge:IsOfficerName(sender)
         if GuildHelper.Bridge and GuildHelper.Bridge:IsPollLocked() and not isOfficer then return end

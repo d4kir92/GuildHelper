@@ -311,7 +311,7 @@ function Events:AdvanceDate(when, repeatMode)
     year, month, day, hour, minute = tonumber(year), tonumber(month), tonumber(day), tonumber(hour), tonumber(minute)
     if repeatMode == "W" or repeatMode == "B" then
         local days = repeatMode == "W" and 7 or 14
-        local nextStamp = time({year = year, month = month, day = day, hour = hour, min = minute, sec = 0}) + days * 86400
+        local nextStamp = time({year = year, month = month, day = day + days, hour = hour, min = minute, sec = 0})
 
         return date("%Y-%m-%d %H:%M", nextStamp)
     elseif repeatMode == "M" then
@@ -320,7 +320,9 @@ function Events:AdvanceDate(when, repeatMode)
             month = 1
             year = year + 1
         end
-        local maxDay = tonumber(date("%d", time({year = year, month = month + 1, day = 0, hour = 12}))) or 28
+        local nextY = month == 12 and year + 1 or year
+        local nextM = month == 12 and 1 or month + 1
+        local maxDay = tonumber(date("%d", time({year = nextY, month = nextM, day = 0, hour = 12}))) or 28
         day = min(day, maxDay)
 
         return format("%04d-%02d-%02d %02d:%02d", year, month, day, hour, minute)
@@ -381,7 +383,7 @@ function Events:CheckReminders()
         local event = bucket and bucket.event
         if event then
             local own = self:GetResponse(bucket)
-            if own and own.status == "A" then
+            if (own and own.status == "A") or (self:IsOwn(event) and not own) then
                 local year, month, day, hour, minute = (event.when or ""):match("^(%d+)%-(%d+)%-(%d+) (%d+):(%d+)$")
                 local stamp = year and time({year = tonumber(year), month = tonumber(month), day = tonumber(day), hour = tonumber(hour), min = tonumber(minute), sec = 0})
                 local diff = stamp and (stamp - now) or -1

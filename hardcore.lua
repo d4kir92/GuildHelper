@@ -22,6 +22,9 @@ local Hardcore = {
     warnedZones = {},
     pendingSend = {},
     replay = {},
+    heardDeath = {},
+    heardLineage = {},
+    heardMilestone = {},
     mapPins = {},
     testMode = false,
     testSelfFound = false
@@ -34,27 +37,33 @@ function Hardcore:Now()
 end
 
 function Hardcore:IsRealmHardcore()
+    if self.realmHardcore ~= nil then return self.realmHardcore end
+    local found = false
     if C_GameRules then
         if C_GameRules.IsHardcoreActive then
             local ok, active = pcall(C_GameRules.IsHardcoreActive)
-            if ok and GuildHelper:CanAccessValue(active) and active == true then return true end
+            if ok and GuildHelper:CanAccessValue(active) and active == true then found = true end
         end
 
-        if C_GameRules.IsGameRuleActive and Enum and Enum.GameRule then
+        if not found and C_GameRules.IsGameRuleActive and Enum and Enum.GameRule then
             local rule = Enum.GameRule.HardcoreRuleset
             if rule ~= nil then
                 local ok, active = pcall(C_GameRules.IsGameRuleActive, rule)
-                if ok and GuildHelper:CanAccessValue(active) and active == true then return true end
+                if ok and GuildHelper:CanAccessValue(active) and active == true then found = true end
             end
         end
     end
 
-    local realm = (GetNormalizedRealmName and GetNormalizedRealmName()) or (GetRealmName and GetRealmName()) or ""
-    if GuildHelper:CanAccessValue(realm) and type(realm) == "string" and strlower(realm):find("hardcore", 1, true) then
-        return true
+    if not found then
+        local realm = (GetNormalizedRealmName and GetNormalizedRealmName()) or (GetRealmName and GetRealmName()) or ""
+        if GuildHelper:CanAccessValue(realm) and type(realm) == "string" and strlower(realm):find("hardcore", 1, true) then
+            found = true
+        end
     end
 
-    return false
+    self.realmHardcore = found
+
+    return found
 end
 
 function Hardcore:IsActive()
@@ -597,7 +606,7 @@ function Hardcore:OnPlayerDead()
     self:AddDeath(entry, false)
 end
 
-function Hardcore:LinkSuccessor(fallenName, successorName, fromRemote, rev)
+function Hardcore:LinkSuccessor(fallenName, successorName, fromRemote, rev, isTest)
     local store = self:GetStore()
     local fallenKey = self:MemberKey(fallenName)
     local cleanSucc = self:CleanText(successorName or "", 40)
@@ -606,9 +615,9 @@ function Hardcore:LinkSuccessor(fallenName, successorName, fromRemote, rev)
     local nextRev = rev or max(self:Now(), ((existing and existing.rev) or 0) + 1)
     if fromRemote and existing and (existing.rev or 0) >= nextRev then return false end
     if cleanSucc == "" then
-        store.lineage[fallenKey] = {successor = nil, rev = nextRev}
+        store.lineage[fallenKey] = {successor = nil, rev = nextRev, test = isTest == true or nil}
     else
-        store.lineage[fallenKey] = {successor = cleanSucc, rev = nextRev}
+        store.lineage[fallenKey] = {successor = cleanSucc, rev = nextRev, test = isTest == true or nil}
     end
 
     if not fromRemote and IsInGuild() then
@@ -764,6 +773,7 @@ function Hardcore:SendSOS(note, kind)
     local _, classFile = UnitClass("player")
     if not GuildHelper:CanAccessValue(classFile) then classFile = nil end
     local ownKey = self:OwnKey()
+    if not ownKey then return false end
     self.sos[ownKey] = {
         key = ownKey,
         name = name,
@@ -780,6 +790,7 @@ function Hardcore:SendSOS(note, kind)
     }
 
     Sync:Send(format("HC~SOS~%d~%d~%d~%d~%d~%s~%s~%s", mapID, floor(x * 1000 + 0.5), floor(y * 1000 + 0.5), level, hpPct, tag, self:CleanText(zone, 32), cleanNote), "hc:SOS")
+    self:SyncSOSTicker()
     self:RefreshMapPins()
     self:Changed()
 
@@ -791,6 +802,7 @@ function Hardcore:CancelSOS()
     if not ownKey or not self.sos[ownKey] then return end
     self.sos[ownKey] = nil
     if IsInGuild() then Sync:Send("HC~SOS~0", "hc:SOS") end
+    self:SyncSOSTicker()
     self:RefreshMapPins()
     self:Changed()
 end
@@ -798,13 +810,16 @@ end
 function Hardcore:GetActiveSOS()
     local now = self:Now()
     local list = {}
+    local expired = false
     for key, alert in pairs(self.sos) do
         if not alert.test and now - (alert.time or 0) > self.SOSTTL then
             self.sos[key] = nil
+            expired = true
         else
             tinsert(list, alert)
         end
     end
+    if expired then self:SyncSOSTicker() end
 
     table.sort(list, function(a, b) return (a.time or 0) > (b.time or 0) end)
 
@@ -832,18 +847,23 @@ function Hardcore:GetNearbyGuildies()
     return list, zone
 end
 
-function Hardcore:RecordMilestone(milestoneKey, name, classFile, stamp, sf, fromRemote)
+function Hardcore:RecordMilestone(milestoneKey, name, classFile, stamp, sf, fromRemote, isTest)
     local store = self:GetStore()
     if not store or not milestoneKey or not name or name == "" then return false end
-    stamp = tonumber(stamp) or self:Now()
+    stamp = tonumber(stamp)
+    if not stamp or stamp <= 0 then
+        if fromRemote then return false end
+        stamp = self:Now()
+    end
     local existing = store.milestones[milestoneKey]
-    if existing and (existing.time or 0) <= stamp then return false end
+    if existing and not existing.test and (existing.time or 0) <= stamp then return false end
     store.milestones[milestoneKey] = {
         key = milestoneKey,
         name = self:CleanText(name, 40),
         class = type(classFile) == "string" and classFile:match("^%u+$") or nil,
         time = stamp,
-        selfFound = sf == true
+        selfFound = sf == true,
+        test = isTest == true or nil
     }
 
     if not fromRemote and IsInGuild() then
@@ -879,13 +899,6 @@ function Hardcore:CheckLevelMilestones(level)
 end
 
 function Hardcore:GetRaceLeaderboard(onlySF, query)
-    local store = self:GetStore()
-    local deadKeys = {}
-    for _, death in pairs(store and store.deaths or {}) do
-        local dk = self:MemberKey(death.name)
-        if dk then deadKeys[dk] = max(deadKeys[dk] or 0, death.level or 0) end
-    end
-
     local q = strlower(strtrim(query or ""))
     local list = {}
     for _, member in ipairs(Members and Members.list or {}) do
@@ -1164,29 +1177,46 @@ function Hardcore:RequestSync()
     Sync:Send("HC~Q", "hc:Q")
 end
 
-function Hardcore:AnswerQuery()
+function Hardcore:AnswerQuery(asked)
     if not self:IsActive() or not IsInGuild() then return end
     local now = GetTime()
     if self.lastAnswer and now - self.lastAnswer < self.ANSWERCOOLDOWN then return end
     self.lastAnswer = now
-    self:SyncSelfFound(true)
-    self:ScanOwnLockouts(true)
+    if self:IsSelfFound() then self:SyncSelfFound(true) end
+    local ownKey = self:OwnKey()
     local store = self:GetStore()
     if not store then return end
+    local ownLockouts = ownKey and self:GetMemberLockouts(ownKey) or {}
+    local realLockouts = {}
+    for _, item in ipairs(ownLockouts) do
+        if not item.test then tinsert(realLockouts, item) end
+    end
+    if #realLockouts > 0 then
+        local encoded = self:EncodeLockouts(realLockouts)
+        if encoded ~= "" then
+            self.lastLockoutBroadcast = encoded
+            Sync:Send("HC~L~" .. encoded, "hc:L")
+        end
+    end
     local deaths = self:GetDeaths("")
     local limit = min(#deaths, self.REPLAYMAX)
     for index = 1, limit do
-        if not deaths[index].test then self:BroadcastDeath(deaths[index]) end
+        local d = deaths[index]
+        if not d.test and (self.heardDeath[d.id] or 0) < (asked or 0) then
+            self:BroadcastDeath(d)
+        end
     end
 
     for fallenKey, link in pairs(store.lineage) do
-        if link and link.rev and link.successor then
+        if link and not link.test and link.rev and link.successor and (self.heardLineage[fallenKey] or 0) < (asked or 0) then
             Sync:Send(format("HC~G~%d~%s~%s", link.rev, fallenKey, link.successor), "hc:G:" .. fallenKey)
         end
     end
 
     for key, ms in pairs(store.milestones) do
-        Sync:Send(format("HC~M~%s~%s~%s~%d~%d", key, ms.name or "", ms.class or "", ms.time or 0, ms.selfFound and 1 or 0), "hc:M:" .. key)
+        if ms and not ms.test and (ms.time or 0) > 0 and (self.heardMilestone[key] or 0) < (asked or 0) then
+            Sync:Send(format("HC~M~%s~%s~%s~%d~%d", key, ms.name or "", ms.class or "", ms.time, ms.selfFound and 1 or 0), "hc:M:" .. key)
+        end
     end
 end
 
@@ -1196,7 +1226,14 @@ function Hardcore:OnMessage(message, sender)
     if not store then return end
     local senderKey = self:MemberKey(sender)
     if message == "HC~Q" then
-        C_Timer.After(random(3, 12), function() Hardcore:AnswerQuery() end)
+        local now = GetTime()
+        if self.answerPending or (self.lastAnswer and now - self.lastAnswer < self.ANSWERCOOLDOWN) then return end
+        self.answerPending = true
+        local asked = now
+        C_Timer.After(random(3, 18), function()
+            Hardcore.answerPending = nil
+            Hardcore:AnswerQuery(asked)
+        end)
 
         return
     end
@@ -1220,6 +1257,7 @@ function Hardcore:OnMessage(message, sender)
     if message == "HC~SOS~0" and senderKey then
         if self.sos[senderKey] then
             self.sos[senderKey] = nil
+            self:SyncSOSTicker()
             self:RefreshMapPins()
             self:Changed()
         end
@@ -1247,6 +1285,7 @@ function Hardcore:OnMessage(message, sender)
         }
 
         self.sos[senderKey] = alert
+        self:SyncSOSTicker()
         self:RefreshMapPins()
         self:Changed()
         if senderKey ~= self:OwnKey() and GuildHelper.Notifications and GuildHelper.Notifications.HardcoreAlert then
@@ -1262,6 +1301,7 @@ function Hardcore:OnMessage(message, sender)
     local dId, dName, dClass, dLvl, dMap, dX, dY, dTime, dSf, dPlayed, dZone, dKiller =
         message:match("^HC~D~([^~]+)~([^~]+)~([^~]*)~(%d+)~(%d+)~(%d+)~(%d+)~(%d+)~([01])~(%d+)~([^~]*)~(.*)$")
     if dId then
+        self.heardDeath[dId] = GetTime()
         self:AddDeath({
             id = dId,
             name = dName,
@@ -1293,6 +1333,8 @@ function Hardcore:OnMessage(message, sender)
 
     local gRev, gFallen, gSucc = message:match("^HC~G~(%d+)~([^~]+)~(.*)$")
     if gRev and gFallen then
+        local gKey = self:MemberKey(gFallen)
+        if gKey then self.heardLineage[gKey] = GetTime() end
         self:LinkSuccessor(gFallen, gSucc, true, tonumber(gRev))
 
         return
@@ -1300,6 +1342,7 @@ function Hardcore:OnMessage(message, sender)
 
     local mKey, mName, mClass, mTime, mSf = message:match("^HC~M~([^~]+)~([^~]+)~([^~]*)~(%d+)~([01])$")
     if mKey then
+        self.heardMilestone[mKey] = GetTime()
         self:RecordMilestone(mKey, mName, mClass, tonumber(mTime), mSf == "1", true)
     end
 end
@@ -1367,10 +1410,10 @@ function Hardcore:ToggleTestMode(arg)
             time = now - 86400 * 9,
             test = true
         }, true)
-        self:LinkSuccessor("Baelor Eisenfaust", self:OwnDisplayName(), true, now)
+        self:LinkSuccessor("Baelor Eisenfaust", self:OwnDisplayName(), true, now, true)
         store.lockouts[self:OwnKey() or "player"] = {
-            {mapID = 36, name = "The Deadmines", resetAt = now + 14 * 3600},
-            {mapID = 189, name = "Scarlet Monastery", resetAt = now + 21 * 3600}
+            {mapID = 36, name = "The Deadmines", resetAt = now + 14 * 3600, test = true},
+            {mapID = 189, name = "Scarlet Monastery", resetAt = now + 21 * 3600, test = true}
         }
         self.sos["test-sos"] = {
             key = "test-sos",
@@ -1387,17 +1430,34 @@ function Hardcore:ToggleTestMode(arg)
             time = now,
             test = true
         }
-        self:RecordMilestone("L60", self:OwnDisplayName(), select(2, UnitClass("player")), now - 86400, true, true)
-        self:RecordMilestone("SF60", self:OwnDisplayName(), select(2, UnitClass("player")), now - 86400, true, true)
+        self:RecordMilestone("L60", self:OwnDisplayName(), select(2, UnitClass("player")), now - 86400, true, true, true)
+        self:RecordMilestone("SF60", self:OwnDisplayName(), select(2, UnitClass("player")), now - 86400, true, true, true)
     elseif store then
         self.testSelfFound = false
         for id, death in pairs(store.deaths) do
             if death.test then store.deaths[id] = nil end
         end
+        for key, link in pairs(store.lineage) do
+            if link and link.test then store.lineage[key] = nil end
+        end
+        for key, ms in pairs(store.milestones) do
+            if ms and ms.test then store.milestones[key] = nil end
+        end
+        for key, lockList in pairs(store.lockouts) do
+            if type(lockList) == "table" then
+                local kept = {}
+                for _, item in ipairs(lockList) do
+                    if not item.test then tinsert(kept, item) end
+                end
+                store.lockouts[key] = #kept > 0 and kept or nil
+            end
+        end
 
         self.sos["test-sos"] = nil
+        if self:IsActive() then self:ScanOwnLockouts(false) end
     end
 
+    self:SyncSOSTicker()
     if GuildHelper.Window and GuildHelper.Window.LayoutNav then GuildHelper.Window:LayoutNav() end
     self:RefreshMapUtilsToggle()
     self:RefreshMapPins()
@@ -1439,12 +1499,16 @@ for _, event in ipairs({
     "PLAYER_TARGET_CHANGED",
     "UPDATE_MOUSEOVER_UNIT",
     "UPDATE_INSTANCE_INFO",
-    "ZONE_CHANGED_NEW_AREA",
-    "UNIT_AURA"
+    "ZONE_CHANGED_NEW_AREA"
 }) do
     if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(event) then
         pcall(Hardcore.events.RegisterEvent, Hardcore.events, event)
     end
+end
+if Hardcore.events.RegisterUnitEvent then
+    pcall(Hardcore.events.RegisterUnitEvent, Hardcore.events, "UNIT_AURA", "player")
+else
+    pcall(Hardcore.events.RegisterEvent, Hardcore.events, "UNIT_AURA")
 end
 
 Hardcore.events:SetScript("OnEvent", function(_, event, arg1)
@@ -1508,8 +1572,22 @@ Hardcore.events:SetScript("OnEvent", function(_, event, arg1)
     if GuildHelper.Window and GuildHelper.Window.LayoutNav then GuildHelper.Window:LayoutNav() end
 end)
 
-C_Timer.NewTicker(0.35, function()
-    if Hardcore:IsActive() and WorldMapFrame and WorldMapFrame:IsShown() and next(Hardcore.sos) ~= nil then
-        Hardcore:RefreshMapPins()
+function Hardcore:SyncSOSTicker()
+    if next(self.sos) ~= nil then
+        if not self.sosTicker and C_Timer and C_Timer.NewTicker then
+            self.sosTicker = C_Timer.NewTicker(0.35, function()
+                if next(Hardcore.sos) == nil then
+                    Hardcore:SyncSOSTicker()
+
+                    return
+                end
+                if Hardcore:IsActive() and WorldMapFrame and WorldMapFrame:IsShown() then
+                    Hardcore:RefreshMapPins()
+                end
+            end)
+        end
+    elseif self.sosTicker then
+        self.sosTicker:Cancel()
+        self.sosTicker = nil
     end
-end)
+end

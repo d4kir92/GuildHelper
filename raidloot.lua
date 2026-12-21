@@ -7,7 +7,8 @@ local RaidLoot = {
     DEFAULTRAID = "default",
     MAXLIMIT = 3,
     REQUESTCOOLDOWN = 90,
-    ANSWERCOOLDOWN = 120,
+    ANSWERCOOLDOWN = 300,
+    SRKEEPDAYS = 30,
     CHECKCOOLDOWN = 15,
     ROLLDEFAULTSEC = 20,
     ATTUNEQUESTS = {
@@ -18,6 +19,7 @@ local RaidLoot = {
     },
     activeRoll = nil,
     checks = {},
+    heardCfg = {},
     selectedRaid = "default",
     subTab = "sr",
 }
@@ -664,25 +666,48 @@ function RaidLoot:BroadcastRaidConfig(list)
     Sync:Send(format("RL~CFG~%s~%d~%d~%d", list.key, list.rev or self:Now(), list.limit or 1, list.locked and 1 or 0), "rl:cfg:" .. list.key)
 end
 
+function RaidLoot:PruneOldSR()
+    local store = self:GetStore()
+    if not store then return end
+    local activePlanned = {}
+    for _, entry in ipairs(Groups and Groups:GetList("S") or {}) do
+        if entry.id then activePlanned[entry.id] = true end
+    end
+    local cutoff = self:Now() - self.SRKEEPDAYS * 86400
+    for key, list in pairs(store.sr) do
+        if key ~= self.DEFAULTRAID and not activePlanned[key] then
+            local newest = tonumber(list and list.rev) or 0
+            for _, slot in pairs(list and list.items or {}) do
+                if (slot.rev or 0) > newest then newest = slot.rev end
+            end
+            if newest < cutoff then store.sr[key] = nil end
+        end
+    end
+end
+
 function RaidLoot:RequestSync()
-    if not IsInGuild() then return end
+    if not IsInGuild() or not self:IsSoftReserveEnabled() then return end
     local now = GetTime()
     if self.lastRequest and now - self.lastRequest < self.REQUESTCOOLDOWN then return end
     self.lastRequest = now
     Sync:Send("RL~Q", "rl:q")
 end
 
-function RaidLoot:AnswerQuery()
-    if not IsInGuild() then return end
+function RaidLoot:AnswerQuery(asked)
+    if not IsInGuild() or not self:IsSoftReserveEnabled() then return end
     local now = GetTime()
     if self.lastAnswer and now - self.lastAnswer < self.ANSWERCOOLDOWN then return end
     self.lastAnswer = now
+    self:PruneOldSR()
     local store = self:GetStore()
     if not store then return end
     local ownKey = self:OwnKey()
     for _, list in pairs(store.sr) do
-        if GuildHelper:IsGuildOfficer() and (list.rev or 0) > 0 then self:BroadcastRaidConfig(list) end
-        if ownKey and list.items[ownKey] then self:BroadcastPlayerSR(list.key, ownKey, list.items[ownKey]) end
+        if GuildHelper:IsGuildOfficer() and (list.rev or 0) > 0 and (self.heardCfg[list.key] or 0) < (asked or 0) then
+            self:BroadcastRaidConfig(list)
+        end
+        local slot = ownKey and list.items and list.items[ownKey]
+        if slot and slot.list and #slot.list > 0 then self:BroadcastPlayerSR(list.key, ownKey, slot) end
     end
 end
 
@@ -691,7 +716,15 @@ function RaidLoot:OnMessage(message, sender)
     local store = self:GetStore()
     if not store then return end
     if message == "RL~Q" then
-        C_Timer.After(random(2, 8), function() RaidLoot:AnswerQuery() end)
+        if not self:IsSoftReserveEnabled() then return end
+        local now = GetTime()
+        if self.answerPending or (self.lastAnswer and now - self.lastAnswer < self.ANSWERCOOLDOWN) then return end
+        self.answerPending = true
+        local asked = now
+        C_Timer.After(random(3, 12), function()
+            RaidLoot.answerPending = nil
+            RaidLoot:AnswerQuery(asked)
+        end)
 
         return
     end
@@ -730,6 +763,7 @@ function RaidLoot:OnMessage(message, sender)
 
     local cfgKey, cfgRev, cfgLim, cfgLock = message:match("^RL~CFG~([^~]+)~(%d+)~(%d+)~([01])$")
     if cfgKey then
+        self.heardCfg[cfgKey] = GetTime()
         if GuildHelper.Bridge and not GuildHelper.Bridge:IsOfficerName(sender) then return end
         local list = self:GetRaidList(cfgKey, true)
         local rev = tonumber(cfgRev) or 0

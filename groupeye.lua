@@ -4,6 +4,16 @@ GuildHelper.GroupEye = Eye
 Eye.ATLAS = "groupfinder-eye-flipbook-searching"
 Eye.LEGACY = {file = "Interface\\LFGFrame\\LFG-Eye", width = 512, height = 256, size = 64, frames = 29, delay = 0.1}
 
+function Eye:HasOwnListing()
+    local Groups = GuildHelper.Groups
+    if not Groups or not Groups.live or not Groups:CheckGuild() then return false end
+    for _, entry in pairs(Groups.live) do
+        if Groups:IsOwn(entry) then return true end
+    end
+
+    return false
+end
+
 function Eye:GetOwnListings()
     local Groups = GuildHelper.Groups
     local list = {}
@@ -121,26 +131,29 @@ function Eye:Create()
     if not self.button then return end
     self:SetupAnimation(self.button)
     self.button:Hide()
+    self:Update()
+end
+
+function Eye:SyncOnUpdate(shown)
+    if shown and not self.animation then
+        self.events:SetScript("OnUpdate", function(_, elapsed) Eye:Animate(elapsed) end)
+    else
+        self.events:SetScript("OnUpdate", nil)
+    end
 end
 
 function Eye:Update()
     if not self.button then return end
-    local shown = #self:GetOwnListings() > 0
+    local shown = self:HasOwnListing()
     if shown ~= self.button:IsShown() then
         self.button:SetShown(shown)
         if self.animation then
             if shown then self.animation:Play() else self.animation:Stop() end
         end
+        self:SyncOnUpdate(shown)
     end
 end
 
 Eye.events = CreateFrame("Frame")
 Eye.events:RegisterEvent("PLAYER_LOGIN")
 Eye.events:SetScript("OnEvent", function() Eye:Create() end)
-Eye.events:SetScript("OnUpdate", function(_, elapsed)
-    if Eye.button and Eye.button:IsShown() then Eye:Animate(elapsed) end
-    Eye.elapsed = Eye.elapsed + elapsed
-    if Eye.elapsed < 1 then return end
-    Eye.elapsed = 0
-    Eye:Update()
-end)

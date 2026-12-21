@@ -76,11 +76,27 @@ function Bridge:GetWebsiteLink()
     return store and store.website or nil
 end
 
+Bridge.QUERYCOOLDOWN = 30
+
+function Bridge:ScheduleQueryAnswer(field, heardField, canAnswer, broadcastFn)
+    if not canAnswer then return end
+    local now = GetTime()
+    if self[field] or (self[heardField] and now - self[heardField] < self.QUERYCOOLDOWN) then return end
+    self[field] = true
+    local asked = now
+    local delay = self:CanEdit() and 0.5 or random(2, 6)
+    C_Timer.After(delay, function()
+        self[field] = nil
+        if (self[heardField] or 0) < asked then broadcastFn() end
+    end)
+end
+
 function Bridge:BroadcastLinks()
     local store = self:GetStore()
     if not store or not store.linksRevision or not GuildHelper:IsGuildOfficer() then return end
     local discord = self:SanitizeLink(store.discord) or ""
     local website = self:SanitizeLink(store.website) or ""
+    self.linksHeardAt = GetTime()
     GuildHelper.Sync:Send(format("GSL~%d~%s~%s", store.linksRevision, discord, website), "GSL")
 end
 
@@ -97,7 +113,7 @@ end
 
 function Bridge:OnLinksMessage(message, sender)
     if message == "GSL~Q" then
-        if self:CanEdit() then self:BroadcastLinks() end
+        self:ScheduleQueryAnswer("linksAnswerPending", "linksHeardAt", GuildHelper:IsGuildOfficer(), function() Bridge:BroadcastLinks() end)
 
         return
     end
@@ -134,6 +150,7 @@ function Bridge:BroadcastCommunity()
     local store = self:GetStore()
     if not store or not store.communityRevision or not GuildHelper:IsGuildOfficer() then return end
     local community = self:SanitizeCommunity(store.community) or ""
+    self.communityHeardAt = GetTime()
     GuildHelper.Sync:Send(format("GSC~%d~%s", store.communityRevision, community), "GSC")
 end
 
@@ -148,7 +165,7 @@ end
 
 function Bridge:OnCommunityMessage(message, sender)
     if message == "GSC~Q" then
-        if self:CanEdit() then self:BroadcastCommunity() end
+        self:ScheduleQueryAnswer("communityAnswerPending", "communityHeardAt", GuildHelper:IsGuildOfficer(), function() Bridge:BroadcastCommunity() end)
 
         return
     end
@@ -166,6 +183,9 @@ function Bridge:OnCommunityMessage(message, sender)
 end
 
 function Bridge:GetRankIndex(name)
+    local Members = GuildHelper.Members
+    local cached = Members and Members.FindByName and Members:FindByName(name)
+    if cached and cached.rankIndex ~= nil then return cached.rankIndex end
     local Groups = GuildHelper.Groups
     local key = Groups:Name(name)
     if not key then return nil end
@@ -217,6 +237,7 @@ end
 function Bridge:BroadcastSettings()
     local store = self:GetStore()
     if not store or not store.settingsRevision or not GuildHelper:IsGuildOfficer() then return end
+    self.settingsHeardAt = GetTime()
     GuildHelper.Sync:Send(format("GS~%d~%d~%d~%d~%d", store.settingsRevision, self:GetOfficerRank(), store.raidLock and 1 or 0, store.pollLock and 1 or 0, store.srDisabled and 1 or 0), "GS")
 end
 
@@ -240,7 +261,7 @@ end
 
 function Bridge:OnSettingsMessage(message, sender)
     if message == "GS~Q" then
-        if self:CanEdit() then self:BroadcastSettings() end
+        self:ScheduleQueryAnswer("settingsAnswerPending", "settingsHeardAt", GuildHelper:IsGuildOfficer(), function() Bridge:BroadcastSettings() end)
 
         return
     end
@@ -499,6 +520,7 @@ function Bridge:BroadcastLiveRepeat()
     local guild = sync:GetGuildKey()
     local store = self:GetStore()
     if not store or not store.liveRepeatRevision then return end
+    self.liveRepeatHeardAt = GetTime()
     sync:Send(format("GR~%d~%d", store.liveRepeatRevision, store.liveRepeatEnabled and 1 or 0), "GR", nil, guild)
 end
 
@@ -515,13 +537,14 @@ end
 
 function Bridge:OnLiveRepeatMessage(message, sender)
     if message == "GR~Q" then
-        self:BroadcastLiveRepeat()
+        self:ScheduleQueryAnswer("liveRepeatAnswerPending", "liveRepeatHeardAt", self:CanEdit(), function() Bridge:BroadcastLiveRepeat() end)
 
         return
     end
     local revision, enabled = message:match("^GR~(%d+)~([01])$")
     revision = tonumber(revision)
     if not revision or not self:IsLeaderName(sender) then return end
+    self.liveRepeatHeardAt = GetTime()
     local store = self:GetStore()
     if not store or revision <= (store.liveRepeatRevision or 0) then return end
     store.liveRepeatRevision = revision
@@ -532,17 +555,26 @@ end
 
 function Bridge:OnQuery()
     local store = self:GetStore()
-    if store and (store.rev or store.liveRepeatRevision or store.settingsRevision or store.linksRevision or store.communityRevision) and self:CanEdit() then
+    if not store or self.queryPending then return end
+    local now = GetTime()
+    if self.lastQueryAnswer and now - self.lastQueryAnswer < self.QUERYCOOLDOWN then return end
+    if (store.rev or store.liveRepeatRevision or store.settingsRevision or store.linksRevision or store.communityRevision) and self:CanEdit() then
+        self.queryPending = true
         C_Timer.After(random(3, 15), function()
+            Bridge.queryPending = nil
+            Bridge.lastQueryAnswer = GetTime()
             Bridge:Broadcast()
             Bridge:BroadcastLiveRepeat()
             Bridge:BroadcastSettings()
             Bridge:BroadcastLinks()
             Bridge:BroadcastCommunity()
         end)
-    elseif store and (store.settingsRevision or store.linksRevision or store.communityRevision) and GuildHelper:IsGuildOfficer() then
-        local asked = GetTime()
+    elseif (store.settingsRevision or store.linksRevision or store.communityRevision) and GuildHelper:IsGuildOfficer() then
+        self.queryPending = true
+        local asked = now
         C_Timer.After(random(20, 40), function()
+            Bridge.queryPending = nil
+            Bridge.lastQueryAnswer = GetTime()
             if store.settingsRevision and (Bridge.settingsHeardAt or 0) < asked then Bridge:BroadcastSettings() end
             if store.linksRevision and (Bridge.linksHeardAt or 0) < asked then Bridge:BroadcastLinks() end
             if store.communityRevision and (Bridge.communityHeardAt or 0) < asked then Bridge:BroadcastCommunity() end
@@ -1304,10 +1336,14 @@ Bridge.events:SetScript("OnEvent", function(_, event, ...)
         if guild ~= Bridge.repeatGuild then
             Bridge.repeatGuild = guild
             if guild then
-                sync:Send("GR~Q", "GR~Q", nil, guild)
-                sync:Send("GS~Q", "GS~Q", nil, guild)
-                sync:Send("GSL~Q", "GSL~Q", nil, guild)
-                sync:Send("GSC~Q", "GSC~Q", nil, guild)
+                local joinedAt = GetTime()
+                C_Timer.After(11, function()
+                    if sync:GetGuildKey() ~= guild then return end
+                    if (Bridge.liveRepeatHeardAt or 0) < joinedAt then sync:Send("GR~Q", "GR~Q", nil, guild) end
+                    if (Bridge.settingsHeardAt or 0) < joinedAt then sync:Send("GS~Q", "GS~Q", nil, guild) end
+                    if (Bridge.linksHeardAt or 0) < joinedAt then sync:Send("GSL~Q", "GSL~Q", nil, guild) end
+                    if (Bridge.communityHeardAt or 0) < joinedAt then sync:Send("GSC~Q", "GSC~Q", nil, guild) end
+                end)
             end
         end
         if not IsInGuild() and Bridge.joined then

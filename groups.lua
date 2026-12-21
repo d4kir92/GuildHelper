@@ -314,9 +314,17 @@ end
 
 function Groups:NotifyIfWatched(entry)
     if not entry or not entry.key or self.watchNotified[entry.key] then return end
-    if self:IsListingWatched(entry) and GuildHelper.Notifications and GuildHelper.Notifications.WatchedGroup then
+    local notifications = GuildHelper.Notifications
+    if not notifications or not notifications.WatchedGroup then return end
+    local created = tonumber((entry.id or ""):match("^%d+"))
+    if created and notifications.started and created < notifications.started - 60 then
         self.watchNotified[entry.key] = true
-        GuildHelper.Notifications:WatchedGroup(entry)
+
+        return
+    end
+    if self:IsListingWatched(entry) then
+        self.watchNotified[entry.key] = true
+        notifications:WatchedGroup(entry)
     end
 end
 
@@ -353,10 +361,11 @@ end
 function Groups:BroadcastSharedQuests(force)
     if not IsInGuild or not IsInGuild() then return end
     local now = GetTime()
-    if not force and self.lastQuestSend and now - self.lastQuestSend < 60 then return end
+    if not force and self.lastQuestSend and now - self.lastQuestSend < 300 then return end
     local ids = self:GetOwnQuestIDs()
     local list = {}
     for qid in pairs(ids) do tinsert(list, qid) end
+    if #list == 0 then return end
     table.sort(list)
     local out = {}
     for index = 1, min(#list, 35) do out[index] = tostring(list[index]) end
@@ -389,17 +398,22 @@ function Groups:GetSharedQuestMatches()
     local ownZoneLow = strlower(ownZone)
     local Members = GuildHelper.Members
     local matches = {}
+    local now = GetTime()
     for key, data in pairs(self.sharedQuests) do
-        local member = Members and Members:FindByName(data.name)
-        if member and member.online and not Members:IsSelf(member) then
-            local shared = {}
-            for qid in pairs(data.ids) do
-                if ownIds[qid] then tinsert(shared, ownTitles[qid] or ("#" .. qid)) end
-            end
-            if #shared > 0 then
-                table.sort(shared)
-                local sameZone = ownZoneLow ~= "" and strlower(member.zone or "") == ownZoneLow
-                tinsert(matches, {member = member, name = member.short or member.name, zone = member.zone or "", sameZone = sameZone, quests = shared})
+        if now - (data.time or 0) > 1800 then
+            self.sharedQuests[key] = nil
+        else
+            local member = Members and Members:FindByName(data.name)
+            if member and member.online and not Members:IsSelf(member) then
+                local shared = {}
+                for qid in pairs(data.ids) do
+                    if ownIds[qid] then tinsert(shared, ownTitles[qid] or ("#" .. qid)) end
+                end
+                if #shared > 0 then
+                    table.sort(shared)
+                    local sameZone = ownZoneLow ~= "" and strlower(member.zone or "") == ownZoneLow
+                    tinsert(matches, {member = member, name = member.short or member.name, zone = member.zone or "", sameZone = sameZone, quests = shared})
+                end
             end
         end
     end
@@ -4551,6 +4565,7 @@ function Groups:Refresh(fromTick)
         GuildHelper.Window:UpdateNavCount(page, count)
     end
     if GuildHelper.Calendar then GuildHelper.Calendar:QueueRefresh() end
+    if GuildHelper.GroupEye then GuildHelper.GroupEye:Update() end
 end
 
 function Groups:AttachPage(host, page)
