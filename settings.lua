@@ -545,7 +545,62 @@ function Settings:CreateInvitePanel(content, anchor)
     title:SetPoint("LEFT", panel, "TOPLEFT", 54, y - 20)
     title:SetPoint("RIGHT", box, "LEFT", -10, 0)
     Theme:SetTrans(title, "LID_GUILDINVITEWORD")
+    self.invitePanel = panel
     self.inviteWord = box
+end
+
+function Settings:CreateDiscordPanel(content, anchor)
+    local url = "https://discord.gg/m5dsYVnUWU"
+    local panel = CreateFrame("Frame", nil, content)
+    if self.invitePanel then
+        panel:SetPoint("TOPLEFT", self.invitePanel, "BOTTOMLEFT", 0, -16)
+    elseif self.mapPanel then
+        panel:SetPoint("TOPLEFT", self.mapPanel, "BOTTOMLEFT", 0, -16)
+    else
+        panel:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 16, 0)
+    end
+
+    panel:SetSize(self.MAPWIDTH, 78)
+    Theme:Panel(panel, "panel", "border", 9)
+    local header = Theme:Text(panel, 11, "muted")
+    header:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -14)
+    header:SetText("DISCORD")
+    local box = CreateFrame("EditBox", "GuildHelperSettingsDiscord", panel, Theme:IsNative() and "InputBoxTemplate" or nil)
+    box:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -36)
+    box:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -18, -36)
+    box:SetHeight(26)
+    if not Theme:IsNative() then
+        box:SetTextInsets(10, 10, 0, 0)
+        box.fill, box.border = Theme:Panel(box, "control", "border", 7)
+        Theme:Track(box, "text", "text", 12.5)
+    end
+
+    box:SetAutoFocus(false)
+    box:SetText(url)
+    if box.SetCursorPosition then box:SetCursorPosition(0) end
+    box:SetScript("OnTextChanged", function(sel, userInput)
+        if userInput then
+            sel:SetText(url)
+            sel:HighlightText()
+        end
+    end)
+
+    box:SetScript("OnEditFocusGained", function(sel)
+        sel:SetText(url)
+        sel:HighlightText()
+    end)
+
+    box:SetScript("OnEditFocusLost", function(sel)
+        if sel:GetText() ~= url then sel:SetText(url) end
+        sel:HighlightText(0, 0)
+    end)
+
+    box:SetScript("OnEscapePressed", function(sel) sel:ClearFocus() end)
+    box:SetScript("OnEnterPressed", function(sel) sel:ClearFocus() end)
+    self.discordPanel = panel
+    self.discordBox = box
+
+    return panel
 end
 
 function Settings:UpdateMap()
@@ -835,8 +890,13 @@ function Settings:Build(content)
     self:CreateWindowKey(panel)
     self:CreateMapPanel(body, panel)
     self:CreateInvitePanel(body, panel)
+    self:CreateDiscordPanel(body, panel)
     local notifications = self:CreateNotificationPanel(body, panel)
-    body:SetHeight(max(630, 330 + 16 + notifications:GetHeight() + 16))
+    local rightHeight = 0
+    if self.mapPanel then rightHeight = rightHeight + self.mapPanel:GetHeight() + 16 end
+    if self.invitePanel then rightHeight = rightHeight + self.invitePanel:GetHeight() + 16 end
+    if self.discordPanel then rightHeight = rightHeight + self.discordPanel:GetHeight() + 16 end
+    body:SetHeight(max(630, 330 + 16 + notifications:GetHeight() + 16, rightHeight))
     if not self.hooked then
         self.hooked = true
         Theme:OnRefresh(function() Settings:Update() end)
