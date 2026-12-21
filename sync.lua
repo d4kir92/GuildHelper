@@ -799,6 +799,7 @@ function Sync:GetSubType(category, prefix, message)
     end
     if type(message) ~= "string" then return "?", false end
     if category == "requests" then
+        if message == "RQ~M" or strsub(message, 1, 5) == "RQ~M~" then return "RQ~M", true end
         if message == "RQ~Q2" or strsub(message, 1, 6) == "RQ~Q2~" then return "RQ~Q2", true end
         if message == "RQ~Q" or strsub(message, 1, 5) == "RQ~Q~" then return "RQ~Q", true end
         local idx, kind = message:match("^RQ~%x+~(%d%d?)~%d%d?~([QHC])~")

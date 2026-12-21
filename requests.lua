@@ -1,9 +1,13 @@
 local _, GuildHelper = ...
 local Sync, Groups, Feedback = GuildHelper.Sync, GuildHelper.Groups, GuildHelper.Feedback
-local Requests = {pending = {}, replay = {}, heardAt = {}, query = "", filter = "all"}
+local Requests = {pending = {}, replay = {}, heardAt = {}, incomingM = {}, query = "", filter = "all"}
 Requests.RETENTION = 14 * 86400
 Requests.ARCHIVED_RETENTION = 3 * 86400
 Requests.ANSWERCOOLDOWN = 300
+Requests.MTIMEOUT = 30
+Requests.MAXMBUFFERS = 24
+Requests.MAXMTOKENS = 64
+Requests.B36CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 Requests.MAXOPEN = 10
 Requests.MAXQUANTITY = 9999
 Requests.MAXMONEY = 9999999999
@@ -19,9 +23,10 @@ function Requests:GetStore()
     local guild = Sync:GetGuildKey()
     if guild ~= self.guild then
         self.guild = guild
-        self.pending, self.replay, self.heardAt = {}, {}, {}
+        self.pending, self.replay, self.heardAt, self.incomingM = {}, {}, {}, {}
         self.lastRequest, self.replayAt, self.lastReplay = nil, nil, nil
         self.heardRemoteAt, self.heardSameDigestAt, self.lastRosterTotal = nil, nil, nil
+        self.catchupPending, self.catchupTarget, self.emptyFallbackPending = nil, nil, nil
         self.selected, self.draft = nil, nil
     end
 
@@ -162,6 +167,32 @@ function Requests:SameAuthor(first, second)
     return false
 end
 
+function Requests:IsModernSender(sender)
+    local key = Groups and Groups:Name(sender)
+    local ver = key and Sync and Sync.GetSenderVersion and Sync:GetSenderVersion(key)
+    local major = ver and tonumber(tostring(ver):match("^(%d+)%."))
+
+    return major ~= nil and major >= 1
+end
+
+function Requests:ToBase36(value)
+    value = floor(tonumber(value) or 0)
+    if value <= 0 then return "0" end
+    local chars = self.B36CHARS
+    local out = {}
+    while value > 0 do
+        local rem = value % 36
+        tinsert(out, strsub(chars, rem + 1, rem + 1))
+        value = floor(value / 36)
+    end
+    local rev = {}
+    for index = #out, 1, -1 do
+        tinsert(rev, out[index])
+    end
+
+    return table.concat(rev)
+end
+
 function Requests:ScheduleCorrection(row, window)
     if not row or row.kind ~= "Q" then return end
     local now = GetTime()
@@ -172,7 +203,7 @@ function Requests:ScheduleCorrection(row, window)
     if not self.replayAt or target < self.replayAt then self.replayAt = target end
 end
 
-function Requests:Merge(row, remote)
+function Requests:Merge(row, remote, sender)
     local store = self:GetStore()
     local archived = row.kind == "Q" and (row.status == "D" or row.status == "X")
     if not store or not self:IsFresh(row.revision, archived) then return end
@@ -182,6 +213,7 @@ function Requests:Merge(row, remote)
             return
         end
     end
+    local canCorrect = remote and self:IsModernSender(sender)
     local bucket = store[row.id]
     if not bucket then
         bucket = {helpers = {}, comments = {}}
@@ -194,11 +226,11 @@ function Requests:Merge(row, remote)
         if bucket.request and self:SameAuthor(bucket.request.author, row.author) then return end
         if bucket.request and bucket.request.status ~= "O" then
             if row.revision >= bucket.request.revision then
-                if remote then self:ScheduleCorrection(bucket.request, 2) end
+                if canCorrect then self:ScheduleCorrection(bucket.request, 2) end
 
                 return
             elseif bucket.request.status == "X" then
-                if remote then self:ScheduleCorrection(bucket.request, 30) end
+                if canCorrect then self:ScheduleCorrection(bucket.request, 30) end
 
                 return
             end
@@ -216,7 +248,7 @@ function Requests:Merge(row, remote)
         end
     elseif row.kind == "C" then
         if bucket.request and bucket.request.status == "X" then
-            if remote then self:ScheduleCorrection(bucket.request, row.revision >= bucket.request.revision and 2 or 30) end
+            if canCorrect then self:ScheduleCorrection(bucket.request, row.revision >= bucket.request.revision and 2 or 30) end
 
             return
         end
@@ -227,7 +259,7 @@ function Requests:Merge(row, remote)
         current = bucket.request
         if current and not self:SameAuthor(current.author, row.author) then return end
         if current and current.status == "X" and row.status ~= "X" then
-            if remote then self:ScheduleCorrection(current, 2) end
+            if canCorrect then self:ScheduleCorrection(current, 2) end
 
             return
         end
@@ -239,7 +271,7 @@ function Requests:Merge(row, remote)
             self.replay[self:RecordKey(row)] = nil
             if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
             if remote and row.kind == "Q" then self.heardAt[row.id] = GetTime() end
-        elseif remote and row.kind == "Q" then
+        elseif canCorrect and row.kind == "Q" then
             self:ScheduleCorrection(current, 2)
         end
 
@@ -472,6 +504,249 @@ function Requests:UpdateCount()
     if window and window.UpdateNavCount then window:UpdateNavCount("requests", self:CountUnread()) end
 end
 
+function Requests:BucketState(id, bucket)
+    if type(id) ~= "string" or #id < 9 or #id > 32 or not id:match("^%x+$") or type(bucket) ~= "table" then return nil end
+    local req = bucket.request
+    if req and (req.status == "D" or req.status == "X") then
+        return {
+            id = id,
+            bucket = bucket,
+            archived = true,
+            status = req.status,
+            token = id .. "!" .. req.status
+        }
+    end
+
+    local count, hash = 0, 0
+    if req then
+        count = count + 1
+        hash = (hash + Feedback:Hash(self:Pack(req))) % 2147483647
+    end
+    for _, helper in pairs(bucket.helpers or {}) do
+        count = count + 1
+        hash = (hash + Feedback:Hash(self:Pack(helper))) % 2147483647
+    end
+    for _, comment in pairs(bucket.comments or {}) do
+        count = count + 1
+        hash = (hash + Feedback:Hash(self:Pack(comment))) % 2147483647
+    end
+    if count == 0 then return nil end
+
+    local hash4 = self:ToBase36(hash % 1679616)
+
+    return {
+        id = id,
+        bucket = bucket,
+        archived = false,
+        status = req and req.status or "O",
+        hash = hash4,
+        token = id .. ":" .. hash4
+    }
+end
+
+function Requests:BuildManifest(store)
+    local list = {}
+    local byId = {}
+    local sigTokens = {}
+    for id, bucket in pairs(store or {}) do
+        local state = self:BucketState(id, bucket)
+        if state then
+            tinsert(list, state)
+            byId[id] = state
+            tinsert(sigTokens, state.token)
+        end
+    end
+
+    table.sort(list, function(a, b)
+        local ca, cb = self:Created(a.id), self:Created(b.id)
+        if ca ~= cb then return ca > cb end
+
+        return a.id < b.id
+    end)
+    table.sort(sigTokens)
+    local sig = table.concat(sigTokens, ",")
+
+    local chunks = {}
+    local maxBody = 250 - #"RQ~M~9~9~"
+    local buf = ""
+    for _, state in ipairs(list) do
+        local nextBuf = buf == "" and state.token or (buf .. "," .. state.token)
+        if #nextBuf > maxBody and buf ~= "" then
+            tinsert(chunks, buf)
+            buf = state.token
+        else
+            buf = nextBuf
+        end
+    end
+    if buf ~= "" or #chunks == 0 then
+        tinsert(chunks, buf)
+    end
+
+    local messages = {}
+    local total = #chunks
+    for part = 1, total do
+        tinsert(messages, format("RQ~M~%d~%d~%s", part, total, chunks[part]))
+    end
+
+    return {
+        list = list,
+        byId = byId,
+        sig = sig,
+        messages = messages
+    }
+end
+
+function Requests:CollectBucketRecords(records, bucket)
+    local req = bucket and bucket.request
+    if req then records[req.id] = req end
+    if not req or req.status == "O" then
+        for _, helper in pairs(bucket and bucket.helpers or {}) do records[self:RecordKey(helper)] = helper end
+        for _, comment in pairs(bucket and bucket.comments or {}) do records[self:RecordKey(comment)] = comment end
+    end
+end
+
+function Requests:ScheduleCatchupRequest(targetId, targetRem)
+    if self.catchupPending then return end
+    local now = GetTime()
+    if self.lastRequest and now - self.lastRequest < 60 then return end
+    self.catchupPending = true
+    local requestedGuild = self.guild
+    self.catchupTarget = targetId and {id = targetId, rem = targetRem} or nil
+    C_Timer.After(random(15, 35), function()
+        local target = Requests.catchupTarget
+        Requests.catchupPending = nil
+        Requests.catchupTarget = nil
+        if Requests.guild ~= requestedGuild then return end
+        local store = Requests:GetStore()
+        if not store then return end
+        if target then
+            local bucket = store[target.id]
+            local state = bucket and Requests:BucketState(target.id, bucket)
+            local rem = target.rem
+            if state and rem then
+                if rem.archived and state.archived and (rem.status ~= "X" or state.status == "X") then return end
+                if not rem.archived and not state.archived and state.hash == rem.hash then return end
+                if not rem.archived and state.archived then return end
+            end
+        end
+        Requests:Request()
+    end)
+end
+
+function Requests:OnManifestMessage(store, message, sender)
+    local part, total, entries = message:match("^RQ~M~(%d+)~(%d+)~(.*)$")
+    part, total = tonumber(part), tonumber(total)
+    if not part or not total or part < 1 or total < 1 or total > 6 or part > total then return end
+    local now = GetTime()
+    local combined = entries
+    if total > 1 then
+        local senderKey = Groups:Name(sender) or tostring(sender)
+        local activeM = 0
+        for key, item in pairs(self.incomingM) do
+            if now - item.at > self.MTIMEOUT then
+                self.incomingM[key] = nil
+            else
+                activeM = activeM + 1
+            end
+        end
+        local buf = self.incomingM[senderKey]
+        if not buf then
+            if activeM >= self.MAXMBUFFERS then return end
+            buf = {total = total, parts = {}, count = 0, at = now}
+            self.incomingM[senderKey] = buf
+        elseif buf.total ~= total then
+            buf = {total = total, parts = {}, count = 0, at = now}
+            self.incomingM[senderKey] = buf
+        end
+        if not buf.parts[part] then buf.count = buf.count + 1 end
+        buf.parts[part] = entries
+        buf.at = now
+        if buf.count < total then return end
+        self.incomingM[senderKey] = nil
+        local merged = {}
+        for index = 1, total do
+            if buf.parts[index] and buf.parts[index] ~= "" then tinsert(merged, buf.parts[index]) end
+        end
+        combined = table.concat(merged, ",")
+    end
+
+    self:Prune(store)
+    local remoteMap = {}
+    local remoteSigTokens = {}
+    local tokenCount = 0
+    if combined ~= "" then
+        for token in combined:gmatch("[^,]+") do
+            if tokenCount >= self.MAXMTOKENS then break end
+            local aId, status = token:match("^(%x+)!([DX])$")
+            if aId and #aId >= 9 and #aId <= 32 then
+                remoteMap[aId] = {archived = true, status = status}
+                tinsert(remoteSigTokens, token)
+                tokenCount = tokenCount + 1
+            else
+                local oId, hash4 = token:match("^(%x+):([0-9a-zA-Z]+)$")
+                if oId and #oId >= 9 and #oId <= 32 then
+                    remoteMap[oId] = {archived = false, hash = hash4}
+                    tinsert(remoteSigTokens, token)
+                    tokenCount = tokenCount + 1
+                end
+            end
+        end
+    end
+
+    table.sort(remoteSigTokens)
+    local remoteSig = table.concat(remoteSigTokens, ",")
+    local myManifest = self:BuildManifest(store)
+    if remoteSig == myManifest.sig then
+        self.heardSameDigestAt = now
+
+        return
+    end
+
+    local needed = {}
+    for _, state in ipairs(myManifest.list) do
+        local rem = remoteMap[state.id]
+        if not rem then
+            tinsert(needed, state)
+        elseif state.archived then
+            if not rem.archived or (state.status == "X" and rem.status ~= "X") then
+                tinsert(needed, state)
+            end
+        elseif not rem.archived and rem.hash ~= state.hash then
+            tinsert(needed, state)
+        end
+    end
+
+    local catchupId, catchupRem
+    for rId, rem in pairs(remoteMap) do
+        local mine = myManifest.byId[rId]
+        if not mine then
+            catchupId, catchupRem = rId, rem
+            break
+        elseif rem.archived then
+            if not mine.archived or (rem.status == "X" and mine.status ~= "X") then
+                catchupId, catchupRem = rId, rem
+                break
+            end
+        elseif not mine.archived and rem.hash ~= mine.hash then
+            catchupId, catchupRem = rId, rem
+            break
+        end
+    end
+
+    if catchupId then self:ScheduleCatchupRequest(catchupId, catchupRem) end
+    if #needed == 0 then return end
+    if self.replayAt or (self.lastReplay and now - self.lastReplay < self.ANSWERCOOLDOWN) then return end
+
+    local records = {}
+    for _, state in ipairs(needed) do
+        self:CollectBucketRecords(records, state.bucket)
+    end
+    if next(records) == nil then return end
+    self.replayAt = now + random(25, 140) / 10
+    self.replay = records
+    self.lastReplay = now
+end
+
 function Requests:Request()
     local store = self:GetStore()
     if not store then return end
@@ -479,8 +754,24 @@ function Requests:Request()
     if self.lastRequest and now - self.lastRequest < 60 then return end
     self.lastRequest = now
     self:Prune(store)
-    local prefix = next(store) == nil and "RQ~Q~" or "RQ~Q2~"
-    Sync:Send(prefix .. self:Digest(store), "RQ~Q", nil, self.guild)
+    local manifest = self:BuildManifest(store)
+    for index, msg in ipairs(manifest.messages) do
+        Sync:Send(msg, "RQ~M~" .. index, nil, self.guild)
+    end
+
+    if next(store) == nil and not self.emptyFallbackPending then
+        self.emptyFallbackPending = true
+        local requestedAt = now
+        local requestedGuild = self.guild
+        C_Timer.After(18, function()
+            Requests.emptyFallbackPending = nil
+            if Requests.guild ~= requestedGuild then return end
+            if (Requests.heardRemoteAt or 0) >= requestedAt then return end
+            local current = Requests:GetStore()
+            if not current or next(current) ~= nil then return end
+            Sync:Send("RQ~Q2~0~0", "RQ~Q", nil, requestedGuild)
+        end)
+    end
 end
 
 function Requests:ScheduleLoginRequest()
@@ -521,8 +812,15 @@ end
 function Requests:OnMessage(message, sender)
     local store = self:GetStore()
     if not store or Groups:IsSelfName(sender) then return end
-    local digest = message:match("^RQ~Q2?~(%d+~%d+)$")
-    if digest then
+    if strsub(message, 1, 5) == "RQ~M~" then
+        self:OnManifestMessage(store, message, sender)
+
+        return
+    end
+
+    local qKind, digest = message:match("^RQ~(Q2?)~(%d+~%d+)$")
+    if qKind then
+        if qKind == "Q" and not self:IsModernSender(sender) then return end
         local now = GetTime()
         self:Prune(store)
         if digest == self:Digest(store) then
@@ -567,7 +865,7 @@ function Requests:OnMessage(message, sender)
     if pending.received < count then return end
     self.pending[key] = nil
     local row = self:Unpack(table.concat(pending, "", 1, count))
-    if row then self:Merge(row, true) end
+    if row then self:Merge(row, true, sender) end
 end
 
 function Requests:NextReplay()
