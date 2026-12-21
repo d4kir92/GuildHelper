@@ -622,14 +622,17 @@ Requests.events = CreateFrame("Frame")
 Requests.events:RegisterEvent("PLAYER_LOGIN")
 Requests.events:RegisterEvent("PLAYER_GUILD_UPDATE")
 Requests.events:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-Requests.events:SetScript("OnEvent", function(_, event)
+Requests.events:SetScript("OnEvent", function(_, event, arg1)
     if event == "GET_ITEM_INFO_RECEIVED" then
         if Requests.page and Requests.page:IsVisible() then Requests:Changed() end
 
         return
     end
 
+    if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
+    local prevGuild = Requests.guild
     Requests:GetStore()
+    if event == "PLAYER_GUILD_UPDATE" and Requests.guild == prevGuild then return end
     Requests:ScheduleLoginRequest()
     Requests:Changed()
 end)

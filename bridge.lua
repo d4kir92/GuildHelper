@@ -1331,6 +1331,8 @@ Bridge.events:SetScript("OnEvent", function(_, event, ...)
     elseif event == "PLAYER_REGEN_ENABLED" or event == "ADDON_RESTRICTION_STATE_CHANGED" then
         Bridge:FlushDeferred()
     elseif event == "PLAYER_GUILD_UPDATE" then
+        local unit = ...
+        if unit and unit ~= "player" then return end
         local sync = GuildHelper.Sync
         local guild = sync:GetGuildKey()
         if guild ~= Bridge.repeatGuild then

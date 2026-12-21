@@ -1190,6 +1190,7 @@ end
 
 function Sync:SendInfo(force)
     if not IsInGuild() then return end
+    self.lastGuildKey = self:GetGuildKey()
     local now = GetTime()
     if not force and now - self.lastSend < self.SEND_THROTTLE then
         self:ScheduleInfo(self.SEND_THROTTLE - (now - self.lastSend) + 1)
@@ -1518,7 +1519,12 @@ function Sync:Init()
             end
         else
             if event == "PLAYER_GUILD_UPDATE" then
+                if prefix and prefix ~= "player" then return end
+                local prevGuild = Sync.lastGuildKey
                 Sync.guildKeyCache.time = nil
+                local newGuild = Sync:GetGuildKey()
+                if newGuild == prevGuild then return end
+                Sync.lastGuildKey = newGuild
                 Sync.ownNameCache = nil
                 Sync.lastAccount = nil
                 wipe(Sync.sent)

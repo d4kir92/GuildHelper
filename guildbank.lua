@@ -692,6 +692,7 @@ Bank.events:SetScript("OnEvent", function(_, event, kind)
         Bank.queryNext = Bank.queryNext or 1
         Bank.queryAt = GetTime() + 1
     elseif event == "PLAYER_GUILD_UPDATE" then
+        if kind and kind ~= "player" then return end
         Bank.rosterCache = nil
     elseif event == "GUILD_ROSTER_UPDATE" then
         Bank.rosterDirty = true

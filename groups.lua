@@ -4660,6 +4660,7 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
         Groups.dirty = true
         Groups.rosterReadyAt = GetTime() + 2
     else
+        if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
         Groups:CheckGuild()
         if event == "PLAYER_ENTERING_WORLD" and not Groups.enteredWorld then
             Groups.enteredWorld = true

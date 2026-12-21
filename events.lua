@@ -800,12 +800,15 @@ local frame = CreateFrame("Frame")
 frame:RegisterEvent("PLAYER_LOGIN")
 frame:RegisterEvent("PLAYER_GUILD_UPDATE")
 frame:RegisterEvent("GUILD_ROSTER_UPDATE")
-frame:SetScript("OnEvent", function(_, event)
+frame:SetScript("OnEvent", function(_, event, arg1)
+    if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
+    local prevGuild = Events.guild
     Events:GetStore()
     if event == "GUILD_ROSTER_UPDATE" then
         Events:RetryDeletions()
         return
     end
+    if event == "PLAYER_GUILD_UPDATE" and Events.guild == prevGuild then return end
     C_Timer.After(8, function() Events:Request() end)
     if Events.OnChanged then Events:OnChanged() end
 end)

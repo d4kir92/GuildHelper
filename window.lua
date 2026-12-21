@@ -1189,7 +1189,8 @@ function Window:Create()
         pcall(self.events.RegisterEvent, self.events, event)
     end
 
-    self.events:SetScript("OnEvent", function(_, event)
+    self.events:SetScript("OnEvent", function(_, event, arg1)
+        if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
         if event ~= "GUILD_ROSTER_UPDATE" then Window:UpdateLogo() end
         Window:UpdateGuildName()
         Window:UpdateGuildState()

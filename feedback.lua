@@ -1747,6 +1747,8 @@ Feedback.events:SetScript("OnEvent", function(_, event, prefix, message, channel
         return
     end
 
+    if event == "PLAYER_GUILD_UPDATE" and prefix and prefix ~= "player" then return end
+
     if event == "PLAYER_LOGIN" then
         if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
             C_ChatInfo.RegisterAddonMessagePrefix(Feedback.PREFIX)

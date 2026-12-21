@@ -931,6 +931,7 @@ RaidLoot.events:SetScript("OnEvent", function(_, event, arg1)
 
         return
     end
+    if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
     RaidLoot:HookItemTooltips()
     if event == "PLAYER_LOGIN" then
         C_Timer.After(12, function() RaidLoot:RequestSync() end)

@@ -657,7 +657,8 @@ Theme:OnRefresh(function() Polls:Refresh() end)
 Polls.events = CreateFrame("Frame")
 Polls.events:RegisterEvent("PLAYER_LOGIN")
 Polls.events:RegisterEvent("PLAYER_GUILD_UPDATE")
-Polls.events:SetScript("OnEvent", function(_, event)
+Polls.events:SetScript("OnEvent", function(_, event, arg1)
+    if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
     Polls:GetStore()
     if event == "PLAYER_LOGIN" then C_Timer.After(14, function() Polls:RequestSync() end) end
     Polls:UpdateUnread()

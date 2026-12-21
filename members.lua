@@ -3269,7 +3269,8 @@ function Members:Init()
     events:RegisterEvent("PLAYER_GUILD_UPDATE")
     events:RegisterEvent("PLAYER_TARGET_CHANGED")
     events:RegisterEvent("GROUP_ROSTER_UPDATE")
-    events:SetScript("OnEvent", function(_, event)
+    events:SetScript("OnEvent", function(_, event, arg1)
+        if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
         if event == "GUILD_ROSTER_UPDATE" or event == "PLAYER_GUILD_UPDATE" then
             Members.rosterDirty = true
         end

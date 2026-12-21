@@ -601,6 +601,8 @@ Share.events:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
             Share.ready = true
             Share:UpdateMembership()
         end)
+    elseif event == "PLAYER_GUILD_UPDATE" and a1 and a1 ~= "player" then
+        return
     elseif Share.ready then
         Share:UpdateMembership()
     end

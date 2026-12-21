@@ -1137,4 +1137,7 @@ end
 local events = CreateFrame("Frame")
 events:RegisterEvent("GUILD_ROSTER_UPDATE")
 events:RegisterEvent("PLAYER_GUILD_UPDATE")
-events:SetScript("OnEvent", function() Professions:QueueUpdate(true) end)
+events:SetScript("OnEvent", function(_, event, arg1)
+    if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
+    Professions:QueueUpdate(true)
+end)

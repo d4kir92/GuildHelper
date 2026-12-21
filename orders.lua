@@ -1073,7 +1073,8 @@ if GuildHelper:IsForever() then events:RegisterEvent("GUILD_ROSTER_UPDATE") end
 for _, event in ipairs({"BAG_UPDATE_DELAYED", "PLAYERBANKSLOTS_CHANGED", "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "CURRENCY_DISPLAY_UPDATE"}) do
     pcall(events.RegisterEvent, events, event)
 end
-events:SetScript("OnEvent", function(_, event)
+events:SetScript("OnEvent", function(_, event, arg1)
+    if event == "PLAYER_GUILD_UPDATE" and arg1 and arg1 ~= "player" then return end
     if event == "GUILD_ROSTER_UPDATE" then
         if Orders.page and Orders.page:IsVisible() then
             Members:ScanIfNeeded()
@@ -1085,6 +1086,9 @@ events:SetScript("OnEvent", function(_, event)
         if Orders.page and Orders.page:IsVisible() then Orders:Refresh() end
         return
     end
+    local prevGuild = Orders.guild
+    Orders:GetStore()
+    if event == "PLAYER_GUILD_UPDATE" and Orders.guild == prevGuild then return end
     C_Timer.After(4, function()
         Orders:Request()
         Orders:Refresh()
