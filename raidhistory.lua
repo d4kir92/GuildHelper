@@ -11,6 +11,13 @@ local RaidHistory = {
     SESSIONGAP_SPLIT = 2 * 3600,
     LOCKOUTWINDOW = 14 * 86400,
     LOCKOUTREQUESTCOOLDOWN = 5,
+    FREEZEFALLBACK = 7 * 86400,
+    FREEZEGRACE = 4 * 3600,
+    ZTIMEOUT = 60,
+    MTIMEOUT = 30,
+    MAXZCHUNKS = 99,
+    MAXZBUFFERS = 24,
+    B36CHARS = "0123456789abcdefghijklmnopqrstuvwxyz",
     TRADEWINDOW = 4 * 3600,
     BOSSLOOTWINDOW = 300,
     LOCALDEDUPE = 3,
@@ -92,6 +99,8 @@ local RaidHistory = {
     roleTracker = {},
     expandedLoot = {},
     pendingTrades = {},
+    incomingM = {},
+    incomingZ = {},
     normalizedRuns = setmetatable({}, {__mode = "k"}),
     memberIndexVersion = 0,
     testRuns = {}
@@ -127,6 +136,8 @@ function RaidHistory:GetStore()
         self.lastRequest = nil
         self.heardRemoteAt = nil
         self.heardSameDigestAt = nil
+        self.catchupPending = nil
+        self.emptyFallbackPending = nil
         self.lastPrune = nil
         self.lastRosterSync = nil
         self.rosterSyncQueued = nil
@@ -137,6 +148,8 @@ function RaidHistory:GetStore()
         self.roleTracker = {}
         self.expandedLoot = {}
         self.pendingTrades = {}
+        self.incomingM = {}
+        self.incomingZ = {}
         self.normalizedRuns = setmetatable({}, {__mode = "k"})
         self.activeTrade = nil
         self.pendingTrade = nil
@@ -2152,6 +2165,754 @@ function RaidHistory:Pump()
     self:SchedulePump()
 end
 
+function RaidHistory:IsModernSender(sender)
+    local key = Groups and Groups:Name(sender)
+    local ver = key and Sync and Sync.GetSenderVersion and Sync:GetSenderVersion(key)
+    local major = ver and tonumber(tostring(ver):match("^(%d+)%."))
+
+    return major ~= nil and major >= 1
+end
+
+function RaidHistory:ToBase36(value)
+    value = floor(tonumber(value) or 0)
+    if value == 0 then return "0" end
+    local neg = value < 0
+    if neg then value = -value end
+    local chars = self.B36CHARS
+    local out = {}
+    while value > 0 do
+        local rem = value % 36
+        tinsert(out, strsub(chars, rem + 1, rem + 1))
+        value = floor(value / 36)
+    end
+    local rev = {}
+    for index = #out, 1, -1 do
+        tinsert(rev, out[index])
+    end
+    local text = table.concat(rev)
+
+    return neg and ("-" .. text) or text
+end
+
+function RaidHistory:FromBase36(text)
+    if type(text) ~= "string" or text == "" then return nil end
+    local neg = strsub(text, 1, 1) == "-"
+    local body = neg and strsub(text, 2) or text
+    if not body:match("^[0-9a-zA-Z]+$") then return nil end
+    local num = tonumber(body, 36)
+    if not num then return nil end
+
+    return neg and -num or num
+end
+
+function RaidHistory:EscapeCompact(text)
+    if type(text) ~= "string" or text == "" then return "" end
+
+    return (text:gsub("[%%,:;~|\r\n]", function(ch)
+        return format("%%%02X", strbyte(ch))
+    end))
+end
+
+function RaidHistory:UnescapeCompact(text)
+    if type(text) ~= "string" or text == "" then return "" end
+
+    return (text:gsub("%%(%x%x)", function(hex)
+        return string.char(tonumber(hex, 16))
+    end))
+end
+
+function RaidHistory:SplitCompact(text, sep)
+    local out = {}
+    if type(text) ~= "string" or text == "" then return out end
+    local start = 1
+    local len = #text
+    while start <= len + 1 do
+        local pos = text:find(sep, start, true)
+        if pos then
+            tinsert(out, strsub(text, start, pos - 1))
+            start = pos + 1
+        else
+            tinsert(out, strsub(text, start))
+            break
+        end
+    end
+
+    return out
+end
+
+function RaidHistory:IsRunFrozen(run, now)
+    if type(run) ~= "table" then return false end
+    now = now or self:Now()
+    local reset = type(run.lockoutReset) == "number" and run.lockoutReset > 0 and run.lockoutReset or ((run.started or 0) + self.FREEZEFALLBACK)
+
+    return now >= reset + self.FREEZEGRACE
+end
+
+function RaidHistory:GetShareableRuns(store, now)
+    local runs = {}
+    if not store then return runs end
+    now = now or self:Now()
+    local cutoff = now - self.REPLAYDAYS * 86400
+    for _, run in pairs(store.runs or {}) do
+        if type(run) == "table" and (run.started or 0) >= cutoff and (next(run.bosses or {}) ~= nil or next(run.loot or {}) ~= nil) then
+            tinsert(runs, run)
+        end
+    end
+
+    table.sort(runs, function(a, b)
+        if (a.started or 0) ~= (b.started or 0) then return (a.started or 0) > (b.started or 0) end
+
+        return tostring(a.id or "") < tostring(b.id or "")
+    end)
+
+    local capped = {}
+    for index = 1, min(#runs, self.REPLAYMAXRUNS) do
+        tinsert(capped, runs[index])
+    end
+
+    return capped
+end
+
+function RaidHistory:RunState(run, now)
+    local hash = Feedback:Hash(format("H:%s:%d:%d", run.id, run.instanceID or 0, run.difficultyID or 0)) % 2147483647
+    if type(run.lockoutId) == "number" and run.lockoutId > 0 then
+        hash = (hash + Feedback:Hash(format("I:%s:%d", run.id, run.lockoutId))) % 2147483647
+    end
+
+    local score = 0
+    for bossKey in pairs(run.bosses or {}) do
+        score = score + 1
+        hash = (hash + Feedback:Hash("B:" .. run.id .. ":" .. bossKey)) % 2147483647
+    end
+
+    for _, item in pairs(run.loot or {}) do
+        score = score + 1
+        local pKey = Groups:Name(item.player) or ""
+        local itemId = tostring(item.itemID or 0)
+        local seq = tostring(item.seq or 1)
+        hash = (hash + Feedback:Hash("L:" .. run.id .. ":" .. pKey .. ":" .. itemId .. ":" .. seq .. ":" .. tostring(item.count or 1))) % 2147483647
+        if item.tradedTo and item.tradedTo ~= "" then
+            score = score + 1
+            hash = (hash + Feedback:Hash("T:" .. run.id .. ":" .. pKey .. ":" .. itemId .. ":" .. seq .. ":" .. (Groups:Name(item.tradedTo) or ""))) % 2147483647
+        end
+    end
+
+    local seenPlayers = {}
+    for _, player in pairs(run.players or {}) do
+        local pName = self:CleanPlayerField(player.name or "", 40)
+        local pKey = pName ~= "" and Groups:Name(pName) or nil
+        if pKey and not seenPlayers[pKey] then
+            seenPlayers[pKey] = true
+            hash = (hash + Feedback:Hash("P:" .. run.id .. ":" .. pKey)) % 2147483647
+        end
+    end
+
+    local hash4 = self:ToBase36(hash % 1679616)
+    local frozen = self:IsRunFrozen(run, now)
+    local token = frozen and (run.id .. "!" .. self:ToBase36(score)) or (run.id .. ":" .. hash4)
+
+    return {
+        id = run.id,
+        run = run,
+        frozen = frozen,
+        score = score,
+        hash = hash4,
+        token = token
+    }
+end
+
+function RaidHistory:BuildManifest(store)
+    local idx = self:GetMemberIndex()
+    local now = self:Now()
+    local hour = floor(now / 3600)
+    local cached = self.digestCache
+    if cached and cached.store == store and cached.guild == self.guild and cached.version == idx.version
+        and cached.manifest and cached.manifestHour == hour then
+        return cached.manifest
+    end
+
+    local runs = self:GetShareableRuns(store, now)
+    local list = {}
+    local byId = {}
+    local sigTokens = {}
+    for _, run in ipairs(runs) do
+        local state = self:RunState(run, now)
+        tinsert(list, state)
+        byId[state.id] = state
+        tinsert(sigTokens, state.token)
+    end
+
+    table.sort(sigTokens)
+    local sig = table.concat(sigTokens, ",")
+    local chunks = {}
+    local maxBody = 250 - #"RH~M~9~9~"
+    local buf = ""
+    for _, state in ipairs(list) do
+        local nextBuf = buf == "" and state.token or (buf .. "," .. state.token)
+        if #nextBuf > maxBody and buf ~= "" then
+            tinsert(chunks, buf)
+            buf = state.token
+        else
+            buf = nextBuf
+        end
+    end
+    if buf ~= "" or #chunks == 0 then
+        tinsert(chunks, buf)
+    end
+
+    local messages = {}
+    local total = #chunks
+    for part = 1, total do
+        tinsert(messages, format("RH~M~%d~%d~%s", part, total, chunks[part]))
+    end
+
+    local manifest = {
+        list = list,
+        byId = byId,
+        sig = sig,
+        messages = messages
+    }
+
+    if cached and cached.store == store and cached.guild == self.guild and cached.version == idx.version then
+        cached.manifest = manifest
+        cached.manifestHour = hour
+    else
+        self.digestCache = {
+            store = store,
+            guild = self.guild,
+            version = idx.version,
+            manifest = manifest,
+            manifestHour = hour
+        }
+    end
+
+    return manifest
+end
+
+function RaidHistory:PackCompactRun(run, runHash)
+    if type(run) ~= "table" or not run.id then return {} end
+    self:NormalizeRunPlayers(run)
+    local started = floor(tonumber(run.started) or 0)
+    local updated = max(started, floor(tonumber(run.updated) or started))
+    local lockId = type(run.lockoutId) == "number" and run.lockoutId > 0 and floor(run.lockoutId) or 0
+    local lockResetOff = type(run.lockoutReset) == "number" and run.lockoutReset > 0 and self:ToBase36(floor(run.lockoutReset) - started) or ""
+    local header = table.concat({
+        self:EscapeCompact(run.id),
+        self:ToBase36(run.instanceID or 0),
+        self:ToBase36(run.difficultyID or 0),
+        self:ToBase36(started),
+        self:ToBase36(updated - started),
+        lockId > 0 and self:ToBase36(lockId) or "",
+        lockResetOff,
+        self:EscapeCompact(self:CleanField(run.instanceName or "", 64))
+    }, ",")
+
+    local pList = {}
+    for _, player in pairs(run.players or {}) do
+        local name = self:CleanPlayerField(player.name or "", 40)
+        local key = name ~= "" and Groups:Name(name) or nil
+        if key then
+            tinsert(pList, {
+                key = key,
+                name = name,
+                cc = self:EncodeClass(player.class),
+                rc = self:EncodeRole(player.role)
+            })
+        end
+    end
+
+    table.sort(pList, function(a, b)
+        if a.key ~= b.key then return a.key < b.key end
+
+        return a.name < b.name
+    end)
+
+    local pIdxByKey = {}
+    local pParts = {}
+    for index, entry in ipairs(pList) do
+        pIdxByKey[entry.key] = index
+        local escName = self:EscapeCompact(entry.name)
+        if entry.rc ~= "" then
+            tinsert(pParts, escName .. "," .. entry.cc .. "," .. entry.rc)
+        elseif entry.cc ~= "" then
+            tinsert(pParts, escName .. "," .. entry.cc)
+        else
+            tinsert(pParts, escName)
+        end
+    end
+
+    local bList = {}
+    for bossKey, boss in pairs(run.bosses or {}) do
+        tinsert(bList, {
+            key = bossKey,
+            id = tonumber(boss.id) or 0,
+            time = tonumber(boss.time) or started,
+            name = self:CleanField(boss.name or "", 48)
+        })
+    end
+
+    table.sort(bList, function(a, b)
+        if a.time ~= b.time then return a.time < b.time end
+
+        return a.key < b.key
+    end)
+
+    local bIdxByKey = {}
+    local bParts = {}
+    for index, boss in ipairs(bList) do
+        bIdxByKey[boss.key] = index
+        tinsert(bParts, self:ToBase36(boss.id) .. "," .. self:ToBase36(boss.time - started) .. "," .. self:EscapeCompact(boss.name))
+    end
+
+    local lList = {}
+    for _, item in pairs(run.loot or {}) do
+        tinsert(lList, item)
+    end
+
+    table.sort(lList, function(a, b)
+        if (a.time or 0) ~= (b.time or 0) then return (a.time or 0) < (b.time or 0) end
+        if (a.itemID or 0) ~= (b.itemID or 0) then return (a.itemID or 0) < (b.itemID or 0) end
+        if (a.seq or 1) ~= (b.seq or 1) then return (a.seq or 1) < (b.seq or 1) end
+
+        return (Groups:Name(a.player) or "") < (Groups:Name(b.player) or "")
+    end)
+
+    local lParts = {}
+    for _, item in ipairs(lList) do
+        local pKey = Groups:Name(item.player) or ""
+        local pRef
+        if pIdxByKey[pKey] then
+            pRef = self:ToBase36(pIdxByKey[pKey])
+        else
+            local cc = self:EncodeClass(item.class)
+            local escP = self:EscapeCompact(self:CleanField(item.player or "", 48))
+            pRef = "@" .. escP .. (cc ~= "" and (":" .. cc) or "")
+        end
+
+        local bRef = ""
+        if (item.bossId or 0) > 0 or (item.bossName and item.bossName ~= "") then
+            local bKey = self:BossKey(item.bossId or 0, item.bossName or "")
+            if bIdxByKey[bKey] then
+                bRef = self:ToBase36(bIdxByKey[bKey])
+            else
+                bRef = "@" .. self:ToBase36(item.bossId or 0) .. ":" .. self:EscapeCompact(self:CleanField(item.bossName or "", 48))
+            end
+        end
+
+        local dt = self:ToBase36((item.time or started) - started)
+        local qFlags = tostring(item.quality or 3) .. (item.masterLoot and "M" or "")
+        local cnt = (item.count and item.count > 1) and self:ToBase36(item.count) or ""
+        local seq = (item.seq and item.seq > 1) and self:ToBase36(item.seq) or ""
+        local tRef, tDt = "", ""
+        if item.tradedTo and item.tradedTo ~= "" then
+            local tKey = Groups:Name(item.tradedTo) or ""
+            if pIdxByKey[tKey] then
+                tRef = self:ToBase36(pIdxByKey[tKey])
+            else
+                local tcc = self:EncodeClass(item.tradedToClass)
+                local escT = self:EscapeCompact(self:CleanField(item.tradedTo, 40))
+                tRef = "@" .. escT .. (tcc ~= "" and (":" .. tcc) or "")
+            end
+            tDt = self:ToBase36((item.tradedAt or item.time or started) - started)
+        end
+
+        local fields = {self:ToBase36(item.itemID or 0), pRef, bRef, dt, qFlags, cnt, seq, tRef, tDt}
+        while #fields > 5 and fields[#fields] == "" do
+            tremove(fields)
+        end
+        tinsert(lParts, table.concat(fields, ","))
+    end
+
+    local payload = "H~" .. header .. "~P~" .. table.concat(pParts, ";") .. "~B~" .. table.concat(bParts, ";") .. "~L~" .. table.concat(lParts, ";")
+    runHash = runHash or self:RunState(run).hash
+    local overhead = #format("RH~Z~%s~%s~99~99~", run.id, runHash)
+    local maxSlice = 250 - overhead
+    if maxSlice < 40 then return {} end
+    local total = max(1, ceil(#payload / maxSlice))
+    if total > self.MAXZCHUNKS then return {} end
+
+    local messages = {}
+    for index = 1, total do
+        local slice = strsub(payload, (index - 1) * maxSlice + 1, index * maxSlice)
+        tinsert(messages, format("RH~Z~%s~%s~%d~%d~%s", run.id, runHash, index, total, slice))
+    end
+
+    return messages
+end
+
+function RaidHistory:ResolveCompactPlayerRef(ref, players)
+    if type(ref) ~= "string" or ref == "" then return nil, nil end
+    if strsub(ref, 1, 1) == "@" then
+        local rest = strsub(ref, 2)
+        local nameRaw, cc = rest:match("^([^:]+):?(.*)$")
+        if not nameRaw or nameRaw == "" then return nil, nil end
+
+        return self:UnescapeCompact(nameRaw), self:DecodeClass(cc)
+    end
+
+    local idx = self:FromBase36(ref)
+    local entry = idx and players[idx]
+    if not entry then return nil, nil end
+
+    return entry.name, entry.class
+end
+
+function RaidHistory:ResolveCompactBossRef(bRef, bosses)
+    if type(bRef) ~= "string" or bRef == "" then return 0, "" end
+    if strsub(bRef, 1, 1) == "@" then
+        local bIdRaw, bNameRaw = strsub(bRef, 2):match("^([^:]+):?(.*)$")
+
+        return self:FromBase36(bIdRaw or "0") or 0, self:UnescapeCompact(bNameRaw or "")
+    end
+
+    local bIdx = self:FromBase36(bRef)
+    local bEntry = bIdx and bosses[bIdx]
+    if not bEntry then return 0, "" end
+
+    return bEntry.id, bEntry.name
+end
+
+function RaidHistory:ApplyCompactRun(store, payload)
+    if type(store) ~= "table" or type(payload) ~= "string" or payload == "" then return false end
+    local hSec, pSec, bSec, lSec = payload:match("^H~([^~]*)~P~([^~]*)~B~([^~]*)~L~(.*)$")
+    if not hSec then return false end
+    local hf = self:SplitCompact(hSec, ",")
+    local runId = self:UnescapeCompact(hf[1] or "")
+    local instanceID = self:FromBase36(hf[2] or "")
+    local difficultyID = self:FromBase36(hf[3] or "0") or 0
+    local started = self:FromBase36(hf[4] or "")
+    local updatedOff = self:FromBase36(hf[5] or "0") or 0
+    local lockoutId = hf[6] and hf[6] ~= "" and self:FromBase36(hf[6]) or nil
+    local lockResetOff = hf[7] and hf[7] ~= "" and self:FromBase36(hf[7]) or nil
+    local instanceName = self:UnescapeCompact(hf[8] or "")
+    if runId == "" or #runId > 40 or not instanceID or instanceID <= 0 or not started then return false end
+    local updated = started + max(0, updatedOff)
+    if not self:IsValidStamp(started) or not self:IsValidStamp(updated) then return false end
+    if store.deleted[runId] then return false end
+    local lockoutReset = lockResetOff and (started + lockResetOff) or nil
+
+    local players = {}
+    if pSec ~= "" then
+        for _, token in ipairs(self:SplitCompact(pSec, ";")) do
+            if token ~= "" then
+                local pf = self:SplitCompact(token, ",")
+                local name = self:UnescapeCompact(pf[1] or "")
+                if name ~= "" then
+                    tinsert(players, {
+                        name = name,
+                        class = self:DecodeClass(pf[2] or ""),
+                        role = self:DecodeRole(pf[3] or "")
+                    })
+                end
+            end
+        end
+    end
+
+    local bosses = {}
+    if bSec ~= "" then
+        for _, token in ipairs(self:SplitCompact(bSec, ";")) do
+            if token ~= "" then
+                local bf = self:SplitCompact(token, ",")
+                local bossId = self:FromBase36(bf[1] or "0") or 0
+                local dt = self:FromBase36(bf[2] or "0") or 0
+                local bossName = self:UnescapeCompact(bf[3] or "")
+                local stamp = started + dt
+                if (bossId > 0 or bossName ~= "") and self:IsValidStamp(stamp) then
+                    tinsert(bosses, {id = bossId, time = stamp, name = bossName})
+                end
+            end
+        end
+    end
+
+    local lootItems = {}
+    if lSec ~= "" then
+        for _, token in ipairs(self:SplitCompact(lSec, ";")) do
+            if token ~= "" then
+                local lf = self:SplitCompact(token, ",")
+                local itemID = self:FromBase36(lf[1] or "")
+                local pName, pClass = self:ResolveCompactPlayerRef(lf[2] or "", players)
+                local bossId, bossName = self:ResolveCompactBossRef(lf[3] or "", bosses)
+
+                local dt = self:FromBase36(lf[4] or "0") or 0
+                local stamp = started + dt
+                local qRaw = lf[5] or ""
+                local masterLoot = strsub(qRaw, -1) == "M"
+                local quality = tonumber(masterLoot and strsub(qRaw, 1, -2) or qRaw)
+                local count = lf[6] and lf[6] ~= "" and self:FromBase36(lf[6]) or 1
+                local seq = lf[7] and lf[7] ~= "" and self:FromBase36(lf[7]) or 1
+                local tradedTo, tradedToClass, tradedAt
+                if lf[8] and lf[8] ~= "" then
+                    tradedTo, tradedToClass = self:ResolveCompactPlayerRef(lf[8], players)
+                    local tDt = lf[9] and lf[9] ~= "" and self:FromBase36(lf[9]) or dt
+                    tradedAt = started + tDt
+                    if not self:IsValidStamp(tradedAt) then tradedAt = stamp end
+                end
+
+                if itemID and itemID > 0 and pName and quality and quality >= self.MINQUALITY and self:IsValidStamp(stamp) then
+                    tinsert(lootItems, {
+                        time = stamp,
+                        itemID = itemID,
+                        quality = quality,
+                        count = count,
+                        seq = seq,
+                        bossId = bossId,
+                        bossName = bossName,
+                        class = pClass,
+                        player = pName,
+                        masterLoot = masterLoot,
+                        tradedTo = tradedTo,
+                        tradedToClass = tradedToClass,
+                        tradedAt = tradedAt
+                    })
+                end
+            end
+        end
+    end
+
+    local now = self:Now()
+    local targetId = self.mergedInto[runId] or runId
+    if not store.runs[targetId] then
+        local mergeId
+        if lockoutId and lockoutId > 0 then
+            local byLock = self:FindRunByLockout(store, instanceID, difficultyID, lockoutId, now)
+            if byLock then mergeId = byLock.id end
+        end
+        if not mergeId and bosses[1] then
+            mergeId = self:FindMergeTarget(store, runId, instanceID, difficultyID, bosses[1].time, self:BossKey(bosses[1].id, bosses[1].name))
+        end
+        if not mergeId and lootItems[1] then
+            mergeId = self:FindMergeTarget(store, runId, instanceID, difficultyID, lootItems[1].time, nil, lootItems[1])
+        end
+        if mergeId then
+            self.mergedInto[runId] = mergeId
+            targetId = mergeId
+        end
+    end
+
+    local run, created, changed = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, started, instanceName)
+    if updated > (run.updated or 0) then
+        run.updated = updated
+        changed = true
+    end
+
+    if lockoutId and lockoutId > 0 then
+        local merged, lockChanged = self:AttachLockoutToRun(store, run, lockoutId, lockoutReset, now)
+        if merged then run = merged end
+        if lockChanged then changed = true end
+    end
+
+    for _, player in ipairs(players) do
+        if self:AddPlayerToRun(run, player.name, player.class, player.role, true) then changed = true end
+    end
+
+    for _, boss in ipairs(bosses) do
+        local _, bChanged = self:AddBossToRun(run, boss.id, boss.name, boss.time)
+        if bChanged then changed = true end
+    end
+
+    for _, item in ipairs(lootItems) do
+        local _, lChanged = self:AddLootToRun(run, item)
+        if lChanged then changed = true end
+    end
+
+    if created or changed then
+        self:PruneIfNeeded(store, created)
+        self:Changed()
+    end
+
+    return created or changed
+end
+
+function RaidHistory:ScheduleCatchupRequest()
+    if self.catchupPending then return end
+    local now = GetTime()
+    if self.lastRequest and now - self.lastRequest < self.REQUESTCOOLDOWN then return end
+    self.catchupPending = true
+    local scheduledAt = now
+    C_Timer.After(random(15, 35), function()
+        RaidHistory.catchupPending = nil
+        if (RaidHistory.heardRemoteAt or 0) >= scheduledAt then return end
+        RaidHistory:Request()
+    end)
+end
+
+function RaidHistory:OnManifestMessage(store, message, sender)
+    local part, total, entries = message:match("^RH~M~(%d+)~(%d+)~(.*)$")
+    part, total = tonumber(part), tonumber(total)
+    if not part or not total or part < 1 or total < 1 or total > 6 or part > total then return end
+    local now = GetTime()
+    local combined = entries
+    if total > 1 then
+        local senderKey = Groups:Name(sender) or tostring(sender)
+        for key, item in pairs(self.incomingM) do
+            if now - item.at > self.MTIMEOUT then self.incomingM[key] = nil end
+        end
+        local buf = self.incomingM[senderKey]
+        if not buf or buf.total ~= total then
+            buf = {total = total, parts = {}, count = 0, at = now}
+            self.incomingM[senderKey] = buf
+        end
+        if not buf.parts[part] then buf.count = buf.count + 1 end
+        buf.parts[part] = entries
+        buf.at = now
+        if buf.count < total then return end
+        self.incomingM[senderKey] = nil
+        local merged = {}
+        for index = 1, total do
+            if buf.parts[index] and buf.parts[index] ~= "" then tinsert(merged, buf.parts[index]) end
+        end
+        combined = table.concat(merged, ",")
+    end
+
+    local remoteMap = {}
+    local remoteSigTokens = {}
+    if combined ~= "" then
+        for token in combined:gmatch("[^,]+") do
+            local rId, scoreB36 = token:match("^([^!:]+)!([0-9a-zA-Z]+)$")
+            if rId then
+                local score = self:FromBase36(scoreB36)
+                if score and #rId <= 40 then
+                    remoteMap[rId] = {frozen = true, score = score}
+                    tinsert(remoteSigTokens, token)
+                end
+            else
+                local aId, hash4 = token:match("^([^!:]+):([0-9a-zA-Z]+)$")
+                if aId and #aId <= 40 then
+                    remoteMap[aId] = {frozen = false, hash = hash4}
+                    tinsert(remoteSigTokens, token)
+                end
+            end
+        end
+    end
+
+    table.sort(remoteSigTokens)
+    local remoteSig = table.concat(remoteSigTokens, ",")
+    local myManifest = self:BuildManifest(store)
+    if remoteSig == myManifest.sig then
+        self.heardSameDigestAt = now
+
+        return
+    end
+
+    local neededRuns = {}
+    for _, state in ipairs(myManifest.list) do
+        local rem = remoteMap[state.id]
+        if not rem then
+            tinsert(neededRuns, state)
+        elseif state.frozen then
+            if not rem.frozen or (rem.score or 0) < state.score then
+                tinsert(neededRuns, state)
+            end
+        elseif rem.frozen or rem.hash ~= state.hash then
+            tinsert(neededRuns, state)
+        end
+    end
+
+    local neededDeletes = {}
+    if GuildHelper:IsGuildOfficer() then
+        for rId in pairs(remoteMap) do
+            local delStamp = store.deleted[rId]
+            if type(delStamp) == "number" and self:IsValidStamp(delStamp) then
+                tinsert(neededDeletes, {id = rId, stamp = delStamp})
+            end
+        end
+    end
+
+    local needCatchup = false
+    for rId, rem in pairs(remoteMap) do
+        if not store.deleted[rId] then
+            local targetId = self.mergedInto[rId] or rId
+            local mine = myManifest.byId[targetId]
+            if not mine and not store.runs[targetId] then
+                needCatchup = true
+                break
+            elseif mine then
+                if mine.frozen and rem.frozen and (rem.score or 0) > mine.score then
+                    needCatchup = true
+                    break
+                elseif not mine.frozen and not rem.frozen and rem.hash ~= mine.hash then
+                    needCatchup = true
+                    break
+                end
+            end
+        end
+    end
+
+    if needCatchup then self:ScheduleCatchupRequest() end
+    if #neededRuns == 0 and #neededDeletes == 0 then return end
+    if self.replayAt or (self.lastReplay and now - self.lastReplay < self.ANSWERCOOLDOWN) then return end
+
+    local queue = {}
+    for _, state in ipairs(neededRuns) do
+        local chunks = self:PackCompactRun(state.run, state.hash)
+        for index, chunkMsg in ipairs(chunks) do
+            queue["Z:" .. state.id .. ":" .. format("%03d", index)] = chunkMsg
+        end
+    end
+
+    for _, del in ipairs(neededDeletes) do
+        queue["D:" .. del.id] = format("RH~D~%s~%d", del.id, del.stamp)
+    end
+
+    if next(queue) == nil then return end
+    self.replay = queue
+    self.replayAt = now + random(25, 140) / 10
+    self.lastReplay = now
+    self:SchedulePump()
+end
+
+function RaidHistory:OnCompactChunk(store, message, sender)
+    local runId, runHash, idx, total, slice = message:match("^RH~Z~([^~]+)~([^~]+)~(%d+)~(%d+)~(.*)$")
+    idx, total = tonumber(idx), tonumber(total)
+    if not runId or #runId > 40 or not runHash or not idx or not total or idx < 1 or total < 1 or total > self.MAXZCHUNKS or idx > total then return end
+    local targetId = self.mergedInto[runId] or runId
+    local chunkSuffix = format("%03d", idx)
+    self:CancelPending("Z:" .. runId .. ":" .. chunkSuffix, sender)
+    if targetId ~= runId then self:CancelPending("Z:" .. targetId .. ":" .. chunkSuffix, sender) end
+    if store.deleted[runId] then return end
+
+    local existing = store.runs[targetId]
+    if existing then
+        local state = self:RunState(existing)
+        if state.hash == runHash then return end
+    end
+
+    if total == 1 then
+        self:ApplyCompactRun(store, slice)
+
+        return
+    end
+
+    local now = GetTime()
+    local activeCount = 0
+    for key, buf in pairs(self.incomingZ) do
+        if now - buf.at > self.ZTIMEOUT then
+            self.incomingZ[key] = nil
+        else
+            activeCount = activeCount + 1
+        end
+    end
+
+    local bufKey = runId .. ":" .. runHash
+    local buf = self.incomingZ[bufKey]
+    if not buf then
+        if activeCount >= self.MAXZBUFFERS then return end
+        buf = {total = total, parts = {}, count = 0, at = now}
+        self.incomingZ[bufKey] = buf
+    elseif buf.total ~= total then
+        buf = {total = total, parts = {}, count = 0, at = now}
+        self.incomingZ[bufKey] = buf
+    end
+
+    if not buf.parts[idx] then buf.count = buf.count + 1 end
+    buf.parts[idx] = slice
+    buf.at = now
+    if buf.count < total then return end
+    self.incomingZ[bufKey] = nil
+    local payload = table.concat(buf.parts, "", 1, total)
+    self:ApplyCompactRun(store, payload)
+end
+
 function RaidHistory:ShareableRecords(store)
     local records = {}
     local canonTokens = {}
@@ -2215,7 +2976,7 @@ end
 function RaidHistory:Digest(store)
     local idx = self:GetMemberIndex()
     local cached = self.digestCache
-    if cached and cached.store == store and cached.guild == self.guild and cached.version == idx.version then
+    if cached and cached.store == store and cached.guild == self.guild and cached.version == idx.version and cached.digest then
         return cached.digest, cached.records, cached.legacyDigest
     end
 
@@ -2234,14 +2995,20 @@ function RaidHistory:Digest(store)
 
     local digest = canonCount .. "~" .. canonHash
     local legacyDigest = legacyCount .. "~" .. legacyHash
-    self.digestCache = {
-        store = store,
-        guild = self.guild,
-        version = idx.version,
-        digest = digest,
-        legacyDigest = legacyDigest,
-        records = records
-    }
+    if cached and cached.store == store and cached.guild == self.guild and cached.version == idx.version then
+        cached.digest = digest
+        cached.legacyDigest = legacyDigest
+        cached.records = records
+    else
+        self.digestCache = {
+            store = store,
+            guild = self.guild,
+            version = idx.version,
+            digest = digest,
+            legacyDigest = legacyDigest,
+            records = records
+        }
+    end
 
     return digest, records, legacyDigest
 end
@@ -2253,8 +3020,24 @@ function RaidHistory:Request()
     if self.lastRequest and now - self.lastRequest < self.REQUESTCOOLDOWN then return end
     self.lastRequest = now
     self:Prune(store)
-    local prefix = next(store.runs) == nil and "RH~Q~" or "RH~Q2~"
-    Sync:Send(prefix .. self:Digest(store), "RH~Q", nil, self.guild)
+    local manifest = self:BuildManifest(store)
+    for index, msg in ipairs(manifest.messages) do
+        Sync:Send(msg, "RH~M~" .. index, nil, self.guild)
+    end
+
+    if next(store.runs) == nil and not self.emptyFallbackPending then
+        self.emptyFallbackPending = true
+        local requestedAt = now
+        local requestedGuild = self.guild
+        C_Timer.After(18, function()
+            RaidHistory.emptyFallbackPending = nil
+            if RaidHistory.guild ~= requestedGuild then return end
+            if (RaidHistory.heardRemoteAt or 0) >= requestedAt then return end
+            local current = RaidHistory:GetStore()
+            if not current or next(current.runs) ~= nil then return end
+            Sync:Send("RH~Q2~0~0", "RH~Q", nil, requestedGuild)
+        end)
+    end
 end
 
 function RaidHistory:ScheduleLoginRequest()
@@ -2625,8 +3408,16 @@ function RaidHistory:OnMessage(message, sender, channel)
     local store = self:GetStore()
     if not store then return end
 
-    local digest = message:match("^RH~Q2?~(%d+~%d+)$")
-    if digest then
+    local kind = strsub(message, 1, 5)
+    if kind == "RH~M~" then
+        self:OnManifestMessage(store, message, sender)
+
+        return
+    end
+
+    local qKind, digest = message:match("^RH~(Q2?)~(%d+~%d+)$")
+    if qKind then
+        if qKind == "Q" and not self:IsModernSender(sender) then return end
         local now = GetTime()
         local myDigest, records, legacyDigest = self:Digest(store)
         if digest == myDigest or digest == legacyDigest then
@@ -2648,13 +3439,18 @@ function RaidHistory:OnMessage(message, sender, channel)
 
     self.heardRemoteAt = GetTime()
 
-    local kind = strsub(message, 1, 5)
+    if kind == "RH~Z~" then
+        self:OnCompactChunk(store, message, sender)
+
+        return
+    end
     if kind == "RH~D~" then
         local runId, stamp = message:match("^RH~D~([^~]+)~(%d+)$")
         stamp = tonumber(stamp)
         if not runId or #runId > 40 or not stamp or not self:IsValidStamp(stamp) then return end
         local Bridge = GuildHelper.Bridge
         if not (Bridge and Bridge:IsOfficerName(sender)) then return end
+        self:CancelPending("D:" .. runId, sender)
         store.deleted[runId] = stamp
         if store.runs[runId] then
             store.runs[runId] = nil

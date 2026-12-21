@@ -821,7 +821,7 @@ function Sync:GetSubType(category, prefix, message)
     end
     if category == "raidhistory" then
         local sub = message:match("^RH~([A-Z0-9]+)")
-        if sub == "Q" or sub == "Q2" then return "RH~" .. sub, true end
+        if sub == "Q" or sub == "Q2" or sub == "M" then return "RH~" .. sub, true end
 
         return sub and ("RH~" .. sub) or "RH~other", false
     end
