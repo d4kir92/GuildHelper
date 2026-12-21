@@ -17,6 +17,9 @@ local RaidHistory = {
     MTIMEOUT = 30,
     MAXZCHUNKS = 99,
     MAXZBUFFERS = 24,
+    MAXMBUFFERS = 24,
+    MAXMTOKENS = 64,
+    MAXCOMPACTPLAYERS = 120,
     B36CHARS = "0123456789abcdefghijklmnopqrstuvwxyz",
     TRADEWINDOW = 4 * 3600,
     BOSSLOOTWINDOW = 300,
@@ -137,6 +140,7 @@ function RaidHistory:GetStore()
         self.heardRemoteAt = nil
         self.heardSameDigestAt = nil
         self.catchupPending = nil
+        self.catchupTarget = nil
         self.emptyFallbackPending = nil
         self.lastPrune = nil
         self.lastRosterSync = nil
@@ -2254,7 +2258,9 @@ function RaidHistory:GetShareableRuns(store, now)
     now = now or self:Now()
     local cutoff = now - self.REPLAYDAYS * 86400
     for _, run in pairs(store.runs or {}) do
-        if type(run) == "table" and (run.started or 0) >= cutoff and (next(run.bosses or {}) ~= nil or next(run.loot or {}) ~= nil) then
+        if type(run) == "table" and type(run.id) == "string" and run.id ~= "" and #run.id <= 40
+            and not run.id:find("[~,:;!]")
+            and (run.started or 0) >= cutoff and (next(run.bosses or {}) ~= nil or next(run.loot or {}) ~= nil) then
             tinsert(runs, run)
         end
     end
@@ -2390,7 +2396,7 @@ function RaidHistory:BuildManifest(store)
 end
 
 function RaidHistory:PackCompactRun(run, runHash)
-    if type(run) ~= "table" or not run.id then return {} end
+    if type(run) ~= "table" or type(run.id) ~= "string" or run.id == "" or #run.id > 40 or run.id:find("[~,:;!]") then return {} end
     self:NormalizeRunPlayers(run)
     local started = floor(tonumber(run.started) or 0)
     local updated = max(started, floor(tonumber(run.updated) or started))
@@ -2572,12 +2578,13 @@ function RaidHistory:ResolveCompactBossRef(bRef, bosses)
     return bEntry.id, bEntry.name
 end
 
-function RaidHistory:ApplyCompactRun(store, payload)
+function RaidHistory:ApplyCompactRun(store, payload, expectedRunId)
     if type(store) ~= "table" or type(payload) ~= "string" or payload == "" then return false end
     local hSec, pSec, bSec, lSec = payload:match("^H~([^~]*)~P~([^~]*)~B~([^~]*)~L~(.*)$")
     if not hSec then return false end
     local hf = self:SplitCompact(hSec, ",")
     local runId = self:UnescapeCompact(hf[1] or "")
+    if expectedRunId and runId ~= expectedRunId then return false end
     local instanceID = self:FromBase36(hf[2] or "")
     local difficultyID = self:FromBase36(hf[3] or "0") or 0
     local started = self:FromBase36(hf[4] or "")
@@ -2585,15 +2592,19 @@ function RaidHistory:ApplyCompactRun(store, payload)
     local lockoutId = hf[6] and hf[6] ~= "" and self:FromBase36(hf[6]) or nil
     local lockResetOff = hf[7] and hf[7] ~= "" and self:FromBase36(hf[7]) or nil
     local instanceName = self:UnescapeCompact(hf[8] or "")
-    if runId == "" or #runId > 40 or not instanceID or instanceID <= 0 or not started then return false end
+    if runId == "" or #runId > 40 or runId:find("[~,:;!]") or not instanceID or instanceID <= 0 or not started then return false end
     local updated = started + max(0, updatedOff)
     if not self:IsValidStamp(started) or not self:IsValidStamp(updated) then return false end
     if store.deleted[runId] then return false end
     local lockoutReset = lockResetOff and (started + lockResetOff) or nil
+    if lockoutReset and (lockoutReset <= started or lockoutReset > started + self.LOCKOUTWINDOW + 86400) then
+        lockoutReset = nil
+    end
 
     local players = {}
     if pSec ~= "" then
         for _, token in ipairs(self:SplitCompact(pSec, ";")) do
+            if #players >= self.MAXCOMPACTPLAYERS then break end
             if token ~= "" then
                 local pf = self:SplitCompact(token, ",")
                 local name = self:UnescapeCompact(pf[1] or "")
@@ -2611,6 +2622,7 @@ function RaidHistory:ApplyCompactRun(store, payload)
     local bosses = {}
     if bSec ~= "" then
         for _, token in ipairs(self:SplitCompact(bSec, ";")) do
+            if #bosses >= self.MAXBOSSES then break end
             if token ~= "" then
                 local bf = self:SplitCompact(token, ",")
                 local bossId = self:FromBase36(bf[1] or "0") or 0
@@ -2627,6 +2639,7 @@ function RaidHistory:ApplyCompactRun(store, payload)
     local lootItems = {}
     if lSec ~= "" then
         for _, token in ipairs(self:SplitCompact(lSec, ";")) do
+            if #lootItems >= self.MAXLOOT then break end
             if token ~= "" then
                 local lf = self:SplitCompact(token, ",")
                 local itemID = self:FromBase36(lf[1] or "")
@@ -2677,11 +2690,17 @@ function RaidHistory:ApplyCompactRun(store, payload)
             local byLock = self:FindRunByLockout(store, instanceID, difficultyID, lockoutId, now)
             if byLock then mergeId = byLock.id end
         end
-        if not mergeId and bosses[1] then
-            mergeId = self:FindMergeTarget(store, runId, instanceID, difficultyID, bosses[1].time, self:BossKey(bosses[1].id, bosses[1].name))
+        if not mergeId then
+            for _, boss in ipairs(bosses) do
+                mergeId = self:FindMergeTarget(store, runId, instanceID, difficultyID, boss.time, self:BossKey(boss.id, boss.name))
+                if mergeId then break end
+            end
         end
-        if not mergeId and lootItems[1] then
-            mergeId = self:FindMergeTarget(store, runId, instanceID, difficultyID, lootItems[1].time, nil, lootItems[1])
+        if not mergeId then
+            for _, item in ipairs(lootItems) do
+                mergeId = self:FindMergeTarget(store, runId, instanceID, difficultyID, item.time, nil, item)
+                if mergeId then break end
+            end
         end
         if mergeId then
             self.mergedInto[runId] = mergeId
@@ -2723,17 +2742,45 @@ function RaidHistory:ApplyCompactRun(store, payload)
     return created or changed
 end
 
-function RaidHistory:ScheduleCatchupRequest()
+function RaidHistory:ScheduleCatchupRequest(targetRunId, targetRem)
     if self.catchupPending then return end
     local now = GetTime()
     if self.lastRequest and now - self.lastRequest < self.REQUESTCOOLDOWN then return end
     self.catchupPending = true
-    local scheduledAt = now
+    local requestedGuild = self.guild
+    self.catchupTarget = targetRunId and {id = targetRunId, rem = targetRem} or nil
     C_Timer.After(random(15, 35), function()
+        local target = RaidHistory.catchupTarget
         RaidHistory.catchupPending = nil
-        if (RaidHistory.heardRemoteAt or 0) >= scheduledAt then return end
+        RaidHistory.catchupTarget = nil
+        if RaidHistory.guild ~= requestedGuild then return end
+        local store = RaidHistory:GetStore()
+        if not store then return end
+        if target then
+            local resolvedId = RaidHistory.mergedInto[target.id] or target.id
+            if store.deleted[target.id] or store.deleted[resolvedId] then return end
+            local run = store.runs[resolvedId]
+            if run then
+                local state = RaidHistory:RunState(run)
+                local rem = target.rem
+                if rem and rem.frozen and state.frozen and state.score >= (rem.score or 0) then return end
+                if rem and not rem.frozen and not state.frozen and state.hash == rem.hash then return end
+            end
+        end
         RaidHistory:Request()
     end)
+end
+
+function RaidHistory:ClearReplayForRun(runId)
+    if not runId or next(self.replay) == nil then return end
+    local prefix = "Z:" .. runId .. ":"
+    local prefixLen = #prefix
+    for key in pairs(self.replay) do
+        if strsub(key, 1, prefixLen) == prefix then
+            self.replay[key] = nil
+        end
+    end
+    if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
 end
 
 function RaidHistory:OnManifestMessage(store, message, sender)
@@ -2744,11 +2791,20 @@ function RaidHistory:OnManifestMessage(store, message, sender)
     local combined = entries
     if total > 1 then
         local senderKey = Groups:Name(sender) or tostring(sender)
+        local activeM = 0
         for key, item in pairs(self.incomingM) do
-            if now - item.at > self.MTIMEOUT then self.incomingM[key] = nil end
+            if now - item.at > self.MTIMEOUT then
+                self.incomingM[key] = nil
+            else
+                activeM = activeM + 1
+            end
         end
         local buf = self.incomingM[senderKey]
-        if not buf or buf.total ~= total then
+        if not buf then
+            if activeM >= self.MAXMBUFFERS then return end
+            buf = {total = total, parts = {}, count = 0, at = now}
+            self.incomingM[senderKey] = buf
+        elseif buf.total ~= total then
             buf = {total = total, parts = {}, count = 0, at = now}
             self.incomingM[senderKey] = buf
         end
@@ -2766,20 +2822,24 @@ function RaidHistory:OnManifestMessage(store, message, sender)
 
     local remoteMap = {}
     local remoteSigTokens = {}
+    local tokenCount = 0
     if combined ~= "" then
         for token in combined:gmatch("[^,]+") do
+            if tokenCount >= self.MAXMTOKENS then break end
             local rId, scoreB36 = token:match("^([^!:]+)!([0-9a-zA-Z]+)$")
             if rId then
                 local score = self:FromBase36(scoreB36)
                 if score and #rId <= 40 then
                     remoteMap[rId] = {frozen = true, score = score}
                     tinsert(remoteSigTokens, token)
+                    tokenCount = tokenCount + 1
                 end
             else
                 local aId, hash4 = token:match("^([^!:]+):([0-9a-zA-Z]+)$")
                 if aId and #aId <= 40 then
                     remoteMap[aId] = {frozen = false, hash = hash4}
                     tinsert(remoteSigTokens, token)
+                    tokenCount = tokenCount + 1
                 end
             end
         end
@@ -2818,27 +2878,27 @@ function RaidHistory:OnManifestMessage(store, message, sender)
         end
     end
 
-    local needCatchup = false
+    local catchupId, catchupRem
     for rId, rem in pairs(remoteMap) do
         if not store.deleted[rId] then
             local targetId = self.mergedInto[rId] or rId
             local mine = myManifest.byId[targetId]
             if not mine and not store.runs[targetId] then
-                needCatchup = true
+                catchupId, catchupRem = rId, rem
                 break
             elseif mine then
                 if mine.frozen and rem.frozen and (rem.score or 0) > mine.score then
-                    needCatchup = true
+                    catchupId, catchupRem = rId, rem
                     break
-                elseif not mine.frozen and not rem.frozen and rem.hash ~= mine.hash then
-                    needCatchup = true
+                elseif not mine.frozen and (rem.frozen or rem.hash ~= mine.hash) then
+                    catchupId, catchupRem = rId, rem
                     break
                 end
             end
         end
     end
 
-    if needCatchup then self:ScheduleCatchupRequest() end
+    if catchupId then self:ScheduleCatchupRequest(catchupId, catchupRem) end
     if #neededRuns == 0 and #neededDeletes == 0 then return end
     if self.replayAt or (self.lastReplay and now - self.lastReplay < self.ANSWERCOOLDOWN) then return end
 
@@ -2864,21 +2924,26 @@ end
 function RaidHistory:OnCompactChunk(store, message, sender)
     local runId, runHash, idx, total, slice = message:match("^RH~Z~([^~]+)~([^~]+)~(%d+)~(%d+)~(.*)$")
     idx, total = tonumber(idx), tonumber(total)
-    if not runId or #runId > 40 or not runHash or not idx or not total or idx < 1 or total < 1 or total > self.MAXZCHUNKS or idx > total then return end
+    if not runId or #runId > 40 or runId:find("[~,:;!]") or not runHash or not idx or not total or idx < 1 or total < 1 or total > self.MAXZCHUNKS or idx > total then return end
     local targetId = self.mergedInto[runId] or runId
     local chunkSuffix = format("%03d", idx)
     self:CancelPending("Z:" .. runId .. ":" .. chunkSuffix, sender)
     if targetId ~= runId then self:CancelPending("Z:" .. targetId .. ":" .. chunkSuffix, sender) end
+    if idx == total then
+        self:ClearReplayForRun(runId)
+        if targetId ~= runId then self:ClearReplayForRun(targetId) end
+    end
     if store.deleted[runId] then return end
 
     local existing = store.runs[targetId]
     if existing then
         local state = self:RunState(existing)
-        if state.hash == runHash then return end
+        local hasLockReset = type(existing.lockoutReset) == "number" and existing.lockoutReset > 0
+        if state.hash == runHash and (state.frozen or hasLockReset) then return end
     end
 
     if total == 1 then
-        self:ApplyCompactRun(store, slice)
+        self:ApplyCompactRun(store, slice, runId)
 
         return
     end
@@ -2910,7 +2975,7 @@ function RaidHistory:OnCompactChunk(store, message, sender)
     if buf.count < total then return end
     self.incomingZ[bufKey] = nil
     local payload = table.concat(buf.parts, "", 1, total)
-    self:ApplyCompactRun(store, payload)
+    self:ApplyCompactRun(store, payload, runId)
 end
 
 function RaidHistory:ShareableRecords(store)
