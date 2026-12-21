@@ -283,7 +283,7 @@ function Polls:AnswerQuery()
     if not store then return end
     local ownKey = self:OwnKey()
     for _, poll in pairs(store.items) do
-        if GuildHelper:IsGuildOfficer() then self:BroadcastPoll(poll) end
+        if GuildHelper:IsGuildOfficer() or (ownKey and poll.author == ownKey) then self:BroadcastPoll(poll) end
         if ownKey and poll.votes and poll.votes[ownKey] then self:BroadcastVote(poll.id, ownKey, poll.votes[ownKey]) end
     end
 end
@@ -328,10 +328,11 @@ function Polls:OnMessage(message, sender)
             if c ~= "" and #opts < self.MAXOPTIONS then tinsert(opts, c) end
         end
         if #opts < 2 then return end
+        local pollAuthor = (cur and cur.author) or (isOfficer and ((pAuthor ~= "" and Groups:Name(pAuthor)) or senderKey) or senderKey)
         local poll = {
             id = pId,
             title = self:CleanText(pTitle, 90),
-            author = Groups:Name(sender),
+            author = pollAuthor,
             authorName = pAuthor ~= "" and pAuthor or sender,
             created = tonumber(pCreated) or rev,
             expires = tonumber(pExp) or 0,
@@ -384,6 +385,18 @@ function Polls:Build(content)
     self.listCard:SetPoint("TOPLEFT", content, "TOPLEFT", Window.PADDING, -70)
     self.listCard:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", Window.PADDING, Members.BOTTOM)
     self.listCard:SetWidth(280)
+    self.listScroll = CreateFrame("ScrollFrame", nil, self.listCard)
+    self.listScroll:SetPoint("TOPLEFT", self.listCard, "TOPLEFT", 8, -36)
+    self.listScroll:SetPoint("BOTTOMRIGHT", self.listCard, "BOTTOMRIGHT", -10, 10)
+    self.listBody = CreateFrame("Frame", nil, self.listScroll)
+    self.listBody:SetSize(250, 1)
+    self.listScroll:SetScrollChild(self.listBody)
+    self.listScroll:EnableMouseWheel(true)
+    self.listScroll:SetScript("OnMouseWheel", function(sel, delta)
+        sel:SetVerticalScroll(min(max(sel:GetVerticalScroll() - delta * 36, 0), sel:GetVerticalScrollRange()))
+    end)
+    self.listScroll:SetScript("OnSizeChanged", function(_, width) self.listBody:SetWidth(max(1, width)) end)
+    if GuildHelper.Feedback and GuildHelper.Feedback.AddThumb then GuildHelper.Feedback:AddThumb(self.listScroll, 2) end
     self.listRows = {}
     self.listEmpty = Theme:Text(self.listCard, 12.5, "muted")
     self.listEmpty:SetPoint("TOPLEFT", self.listCard, "TOPLEFT", 14, -42)
@@ -496,7 +509,7 @@ function Polls:Refresh()
     for i, poll in ipairs(list) do
         local row = self.listRows[i]
         if not row then
-            row = CreateFrame("Button", nil, self.listCard)
+            row = CreateFrame("Button", nil, self.listBody)
             row:SetHeight(42)
             row.bg = Theme:Round(row, "navActive", 6)
             row.title = Theme:Text(row, 12.5, "text")
@@ -514,8 +527,8 @@ function Polls:Refresh()
         end
         row.pollId = poll.id
         row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", self.listCard, "TOPLEFT", 8, -36 - (i - 1) * 44)
-        row:SetPoint("TOPRIGHT", self.listCard, "TOPRIGHT", -8, -36 - (i - 1) * 44)
+        row:SetPoint("TOPLEFT", self.listBody, "TOPLEFT", 0, -(i - 1) * 44)
+        row:SetPoint("TOPRIGHT", self.listBody, "TOPRIGHT", 0, -(i - 1) * 44)
         row.bg:SetShown(poll.id == self.selected and not self.composing)
         local _, _, voters = self:CountVotes(poll)
         local open = self:IsOpen(poll)
@@ -526,6 +539,7 @@ function Polls:Refresh()
         row:Show()
     end
     for i = #list + 1, #self.listRows do self.listRows[i]:Hide() end
+    if self.listBody then self.listBody:SetHeight(max(1, #list * 44)) end
 
     self.formView:SetShown(self.composing)
     self.detailView:SetShown(not self.composing)
@@ -592,8 +606,12 @@ function Polls:Refresh()
         local c = counts[i] or 0
         local pct = totalVoters > 0 and floor(c * 100 / maxVotes + 0.5) or 0
         row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", self.detailView, "TOPLEFT", 16, -98 - (i - 1) * 40)
-        row:SetPoint("TOPRIGHT", self.detailView, "TOPRIGHT", -16, -98 - (i - 1) * 40)
+        if i == 1 then
+            row:SetPoint("TOPLEFT", self.detailMeta, "BOTTOMLEFT", 0, -14)
+        else
+            row:SetPoint("TOPLEFT", self.optionRows[i - 1], "BOTTOMLEFT", 0, -6)
+        end
+        row:SetPoint("RIGHT", self.detailView, "RIGHT", -16, 0)
         row:SetEnabled(open)
         row.label:SetText((picked and "|cff00ff96✓|r " or "") .. opt)
         row.pct:SetText(format("%d (%d%%)", c, pct))

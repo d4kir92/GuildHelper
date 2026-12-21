@@ -442,7 +442,7 @@ function Notifications:Comment(id, comment)
     local title = entry and entry.title or ""
     self:PrintChat("CHATFEEDBACKCOMMENT", format("%s: %s", GuildHelper:Trans("LID_NOTIFICATIONFEEDBACKCOMMENT"), format(GuildHelper:Trans("LID_NOTIFICATIONCOMMENTTEXT"), author, title)))
     if not self:IsEnabled("NOTIFYFEEDBACKCOMMENT") then return end
-    self:Enqueue({id = id, guild = guild, author = comment.author or comment.owner, owner = comment.owner, setting = "NOTIFYFEEDBACKCOMMENT", queued = self:GetDisplayTime()})
+    self:Enqueue({id = id, feedbackComment = true, guild = guild, author = comment.author or comment.owner, owner = comment.owner, setting = "NOTIFYFEEDBACKCOMMENT", queued = self:GetDisplayTime()})
 end
 
 function Notifications:NewOrder(id, order)
@@ -506,8 +506,8 @@ function Notifications:RequestComment(comment)
     local key = guild .. ":request:" .. comment.cid
     if self.seen[key] then return end
     self.seen[key] = true
-    local req = GuildHelper.Requests and GuildHelper.Requests:Get(comment.id)
-    local title = req and req.row and req.row.title or ""
+    local row = GuildHelper.Requests and GuildHelper.Requests:Get(comment.id)
+    local title = row and GuildHelper.Requests:Display(row) or ""
     self:PrintChat("CHATREQUESTCOMMENT", format("%s: %s", GuildHelper:Trans("LID_NOTIFICATIONREQUESTCOMMENT"), format(GuildHelper:Trans("LID_NOTIFICATIONCOMMENTTEXT"), comment.name or "?", title)))
     if not self:IsEnabled("NOTIFYREQUESTCOMMENT") then return end
     self:Enqueue({request = comment.id, cid = comment.cid, author = comment.name, guild = guild, setting = "NOTIFYREQUESTCOMMENT", queued = self:GetDisplayTime()})
@@ -666,7 +666,8 @@ function Notifications:Debug(kind)
             if sample.logCongrats then notice.action, notice.congrats = "LID_NOTIFICATIONCONGRATS", sample.logCongrats end
         elseif value == "LEVEL" or value == "LEGACY" or value == "DUNGEON" or value == "RAID" then
             local key = strlower(value)
-            notice.title, notice.text, notice.setting, notice.page = GuildHelper:Trans("LID_GUILDLOG"), sample[key] or sample.log, "NOTIFYLOG" .. value, "log"
+            local setting = value == "LEVEL" and "NOTIFYMAXLEVEL" or ("NOTIFYLOG" .. value)
+            notice.title, notice.text, notice.setting, notice.page = GuildHelper:Trans("LID_GUILDLOG"), sample[key] or sample.log, setting, "log"
             if sample[key .. "Congrats"] then notice.action, notice.congrats = "LID_NOTIFICATIONCONGRATS", sample[key .. "Congrats"] end
             if value == "LEVEL" and GuildHelper.Log and GuildHelper.Log.PrintMaxLevelChat and GuildHelper:GetConfig("MAXLEVELCHAT", true) == true then
                 GuildHelper.Log:PrintMaxLevelChat(sample.author, GuildHelper.Log:GetMaxLevel())
@@ -869,7 +870,7 @@ function Notifications:Tick()
                 self.current = table.remove(self.queue, 1)
                 self.expires = self:GetDisplayTime() + 8
                 break
-            elseif not notice.order and not notice.applicant and not notice.category and not notice.log and not notice.hcTitle and not notice.repost and not GuildHelper.Feedback:Find(notice.id) then
+            elseif notice.feedbackComment and not GuildHelper.Feedback:Find(notice.id) then
                 if self:GetDisplayTime() - notice.queued < 30 then return end
                 table.remove(self.queue, 1)
             else

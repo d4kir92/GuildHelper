@@ -868,13 +868,18 @@ function RaidLoot:Changed()
     if GuildHelper.Groups and GuildHelper.Groups.Refresh then GuildHelper.Groups:Refresh() end
 end
 
-GuildHelper:AddSlash("ghroll", function()
+GuildHelper:AddSlash("ghroll", function(args)
     RaidLoot.subTab = "roll"
+    local item = strtrim(args or "")
+    if item ~= "" then
+        RaidLoot:StartRoll(item, RaidLoot.rollMode, RaidLoot.ROLLDEFAULTSEC)
+    end
     if GuildHelper.Window and GuildHelper.Window.frame then
         GuildHelper.Window:SelectPage("raids")
         GuildHelper.Window.frame:Show()
     end
     if GuildHelper.Groups and GuildHelper.Groups.SetMode then GuildHelper.Groups:SetMode("T") end
+    if item ~= "" and RaidLoot.rollBox then RaidLoot.rollBox:SetText(item) end
 end)
 
 GuildHelper:AddSlash("ghloottest", function() RaidLoot:SeedTestData() end)
