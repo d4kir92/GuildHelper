@@ -2084,8 +2084,27 @@ function RaidHistory:CancelPending(sendKey)
     if sendKey then
         self.pendingSend[sendKey] = nil
         self.replay[sendKey] = nil
-        if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
+        if self.replayAt then
+            if next(self.replay) == nil then
+                self.replayAt = nil
+            else
+                local now = GetTime()
+                if now < self.replayAt then
+                    self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
+                end
+            end
+        end
     end
+end
+
+function RaidHistory:NextReplay()
+    local bestKey
+    for key in pairs(self.replay) do
+        if not bestKey or key < bestKey then bestKey = key end
+    end
+    if not bestKey then return nil, nil end
+
+    return bestKey, self.replay[bestKey]
 end
 
 function RaidHistory:SchedulePump()
@@ -2111,7 +2130,7 @@ function RaidHistory:Pump()
     end
 
     if self.replayAt and now >= self.replayAt and #Sync.queue == 0 then
-        local sendKey, message = next(self.replay)
+        local sendKey, message = self:NextReplay()
         if not sendKey then
             self.replayAt = nil
         else
@@ -2574,7 +2593,7 @@ function RaidHistory:OnMessage(message, sender, channel)
                 local copy = {}
                 for k, v in pairs(records) do copy[k] = v end
                 self.replay = copy
-                self.replayAt = now + random(20, 90) / 10
+                self.replayAt = now + random(25, 140) / 10
                 self.lastReplay = now
                 self:SchedulePump()
             end

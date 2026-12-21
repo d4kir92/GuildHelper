@@ -1,7 +1,9 @@
 local _, GuildHelper = ...
 local Sync, Groups, Feedback = GuildHelper.Sync, GuildHelper.Groups, GuildHelper.Feedback
 local Requests = {pending = {}, replay = {}, heardAt = {}, query = "", filter = "all"}
-Requests.RETENTION = 30 * 86400
+Requests.RETENTION = 14 * 86400
+Requests.ARCHIVED_RETENTION = 3 * 86400
+Requests.ANSWERCOOLDOWN = 300
 Requests.MAXOPEN = 10
 Requests.MAXQUANTITY = 9999
 Requests.MAXMONEY = 9999999999
@@ -18,7 +20,7 @@ function Requests:GetStore()
     if guild ~= self.guild then
         self.guild = guild
         self.pending, self.replay, self.heardAt = {}, {}, {}
-        self.lastRequest, self.replayAt, self.replayRefillAt = nil, nil, nil
+        self.lastRequest, self.replayAt, self.lastReplay = nil, nil, nil
         self.selected, self.draft = nil, nil
     end
 
@@ -50,19 +52,27 @@ function Requests:Created(id)
     return tonumber(id:sub(1, 8), 16) or 0
 end
 
-function Requests:IsFresh(revision)
+function Requests:IsFresh(revision, archived)
     local now = GetServerTime()
+    local keep = archived and self.ARCHIVED_RETENTION or self.RETENTION
 
-    return revision >= now - self.RETENTION and revision <= now + 86400
+    return revision >= now - keep and revision <= now + 86400
 end
 
 function Requests:Prune(store)
     local seen = self:GetSeen()
     for id, bucket in pairs(store or {}) do
-        local revision = bucket.request and bucket.request.revision or 0
-        for _, helper in pairs(bucket.helpers or {}) do revision = max(revision, helper.revision) end
-        for _, comment in pairs(bucket.comments or {}) do revision = max(revision, comment.revision) end
-        if not self:IsFresh(revision) then
+        local req = bucket.request
+        local archived = req ~= nil and (req.status == "D" or req.status == "X")
+        if req and req.status == "X" then
+            bucket.helpers, bucket.comments = {}, {}
+        end
+        local revision = req and req.revision or 0
+        if not archived then
+            for _, helper in pairs(bucket.helpers or {}) do revision = max(revision, helper.revision) end
+            for _, comment in pairs(bucket.comments or {}) do revision = max(revision, comment.revision) end
+        end
+        if not self:IsFresh(revision, archived) then
             store[id] = nil
             seen[id] = nil
         end
@@ -136,7 +146,8 @@ end
 
 function Requests:Merge(row, remote)
     local store = self:GetStore()
-    if not store or not self:IsFresh(row.revision) then return end
+    local archived = row.kind == "Q" and (row.status == "D" or row.status == "X")
+    if not store or not self:IsFresh(row.revision, archived) then return end
     local bucket = store[row.id]
     if not bucket then
         bucket = {helpers = {}, comments = {}}
@@ -438,9 +449,12 @@ end
 function Requests:Shareable(store)
     local records = {}
     for _, bucket in pairs(store) do
-        if bucket.request then records[bucket.request.id] = bucket.request end
-        for _, helper in pairs(bucket.helpers) do records[self:RecordKey(helper)] = helper end
-        for _, comment in pairs(bucket.comments or {}) do records[self:RecordKey(comment)] = comment end
+        local req = bucket.request
+        if req then records[req.id] = req end
+        if not req or req.status == "O" then
+            for _, helper in pairs(bucket.helpers) do records[self:RecordKey(helper)] = helper end
+            for _, comment in pairs(bucket.comments or {}) do records[self:RecordKey(comment)] = comment end
+        end
     end
 
     return records
@@ -461,16 +475,15 @@ function Requests:OnMessage(message, sender)
     if not store or Groups:IsSelfName(sender) then return end
     local digest = message:match("^RQ~Q~(%d+~%d+)$")
     if digest then
-        if digest ~= self:Digest(store) then
-            local now = GetTime()
-            if not self.replayAt then
-                self.replayAt = now + random(20, 90) / 10
-                self.replay = self:Shareable(store)
-                self.replayRefillAt = now
-            elseif not self.replayRefillAt or now - self.replayRefillAt >= 15 then
-                self.replayRefillAt = now
-                for key, row in pairs(self:Shareable(store)) do
-                    if not self.replay[key] then self.replay[key] = row end
+        local now = GetTime()
+        if not self.replayAt and (not self.lastReplay or now - self.lastReplay >= self.ANSWERCOOLDOWN) then
+            self:Prune(store)
+            if digest ~= self:Digest(store) then
+                local records = self:Shareable(store)
+                if next(records) ~= nil then
+                    self.replayAt = now + random(25, 140) / 10
+                    self.replay = records
+                    self.lastReplay = now
                 end
             end
         end
@@ -482,10 +495,14 @@ function Requests:OnMessage(message, sender)
     if not token or #token > 32 then return end
     index, count = tonumber(index), tonumber(count)
     if index < 1 or index > count or count > 8 or #part > 200 then return end
+    local now = GetTime()
+    if self.replayAt and now < self.replayAt then
+        self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
+    end
     local key = sender .. ":" .. token
     local pending = self.pending[key]
     if not pending then
-        pending = {count = count, received = 0, expires = GetTime() + 120}
+        pending = {count = count, received = 0, expires = now + 120}
         self.pending[key] = pending
     end
 

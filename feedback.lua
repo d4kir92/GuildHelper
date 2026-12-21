@@ -473,8 +473,13 @@ end
 function Feedback:OnGet(senderKey, indexer, list)
     if not GuildHelper.Groups:IsSelfName(indexer) then return end
     if not self.answered[senderKey] or time() - self.answered[senderKey] > self.ANSWERWINDOW then return end
+    self.getSentAt = self.getSentAt or {}
+    local now = GetTime()
     for id in string.gmatch(list or "", "[^,]+") do
-        self:SendEntry(id)
+        if not self.getSentAt[id] or now - self.getSentAt[id] >= 15 then
+            self.getSentAt[id] = now
+            self:SendEntry(id)
+        end
     end
 end
 
