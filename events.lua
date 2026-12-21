@@ -490,6 +490,7 @@ function Events:Merge(row)
         ((current.revision or 0) == (row.revision or 0) and self:Pack(current) > self:Pack(row))) then return end
 
     self.replay[key] = nil
+    if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
     if current and self:Pack(current) == self:Pack(row) then return end
     if row.kind == "I" then
         bucket.icon = row
@@ -749,8 +750,12 @@ function Events:OnMessage(message, sender)
     index, count = tonumber(index), tonumber(count)
     if index < 1 or index > count or count > 24 or #part > 200 then return end
     local now = GetTime()
-    if self.replayAt and now < self.replayAt then
-        self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
+    if self.replayAt then
+        if now < self.replayAt then
+            self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
+        elseif Sync:ShouldYieldReplay(sender) then
+            self.replayAt = now + random(80, 160) / 10
+        end
     end
     local key = sender .. ":" .. token
     local pending = self.pending[key]
@@ -787,6 +792,7 @@ function Events:Tick()
         return
     end
     self.replay[key] = nil
+    if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
     self:Send(row)
 end
 

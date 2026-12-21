@@ -13,6 +13,24 @@ Sync.queue = {}
 Sync.sent = {}
 Sync.muted = {}
 Sync.stats = {}
+Sync.statsStarted = GetTime()
+Sync.statsClock = date and date("%H:%M:%S") or ""
+Sync.traffic = {
+    ghSec = 0,
+    ghSecCount = 0,
+    ghSecCats = {},
+    ghSecSenders = {},
+    ghPeak = 0,
+    ghPeakClock = "",
+    ghPeakCat = "",
+    recentCur = {},
+    recentPrev = {},
+    recentCount = 0,
+    recentSwapAt = GetTime(),
+    queries = {},
+    bursts = {},
+    activeBurst = nil,
+}
 Sync.pump = CreateFrame("Frame")
 Sync.pumpTimer = false
 Sync.EMPTYPROFS = {}
@@ -724,11 +742,355 @@ end
 function Sync:Count(category, field)
     local stats = self.stats[category]
     if stats == nil then
-        stats = {sent = 0, received = 0, empty = 0}
+        stats = {
+            sent = 0,
+            received = 0,
+            empty = 0,
+            txBytes = 0,
+            rxBytes = 0,
+            dupes = 0,
+            peak = 0,
+            secTime = 0,
+            secCount = 0,
+            subs = {},
+            subCount = 0,
+            senders = {},
+            senderCount = 0,
+            channels = {},
+        }
         self.stats[category] = stats
     end
 
-    stats[field] = stats[field] + 1
+    stats[field] = (stats[field] or 0) + 1
+
+    return stats
+end
+
+function Sync:ResetStats()
+    wipe(self.stats)
+    local now = GetTime()
+    self.statsStarted = now
+    self.statsClock = date and date("%H:%M:%S") or ""
+    local t = self.traffic
+    t.ghSec = 0
+    t.ghSecCount = 0
+    wipe(t.ghSecCats)
+    wipe(t.ghSecSenders)
+    t.ghPeak = 0
+    t.ghPeakClock = ""
+    t.ghPeakCat = ""
+    t.recentCur = {}
+    t.recentPrev = {}
+    t.recentCount = 0
+    t.recentSwapAt = now
+    wipe(t.queries)
+    wipe(t.bursts)
+    t.activeBurst = nil
+end
+
+function Sync:GetSubType(category, prefix, message)
+    if category == "addons" then return tostring(prefix or "?"), false end
+    if category == "map" then return "MAP", false end
+    if category == "feedback" then
+        local head = type(message) == "string" and (message:match("^([^~]+)") or "?") or "?"
+        local tag = prefix == (GuildHelper.FeedbackShare and GuildHelper.FeedbackShare.PREFIX) and "FBShare" or "FB"
+
+        return tag .. ":" .. strsub(head, 1, 12), head == "R" or head == "G"
+    end
+    if type(message) ~= "string" then return "?", false end
+    if category == "requests" then
+        if message == "RQ~Q" or strsub(message, 1, 5) == "RQ~Q~" then return "RQ~Q", true end
+        local idx, kind = message:match("^RQ~%x+~(%d%d?)~%d%d?~([QHC])~")
+        if idx == "1" then
+            if kind == "Q" then return "RQ~req", false end
+            if kind == "H" then return "RQ~help", false end
+            if kind == "C" then return "RQ~cmt", false end
+        end
+        if message:match("^RQ~%x+~") then return "RQ~part", false end
+
+        return "RQ~other", false
+    end
+    if category == "events" then
+        if message == "EV~Q" or strsub(message, 1, 5) == "EV~Q~" then return "EV~Q", true end
+        local idx, kind = message:match("^EV~%x+~(%d%d?)~%d%d?~([A-Z])~")
+        if idx == "1" and kind then return "EV~" .. kind, false end
+        if message:match("^EV~%x+~") then return "EV~part", false end
+
+        return "EV~other", false
+    end
+    if category == "raidhistory" then
+        local sub = message:match("^RH~([A-Z]+)")
+        if sub == "Q" then return "RH~Q", true end
+
+        return sub and ("RH~" .. sub) or "RH~other", false
+    end
+    if category == "raidloot" then
+        if message == "RL~Q" then return "RL~Q", true end
+        if message == "RL~CHK~Q" then return "RL~CHK~Q", true end
+        local sub = message:match("^RL~([A-Z0-9]+)")
+
+        return sub and ("RL~" .. sub) or "RL~other", false
+    end
+    if category == "hardcore" then
+        local sub = message:match("^HC~([A-Z]+)")
+        if sub == "Q" then return "HC~Q", true end
+
+        return sub and ("HC~" .. sub) or "HC~other", false
+    end
+    if category == "polls" then
+        local sub = message:match("^PL~([A-Z]+)")
+        if sub == "Q" then return "PL~Q", true end
+
+        return sub and ("PL~" .. sub) or "PL~other", false
+    end
+    if category == "groups" then
+        if message == "F~Q" then return "F~Q", true end
+        if message == "SQ~Q" then return "SQ~Q", true end
+        if strsub(message, 1, 3) == "SQ~" then return "SQ~data", false end
+        local sub = message:match("^F~([A-Z]+)")
+
+        return sub and ("F~" .. sub) or "F~other", false
+    end
+    if category == "bank" then
+        local sub = message:match("^BK~([A-Z]+)")
+        if sub == "Q" then return "BK~Q", true end
+
+        return sub and ("BK~" .. sub) or "BK~other", false
+    end
+    if category == "orders" then
+        if strsub(message, 1, 2) == "O?" then return "O?", true end
+        local sub = message:match("^(O[A-Z!%?])")
+
+        return sub or "O~data", false
+    end
+    if category == "history" then
+        if strsub(message, 1, 2) == "H?" then return "H?", true end
+
+        return "H~data", false
+    end
+    if category == "recipes" then
+        if strsub(message, 1, 2) == "P?" then return "P?", true end
+        local sub = message:match("^(P[A-Z!%?])")
+
+        return sub or "P~data", false
+    end
+    if category == "bridge" then
+        if prefix ~= self.PREFIX then
+            local head = message:match("^([^~]+)") or "?"
+
+            return "BRCH:" .. strsub(head, 1, 10), false
+        end
+        local head, sub = message:match("^([A-Z]+)~([A-Z]+)")
+        if head and sub == "Q" then return head .. "~Q", true end
+        if head then return head, false end
+
+        return "BR~other", false
+    end
+    if category == "guildlog" then
+        local sub = message:match("^GL~([^~]+)")
+
+        return sub and ("GL~" .. strsub(sub, 1, 12)) or "GL", false
+    end
+    if category == "query" then
+        return message == "Q" and "Q" or "Q~other", message == "Q"
+    end
+    if category == "bundle" then return "QB", false end
+    local head = message:match("^([^~^]+)") or "?"
+
+    return strsub(head, 1, 16), false
+end
+
+function Sync:GetDedupeKey(category, prefix, message)
+    if category == "requests" then
+        local rest = message:match("^RQ~%x+~(.+)$")
+        if rest then return "RQ~" .. rest end
+    elseif category == "events" then
+        local rest = message:match("^EV~%x+~(.+)$")
+        if rest then return "EV~" .. rest end
+    end
+
+    return tostring(prefix or "") .. "\0" .. message
+end
+
+function Sync:GetSenderVersion(senderKey)
+    if not senderKey then return "?" end
+    local store = self:GetStore()
+    local entry = store and store[senderKey]
+    if entry and type(entry.version) == "string" and entry.version ~= "" then return entry.version end
+
+    return "?"
+end
+
+function Sync:FormatBytes(bytes)
+    bytes = bytes or 0
+    if bytes < 1024 then return format("%d B", bytes) end
+    if bytes < 1048576 then return format("%.1f KB", bytes / 1024) end
+
+    return format("%.2f MB", bytes / 1048576)
+end
+
+function Sync:TrackBurst(now, sec, category, senderKey)
+    local t = self.traffic
+    local clock = date and date("%H:%M:%S") or ""
+    if sec ~= t.ghSec then
+        if t.activeBurst and sec - t.activeBurst.lastActiveSec > 3 then
+            t.activeBurst = nil
+        end
+        t.ghSec = sec
+        t.ghSecCount = 0
+        wipe(t.ghSecCats)
+        wipe(t.ghSecSenders)
+    end
+
+    t.ghSecCount = t.ghSecCount + 1
+    t.ghSecCats[category] = (t.ghSecCats[category] or 0) + 1
+    if senderKey then t.ghSecSenders[senderKey] = (t.ghSecSenders[senderKey] or 0) + 1 end
+    if t.ghSecCount > t.ghPeak then
+        t.ghPeak = t.ghSecCount
+        t.ghPeakClock = clock
+        t.ghPeakCat = category
+    end
+
+    local burst = t.activeBurst
+    if not burst and t.ghSecCount >= 10 then
+        local trigger
+        for index = #t.queries, 1, -1 do
+            local q = t.queries[index]
+            if now - q.t <= 20 then
+                trigger = q
+                break
+            end
+        end
+
+        burst = {
+            startT = now,
+            startClock = clock,
+            endT = now,
+            endClock = clock,
+            lastActiveSec = sec,
+            peakRate = t.ghSecCount,
+            totalMsgs = t.ghSecCount,
+            cats = {},
+            senders = {},
+            senderCount = 0,
+            trigger = trigger,
+        }
+        for k, v in pairs(t.ghSecCats) do burst.cats[k] = v end
+        for k, v in pairs(t.ghSecSenders) do
+            burst.senders[k] = v
+            burst.senderCount = burst.senderCount + 1
+        end
+        t.activeBurst = burst
+        tinsert(t.bursts, burst)
+        if #t.bursts > 15 then tremove(t.bursts, 1) end
+    elseif burst then
+        burst.totalMsgs = burst.totalMsgs + 1
+        burst.cats[category] = (burst.cats[category] or 0) + 1
+        if senderKey then
+            if not burst.senders[senderKey] and burst.senderCount < 250 then
+                burst.senders[senderKey] = 1
+                burst.senderCount = burst.senderCount + 1
+            elseif burst.senders[senderKey] then
+                burst.senders[senderKey] = burst.senders[senderKey] + 1
+            end
+        end
+        if t.ghSecCount >= 5 then
+            burst.lastActiveSec = sec
+            burst.endT = now
+            burst.endClock = clock
+        end
+        if t.ghSecCount > burst.peakRate then burst.peakRate = t.ghSecCount end
+    end
+end
+
+function Sync:RecordMessage(category, field, prefix, message, channel, sender)
+    local stats = self:Count(category, field)
+    local bytes = type(message) == "string" and #message or 0
+    if field == "sent" then
+        stats.txBytes = stats.txBytes + bytes
+    else
+        stats.rxBytes = stats.rxBytes + bytes
+    end
+
+    local ch = type(channel) == "string" and channel ~= "" and channel or "?"
+    stats.channels[ch] = (stats.channels[ch] or 0) + 1
+
+    local now = GetTime()
+    local sec = floor(now)
+    if stats.secTime == sec then
+        stats.secCount = stats.secCount + 1
+    else
+        stats.secTime = sec
+        stats.secCount = 1
+    end
+    if stats.secCount > stats.peak then stats.peak = stats.secCount end
+
+    local subKey, isQuery = self:GetSubType(category, prefix, message)
+    local sub = stats.subs[subKey]
+    if not sub then
+        if stats.subCount >= 40 then
+            subKey = "(other)"
+            sub = stats.subs[subKey]
+        end
+        if not sub then
+            sub = {sent = 0, received = 0, txBytes = 0, rxBytes = 0, dupes = 0}
+            stats.subs[subKey] = sub
+            stats.subCount = stats.subCount + 1
+        end
+    end
+    sub[field] = sub[field] + 1
+    if field == "sent" then
+        sub.txBytes = sub.txBytes + bytes
+    else
+        sub.rxBytes = sub.rxBytes + bytes
+    end
+
+    local senderKey
+    if field == "received" and type(sender) == "string" and category ~= "addons" then
+        senderKey = self:GetKey(sender)
+        if stats.senders[senderKey] then
+            stats.senders[senderKey] = stats.senders[senderKey] + 1
+        elseif stats.senderCount < 250 then
+            stats.senders[senderKey] = 1
+            stats.senderCount = stats.senderCount + 1
+        end
+    end
+
+    if field == "received" and type(message) == "string" and category ~= "addons" and category ~= "map" then
+        local t = self.traffic
+        if now - t.recentSwapAt >= 60 or t.recentCount >= 2000 then
+            t.recentPrev = t.recentCur
+            t.recentCur = {}
+            t.recentCount = 0
+            t.recentSwapAt = now
+        end
+        local fp = self:GetDedupeKey(category, prefix, message)
+        if t.recentCur[fp] or t.recentPrev[fp] then
+            stats.dupes = stats.dupes + 1
+            sub.dupes = sub.dupes + 1
+        end
+        if not t.recentCur[fp] then
+            t.recentCur[fp] = true
+            t.recentCount = t.recentCount + 1
+        end
+    end
+
+    if category ~= "addons" and category ~= "none" then
+        if isQuery then
+            local q = {
+                t = now,
+                clock = date and date("%H:%M:%S") or "",
+                dir = field == "sent" and "TX" or "RX",
+                sub = subKey,
+                sender = field == "sent" and "self" or (sender and strsplit("-", sender) or "?"),
+                senderKey = senderKey,
+                payload = type(message) == "string" and strsub(message, 1, 48) or "",
+            }
+            tinsert(self.traffic.queries, q)
+            if #self.traffic.queries > 30 then tremove(self.traffic.queries, 1) end
+        end
+        self:TrackBurst(now, sec, category, senderKey)
+    end
 end
 
 function Sync:Transmit(message, prefix, target)
@@ -1037,6 +1399,18 @@ function Sync:IsOwnSender(sender)
     return self.ownKey ~= nil and self:GetKey(sender) == self.ownKey
 end
 
+function Sync:ShouldYieldReplay(sender)
+    if type(sender) ~= "string" or sender == "" then return false end
+    if self.ownKey == nil then
+        local name = self:GetOwnName()
+        self.ownKey = name and self:GetKey(name) or nil
+    end
+    local senderKey = self:GetKey(sender)
+    if not senderKey or not self.ownKey or senderKey == self.ownKey then return false end
+
+    return senderKey < self.ownKey
+end
+
 function Sync:WatchChat()
     if self.chatWatched then return end
     self.chatWatched = true
@@ -1044,7 +1418,7 @@ function Sync:WatchChat()
         hooksecurefunc(C_ChatInfo, "SendAddonMessage", function(prefix, message, channel, target)
             if not GuildHelper:CanAccessValues(prefix, message, channel) or type(message) ~= "string" then return end
             local category = Sync:GetCategory(prefix, message) or "addons"
-            Sync:Count(category, "sent")
+            Sync:RecordMessage(category, "sent", prefix, message, channel)
             Sync.lastAddonSend = {tostring(prefix), tostring(channel), GetTime(), strsub(message, 1, 16), category}
             if Sync.debug then print("SEND", prefix, channel, target, strsub(message, 1, 16)) end
         end)
@@ -1053,10 +1427,11 @@ function Sync:WatchChat()
     local frame = CreateFrame("Frame")
     frame:RegisterEvent("CHAT_MSG_SYSTEM")
     frame:RegisterEvent("CHAT_MSG_ADDON")
-    frame:SetScript("OnEvent", function(_, event, first, message, _, sender)
+    frame:SetScript("OnEvent", function(_, event, first, message, channel, sender)
         if event == "CHAT_MSG_ADDON" then
             if not GuildHelper:CanAccessValues(first, message, sender) or type(sender) ~= "string" or Sync:IsOwnSender(sender) then return end
-            Sync:Count(Sync:GetCategory(first, message) or "addons", "received")
+            local ch = GuildHelper:CanAccessValue(channel) and channel or "?"
+            Sync:RecordMessage(Sync:GetCategory(first, message) or "addons", "received", first, message, ch, sender)
 
             return
         end
@@ -1101,6 +1476,7 @@ function Sync:Init()
     self:LoadMuted()
     self:WatchChat()
     GuildHelper:AddSlash("ghmute", function() if GuildHelper.SyncDebug then GuildHelper.SyncDebug:Toggle() end end)
+    GuildHelper:AddSlash("ghreport", function() if GuildHelper.SyncDebug then GuildHelper.SyncDebug:ShowReport() end end)
     GuildHelper:AddSlash("ghsyncdebug", function()
         Sync.debug = not Sync.debug
         print("[GuildHelper Sync]", Sync.debug and "Debug an" or "Debug aus")

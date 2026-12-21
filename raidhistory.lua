@@ -2082,21 +2082,29 @@ function RaidHistory:ScheduleSend(sendKey, message)
     self:SchedulePump()
 end
 
-function RaidHistory:CancelPending(sendKey)
+function RaidHistory:BackoffReplay(sender)
+    if not self.replayAt then return end
+    if next(self.replay) == nil then
+        self.replayAt = nil
+
+        return
+    end
+
+    local now = GetTime()
+    if now < self.replayAt then
+        self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
+    elseif Sync:ShouldYieldReplay(sender) then
+        self.replayAt = now + random(80, 160) / 10
+    end
+end
+
+function RaidHistory:CancelPending(sendKey, sender)
     if sendKey then
         self.pendingSend[sendKey] = nil
         self.replay[sendKey] = nil
-        if self.replayAt then
-            if next(self.replay) == nil then
-                self.replayAt = nil
-            else
-                local now = GetTime()
-                if now < self.replayAt then
-                    self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
-                end
-            end
-        end
     end
+
+    self:BackoffReplay(sender)
 end
 
 function RaidHistory:NextReplay()
@@ -2146,7 +2154,8 @@ end
 
 function RaidHistory:ShareableRecords(store)
     local records = {}
-    if not store then return records end
+    local canonTokens = {}
+    if not store then return records, canonTokens end
     local cutoff = self:Now() - self.REPLAYDAYS * 86400
     local runs = {}
     for _, run in pairs(store.runs) do
@@ -2159,19 +2168,28 @@ function RaidHistory:ShareableRecords(store)
     for index = 1, min(#runs, self.REPLAYMAXRUNS) do
         local run = runs[index]
         records["H:" .. run.id] = self:PackHeader(run)
+        tinsert(canonTokens, format("H:%s:%d:%d", run.id, run.instanceID or 0, run.difficultyID or 0))
         local lockMsg = self:PackLockout(run)
-        if lockMsg then records["I:" .. run.id] = lockMsg end
+        if lockMsg then
+            records["I:" .. run.id] = lockMsg
+            tinsert(canonTokens, format("I:%s:%d", run.id, run.lockoutId or 0))
+        end
         for bossKey, boss in pairs(run.bosses or {}) do
             records["B:" .. run.id .. ":" .. bossKey] = self:PackBoss(run, boss)
+            tinsert(canonTokens, "B:" .. run.id .. ":" .. bossKey)
         end
 
         for _, item in pairs(run.loot or {}) do
             local pKey = Groups:Name(item.player) or ""
-            records["L:" .. run.id .. ":" .. pKey .. ":" .. tostring(item.itemID) .. ":" .. tostring(item.seq or 1)] = self:PackLoot(run, item)
+            local itemId = tostring(item.itemID or 0)
+            local seq = tostring(item.seq or 1)
+            records["L:" .. run.id .. ":" .. pKey .. ":" .. itemId .. ":" .. seq] = self:PackLoot(run, item)
+            tinsert(canonTokens, "L:" .. run.id .. ":" .. pKey .. ":" .. itemId .. ":" .. seq .. ":" .. tostring(item.count or 1))
             if item.tradedTo and item.tradedTo ~= "" then
                 local tradeMsg = self:PackTrade(run, item)
                 if tradeMsg then
-                    records["T:" .. run.id .. ":" .. pKey .. ":" .. tostring(item.itemID) .. ":" .. tostring(item.seq or 1)] = tradeMsg
+                    records["T:" .. run.id .. ":" .. pKey .. ":" .. itemId .. ":" .. seq] = tradeMsg
+                    tinsert(canonTokens, "T:" .. run.id .. ":" .. pKey .. ":" .. itemId .. ":" .. seq .. ":" .. (Groups:Name(item.tradedTo) or ""))
                 end
             end
         end
@@ -2179,35 +2197,53 @@ function RaidHistory:ShareableRecords(store)
         for pIndex, pMsg in ipairs(self:PackPlayers(run)) do
             records["P:" .. run.id .. ":" .. pIndex] = pMsg
         end
+
+        local seenPlayers = {}
+        for _, player in pairs(run.players or {}) do
+            local pName = self:CleanPlayerField(player.name or "", 40)
+            local pKey = pName ~= "" and Groups:Name(pName) or nil
+            if pKey and not seenPlayers[pKey] then
+                seenPlayers[pKey] = true
+                tinsert(canonTokens, "P:" .. run.id .. ":" .. pKey)
+            end
+        end
     end
 
-    return records
+    return records, canonTokens
 end
 
 function RaidHistory:Digest(store)
     local idx = self:GetMemberIndex()
     local cached = self.digestCache
     if cached and cached.store == store and cached.guild == self.guild and cached.version == idx.version then
-        return cached.digest, cached.records
+        return cached.digest, cached.records, cached.legacyDigest
     end
 
-    local records = self:ShareableRecords(store)
-    local count, hash = 0, 0
+    local records, canonTokens = self:ShareableRecords(store)
+    local canonCount, canonHash = 0, 0
+    for _, token in ipairs(canonTokens) do
+        canonCount = canonCount + 1
+        canonHash = (canonHash + Feedback:Hash(token)) % 2147483647
+    end
+
+    local legacyCount, legacyHash = 0, 0
     for _, message in pairs(records) do
-        count = count + 1
-        hash = (hash + Feedback:Hash(message)) % 2147483647
+        legacyCount = legacyCount + 1
+        legacyHash = (legacyHash + Feedback:Hash(message)) % 2147483647
     end
 
-    local digest = count .. "~" .. hash
+    local digest = canonCount .. "~" .. canonHash
+    local legacyDigest = legacyCount .. "~" .. legacyHash
     self.digestCache = {
         store = store,
         guild = self.guild,
         version = idx.version,
         digest = digest,
+        legacyDigest = legacyDigest,
         records = records
     }
 
-    return digest, records
+    return digest, records, legacyDigest
 end
 
 function RaidHistory:Request()
@@ -2591,8 +2627,8 @@ function RaidHistory:OnMessage(message, sender, channel)
     local digest = message:match("^RH~Q~(%d+~%d+)$")
     if digest then
         local now = GetTime()
-        local myDigest, records = self:Digest(store)
-        if digest == myDigest then
+        local myDigest, records, legacyDigest = self:Digest(store)
+        if digest == myDigest or digest == legacyDigest then
             self.heardSameDigestAt = now
 
             return
@@ -2635,7 +2671,7 @@ function RaidHistory:OnMessage(message, sender, channel)
         if not runId or #runId > 40 or not instanceID or instanceID <= 0 or not self:IsValidStamp(started) or not self:IsValidStamp(updated) then return end
         if store.deleted[runId] then return end
         runId = self.mergedInto[runId] or runId
-        self:CancelPending("H:" .. runId)
+        self:CancelPending("H:" .. runId, sender)
         local run, created, changed = self:GetOrCreateRemoteRun(store, runId, instanceID, difficultyID, started, instanceName)
         if updated > (run.updated or 0) then
             run.updated = updated
@@ -2657,8 +2693,8 @@ function RaidHistory:OnMessage(message, sender, channel)
         if not runId or #runId > 40 or not instanceID or instanceID <= 0 or not lockoutId or lockoutId <= 0 then return end
         if store.deleted[runId] then return end
         local targetId = self.mergedInto[runId] or runId
-        self:CancelPending("I:" .. runId)
-        if targetId ~= runId then self:CancelPending("I:" .. targetId) end
+        self:CancelPending("I:" .. runId, sender)
+        if targetId ~= runId then self:CancelPending("I:" .. targetId, sender) end
         local run = store.runs[targetId]
         if not run then return end
         local _, changed = self:AttachLockoutToRun(store, run, lockoutId, lockoutReset, self:Now())
@@ -2676,7 +2712,7 @@ function RaidHistory:OnMessage(message, sender, channel)
         if not runId or #runId > 40 or not instanceID or instanceID <= 0 or not self:IsValidStamp(stamp) then return end
         if store.deleted[runId] then return end
         local bossKey = self:BossKey(bossId, bossName)
-        self:CancelPending("B:" .. runId .. ":" .. bossKey)
+        self:CancelPending("B:" .. runId .. ":" .. bossKey, sender)
         local mergeId = self:FindMergeTarget(store, runId, instanceID, difficultyID, stamp, bossKey)
         local targetId = mergeId or runId
         if mergeId and store.runs[runId] then
@@ -2715,7 +2751,7 @@ function RaidHistory:OnMessage(message, sender, channel)
         local resolvedPlayer = self:ResolvePlayerName(player, nil, classFile ~= "" and classFile or nil) or player
         local pKey = Groups:Name(resolvedPlayer)
         if not pKey then return end
-        self:CancelPending("L:" .. runId .. ":" .. pKey .. ":" .. itemID .. ":" .. (seq or 1))
+        self:CancelPending("L:" .. runId .. ":" .. pKey .. ":" .. itemID .. ":" .. (seq or 1), sender)
         local lootData = {
             time = stamp,
             itemID = itemID,
@@ -2766,7 +2802,7 @@ function RaidHistory:OnMessage(message, sender, channel)
             end
         end
 
-        if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
+        self:BackoffReplay(sender)
         local run, created = self:GetOrCreateRemoteRun(store, targetId, instanceID, difficultyID, started)
         local changed = false
         for token in list:gmatch("[^,]+") do
@@ -2805,9 +2841,9 @@ function RaidHistory:OnMessage(message, sender, channel)
         local origResolved = self:ResolvePlayerName(origPlayer) or origPlayer
         local origKey = Groups:Name(origResolved)
         if not origKey then return end
-        self:CancelPending("T:" .. runId .. ":" .. origKey .. ":" .. itemID .. ":" .. (seq or 1))
+        self:CancelPending("T:" .. runId .. ":" .. origKey .. ":" .. itemID .. ":" .. (seq or 1), sender)
         if targetId ~= runId then
-            self:CancelPending("T:" .. targetId .. ":" .. origKey .. ":" .. itemID .. ":" .. (seq or 1))
+            self:CancelPending("T:" .. targetId .. ":" .. origKey .. ":" .. itemID .. ":" .. (seq or 1), sender)
         end
 
         local toClass = self:DecodeClass(toClassCode)

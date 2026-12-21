@@ -203,6 +203,7 @@ function Requests:Merge(row, remote)
         local same = self:Pack(current) == self:Pack(row)
         if same then
             self.replay[self:RecordKey(row)] = nil
+            if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
             if remote and row.kind == "Q" then self.heardAt[row.id] = GetTime() end
         elseif remote and row.kind == "Q" then
             self:ScheduleCorrection(current, 2)
@@ -212,6 +213,7 @@ function Requests:Merge(row, remote)
     end
 
     self.replay[self:RecordKey(row)] = nil
+    if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
     if row.kind == "H" then
         if helperKey and helperKey ~= row.author then bucket.helpers[helperKey] = nil end
         bucket.helpers[row.author] = row
@@ -496,8 +498,12 @@ function Requests:OnMessage(message, sender)
     index, count = tonumber(index), tonumber(count)
     if index < 1 or index > count or count > 8 or #part > 200 then return end
     local now = GetTime()
-    if self.replayAt and now < self.replayAt then
-        self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
+    if self.replayAt then
+        if now < self.replayAt then
+            self.replayAt = max(self.replayAt, now + random(50, 120) / 10)
+        elseif Sync:ShouldYieldReplay(sender) then
+            self.replayAt = now + random(80, 160) / 10
+        end
     end
     local key = sender .. ":" .. token
     local pending = self.pending[key]

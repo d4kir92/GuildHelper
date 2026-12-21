@@ -203,7 +203,7 @@ end
 
 function Orders:OnRequest(sender, digest)
     local now = GetTime()
-    if self.answers[sender] and now - self.answers[sender] < 60 then return end
+    if self.answers[sender] and now - self.answers[sender] < 120 then return end
     local store = self:GetStore()
     if not store then return end
     local relevant = false
@@ -216,7 +216,7 @@ function Orders:OnRequest(sender, digest)
     if not relevant or digest == self:Digest(store, sender) then return end
     local guild, requested = self.guild, now
     self.answers[sender] = requested
-    C_Timer.After(random(2, 15), function()
+    C_Timer.After(random(25, 200) / 10, function()
         local curStore = self:GetStore()
         if not curStore or self.guild ~= guild then return end
         if self:Prune(curStore) then self:Refresh() end
