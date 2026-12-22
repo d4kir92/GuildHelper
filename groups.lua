@@ -24,6 +24,14 @@ Groups.raidModes = {
 }
 Groups.sharedQuests = {}
 Groups.watchNotified = {}
+Groups.watchedBy = {}
+Groups.watchBuffers = {}
+Groups.watchSerial = 0
+Groups.WATCHTTL = 3600
+Groups.WATCHNOTELIMIT = 60
+Groups.WATCHMAX = 15
+Groups.WATCHQUERYCOOLDOWN = 120
+Groups.WATCHANSWERCOOLDOWN = 300
 Groups.pageModes = {groups = "L", raids = "R"}
 Groups.draft = {
     R = {note = ""},
@@ -181,6 +189,13 @@ function Groups:CheckGuild()
         self.draft.P.editing, self.draft.S.editing = nil, nil
         self.lastQuery = nil
         self.lastQuestRequest = nil
+        self.watchedBy = {}
+        self.watchBuffers = {}
+        self.lastWatchRequest = nil
+        self.lastWatchSend = nil
+        self.lastWatchSig = nil
+        self.watchSentNonEmpty = nil
+        self.watchAnswerPending = nil
         self.viewedListings = nil
         self.announcements = {}
     end
@@ -284,10 +299,74 @@ function Groups:GetWatchMap()
     return GHTABPC.GROUPWATCH
 end
 
+function Groups:GetWatchNotes()
+    GHTABPC = GHTABPC or {}
+    GHTABPC.GROUPWATCHNOTES = GHTABPC.GROUPWATCHNOTES or {}
+
+    return GHTABPC.GROUPWATCHNOTES
+end
+
+function Groups:IsValidWatchKey(key)
+    if type(key) ~= "string" or key == "" or #key > 24 then return false end
+
+    return key:match("^[ader][%w:]+$") ~= nil
+end
+
+function Groups:GetWatchNote(key)
+    if not key then return "" end
+
+    return self:GetWatchNotes()[key] or ""
+end
+
+function Groups:SetWatchNote(key, text)
+    if not self:IsValidWatchKey(key) or not self:GetWatchMap()[key] then return end
+    local notes = self:GetWatchNotes()
+    local cleaned = self:CleanText(text, self.WATCHNOTELIMIT)
+    local value = cleaned ~= "" and cleaned or nil
+    if notes[key] == value then return end
+    notes[key] = value
+    self:ScheduleWatchBroadcast()
+end
+
 function Groups:ToggleWatch(key)
-    if type(key) ~= "string" or key == "" then return end
+    if not self:IsValidWatchKey(key) then return false end
     local map = self:GetWatchMap()
-    map[key] = not map[key] and true or nil
+    local notes = self:GetWatchNotes()
+    if map[key] then
+        map[key] = nil
+        notes[key] = nil
+        self:ScheduleWatchBroadcast()
+
+        return true
+    end
+    local total = 0
+    for _, on in pairs(map) do
+        if on then total = total + 1 end
+    end
+    if total >= self.WATCHMAX then return false end
+    map[key] = true
+    self:ScheduleWatchBroadcast()
+
+    return true
+end
+
+function Groups:ClearWatched(raid)
+    local map = self:GetWatchMap()
+    local notes = self:GetWatchNotes()
+    local changed = false
+    for key, on in pairs(map) do
+        if on then
+            local isRaid = key:sub(1, 1) == "r"
+            if (raid and isRaid) or (not raid and not isRaid) then
+                map[key] = nil
+                notes[key] = nil
+                changed = true
+            end
+        end
+    end
+    if changed then self:ScheduleWatchBroadcast() end
+
+    return changed
 end
 
 function Groups:CountWatched(raid)
@@ -300,6 +379,330 @@ function Groups:CountWatched(raid)
     end
 
     return count
+end
+
+function Groups:GetOwnWatchedList(raid)
+    local map = self:GetWatchMap()
+    local notes = self:GetWatchNotes()
+    local activities = self:GetModeActivities(raid and "R" or "L")
+    local list = {}
+    for key, on in pairs(map) do
+        if on then
+            local isRaid = key:sub(1, 1) == "r"
+            if (raid and isRaid) or (not raid and not isRaid) then
+                local act = activities and activities.map and activities.map[key] or self:GetActivity(key)
+                tinsert(list, {
+                    key = key,
+                    activity = act,
+                    label = act and (act.name or act.label) or key,
+                    info = act and act.info or "",
+                    level = act and act.level or math.huge,
+                    note = notes[key] or ""
+                })
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.level ~= b.level then return a.level < b.level end
+
+        return strlower(a.label or "") < strlower(b.label or "")
+    end)
+
+    return list
+end
+
+function Groups:BuildWatchRecords()
+    local map = self:GetWatchMap()
+    local notes = self:GetWatchNotes()
+    local keys = {}
+    for key, on in pairs(map) do
+        if on and self:IsValidWatchKey(key) then tinsert(keys, key) end
+    end
+    table.sort(keys)
+    local records, sigParts = {}, {}
+    local limit = min(#keys, self.WATCHMAX)
+    for index = 1, limit do
+        local key = keys[index]
+        local note = self:CleanText(notes[key], self.WATCHNOTELIMIT)
+        tinsert(records, {key = key, note = note})
+        tinsert(sigParts, note ~= "" and (key .. "=" .. note) or key)
+    end
+
+    return records, table.concat(sigParts, "\n")
+end
+
+function Groups:ScheduleWatchBroadcast()
+    self.watchDebounceId = (self.watchDebounceId or 0) + 1
+    local id = self.watchDebounceId
+    C_Timer.After(1.5, function()
+        if Groups.watchDebounceId == id then Groups:BroadcastWatches(true) end
+    end)
+end
+
+function Groups:BroadcastWatches(force)
+    if not self:CheckGuild() then return end
+    local now = GetTime()
+    local records, sig = self:BuildWatchRecords()
+    if #records == 0 then
+        if self.watchSentNonEmpty then
+            self.watchSentNonEmpty = nil
+            self.lastWatchSig = ""
+            self.lastWatchSend = now
+            GuildHelper.Sync:Send("GW~0", "GW~0")
+        end
+
+        return
+    end
+    if not force and self.lastWatchSend and now - self.lastWatchSend < self.WATCHANSWERCOOLDOWN and sig == self.lastWatchSig then return end
+    self.watchSerial = (self.watchSerial or 0) + 1
+    local chunks, payload = {}, ""
+    for _, rec in ipairs(records) do
+        local token = "~" .. (rec.note ~= "" and (rec.key .. "=" .. rec.note) or rec.key)
+        if #payload > 0 and #payload + #token > 216 then
+            tinsert(chunks, payload)
+            payload = token
+        else
+            payload = payload .. token
+        end
+    end
+    if #payload > 0 then tinsert(chunks, payload) end
+    local total = min(#chunks, 8)
+    for index = 1, total do
+        local msg = "GW~" .. self.watchSerial .. "~" .. index .. "~" .. total .. chunks[index]
+        if #msg <= 255 then GuildHelper.Sync:Send(msg, "GW~" .. index) end
+    end
+    self.lastWatchSig = sig
+    self.lastWatchSend = now
+    self.watchSentNonEmpty = true
+end
+
+function Groups:RequestWatches()
+    if not self:CheckGuild() then return end
+    local now = GetTime()
+    if self.lastWatchRequest and now - self.lastWatchRequest < self.WATCHQUERYCOOLDOWN then return end
+    self.lastWatchRequest = now
+    GuildHelper.Sync:Send("GW~Q", "GW~Q")
+    self:BroadcastWatches(false)
+end
+
+function Groups:ApplyWatchPayload(key, sender, tokens)
+    local keys, notes, count = {}, {}, 0
+    for _, token in ipairs(tokens) do
+        if type(token) == "string" and token ~= "" then
+            local actKey, note = token:match("^([^=]+)=(.*)$")
+            if not actKey then actKey, note = token, nil end
+            if self:IsValidWatchKey(actKey) and (keys[actKey] or count < self.WATCHMAX) then
+                if not keys[actKey] then count = count + 1 end
+                keys[actKey] = true
+                if note and note ~= "" then
+                    local cleaned = self:CleanText(note, self.WATCHNOTELIMIT)
+                    if cleaned ~= "" then notes[actKey] = cleaned end
+                end
+            end
+        end
+    end
+    if count == 0 then return end
+    self.watchedBy[key] = {name = sender, keys = keys, notes = notes, time = GetTime()}
+    if self.content and self.content:IsVisible() and not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(self.mode) then
+        self:Refresh()
+    end
+end
+
+function Groups:OnWatchMessage(message, sender)
+    if not self:CheckGuild() or type(message) ~= "string" or #message > 255 or self:IsSelfName(sender) then return end
+    if message == "GW~Q" then
+        if next(self:GetWatchMap()) == nil then return end
+        local now = GetTime()
+        if self.watchAnswerPending or (self.lastWatchSend and now - self.lastWatchSend < self.WATCHANSWERCOOLDOWN) then return end
+        self.watchAnswerPending = true
+        C_Timer.After(random(2, 12), function()
+            Groups.watchAnswerPending = nil
+            Groups:BroadcastWatches(true)
+        end)
+
+        return
+    end
+    local key = self:Name(sender)
+    if not key then return end
+    if message == "GW~0" then
+        self.watchBuffers[key] = nil
+        if self.watchedBy[key] then
+            self.watchedBy[key] = nil
+            if self.content and self.content:IsVisible() and not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(self.mode) then
+                self:Refresh()
+            end
+        end
+
+        return
+    end
+    local parts = {strsplit("~", message)}
+    if #parts < 5 then return end
+    local serial, index, total = tonumber(parts[2]), tonumber(parts[3]), tonumber(parts[4])
+    if not serial or not index or not total or total < 1 or total > 8 or index < 1 or index > total then return end
+    local tokens = {}
+    for pos = 5, #parts do tinsert(tokens, parts[pos]) end
+    if total == 1 then
+        self.watchBuffers[key] = nil
+        self:ApplyWatchPayload(key, sender, tokens)
+
+        return
+    end
+    local now = GetTime()
+    local buf = self.watchBuffers[key]
+    if not buf or buf.serial ~= serial or buf.total ~= total or buf.expires < now then
+        buf = {serial = serial, total = total, parts = {}, expires = now + 30}
+        self.watchBuffers[key] = buf
+    end
+    buf.parts[index] = tokens
+    local received = 0
+    for pos = 1, total do
+        if buf.parts[pos] then received = received + 1 end
+    end
+    if received < total then return end
+    local merged = {}
+    for pos = 1, total do
+        for _, token in ipairs(buf.parts[pos]) do tinsert(merged, token) end
+    end
+    self.watchBuffers[key] = nil
+    self:ApplyWatchPayload(key, sender, merged)
+end
+
+function Groups:FormatMemberRoleIcons(member)
+    local Members, Specs = GuildHelper.Members, GuildHelper.Specs
+    if not member or not Members or not Specs then return "" end
+    local data = Members:GetData(member)
+    local spec = data and data.specs and data.specs[1]
+    if spec then return Specs:FormatIcons(spec) or "" end
+
+    return ""
+end
+
+function Groups:GetInterestByActivity()
+    local Members = GuildHelper.Members
+    local byActivity = {}
+    local now = GetTime()
+    for key, data in pairs(self.watchedBy) do
+        if now - (data.time or 0) > self.WATCHTTL then
+            self.watchedBy[key] = nil
+        else
+            local member = Members and Members:FindByName(data.name)
+            if member and member.online and not Members:IsSelf(member) then
+                local roleIcons = self:FormatMemberRoleIcons(member)
+                local displayName = member.short or member.name
+                for actKey, on in pairs(data.keys or {}) do
+                    if on then
+                        byActivity[actKey] = byActivity[actKey] or {}
+                        tinsert(byActivity[actKey], {
+                            member = member,
+                            name = displayName,
+                            level = member.level or 0,
+                            note = data.notes and data.notes[actKey] or nil,
+                            roleIcons = roleIcons
+                        })
+                    end
+                end
+            end
+        end
+    end
+    for _, list in pairs(byActivity) do
+        table.sort(list, function(a, b) return strlower(a.name or "") < strlower(b.name or "") end)
+    end
+
+    return byActivity
+end
+
+function Groups:GetInterestedMatches(raid, filterKeys)
+    local Members = GuildHelper.Members
+    local filterSet
+    if type(filterKeys) == "table" and #filterKeys > 0 then
+        filterSet = {}
+        for _, key in ipairs(filterKeys) do
+            if type(key) == "string" and key ~= "" then filterSet[key] = true end
+        end
+    end
+    local activities = self:GetModeActivities(raid and "R" or "L")
+    local matches = {}
+    local now = GetTime()
+    for key, data in pairs(self.watchedBy) do
+        if now - (data.time or 0) > self.WATCHTTL then
+            self.watchedBy[key] = nil
+        else
+            local member = Members and Members:FindByName(data.name)
+            if member and member.online and not Members:IsSelf(member) then
+                local matched = {}
+                for actKey, on in pairs(data.keys or {}) do
+                    if on then
+                        local isRaid = actKey:sub(1, 1) == "r"
+                        local ok = filterSet and filterSet[actKey] or (not filterSet and ((raid and isRaid) or (not raid and not isRaid)))
+                        if ok then
+                            local act = activities and activities.map and activities.map[actKey] or self:GetActivity(actKey)
+                            tinsert(matched, {
+                                key = actKey,
+                                label = act and (act.name or act.label) or actKey,
+                                note = data.notes and data.notes[actKey] or nil
+                            })
+                        end
+                    end
+                end
+                if #matched > 0 then
+                    table.sort(matched, function(a, b) return strlower(a.label or "") < strlower(b.label or "") end)
+                    tinsert(matches, {
+                        member = member,
+                        name = member.short or member.name,
+                        level = member.level or 0,
+                        roleIcons = self:FormatMemberRoleIcons(member),
+                        activities = matched
+                    })
+                end
+            end
+        end
+    end
+    table.sort(matches, function(a, b)
+        if #a.activities ~= #b.activities then return #a.activities > #b.activities end
+
+        return strlower(a.name or "") < strlower(b.name or "")
+    end)
+
+    return matches
+end
+
+function Groups:FillActivityInterestTooltip(tip, list)
+    local Members = GuildHelper.Members
+    tip:SetText(format("%s (%d)", GuildHelper:Trans("LID_GROUPINTERESTED"), #list), 0.35, 0.95, 0.55)
+    for _, item in ipairs(list) do
+        local nameText = Members:ClassColorText(item.member, Members:StatusName(item.member, item.name))
+        local levelText = item.level > 0 and (" |cffaaaaaa[" .. item.level .. "]|r") or ""
+        local noteText = item.note and (" — |cffffd966" .. item.note .. "|r") or ""
+        tip:AddLine((item.roleIcons or "") .. nameText .. levelText .. noteText, 1, 1, 1, true)
+    end
+end
+
+function Groups:PopulateActivityInterest(options)
+    if type(options) ~= "table" then return options end
+    local byActivity = self:GetInterestByActivity()
+    local any = false
+    for _, option in ipairs(options) do
+        if not option.header and option.value and byActivity[option.value] then
+            any = true
+            break
+        end
+    end
+    if not any then return options end
+    local out = {map = options.map, count = options.count, cards = options.cards}
+    for _, option in ipairs(options) do
+        local list = not option.header and option.value and byActivity[option.value]
+        if list and #list > 0 then
+            local copy = {}
+            for field, value in pairs(option) do copy[field] = value end
+            copy.count = #list
+            copy.tooltip = function(tip) self:FillActivityInterestTooltip(tip, list) end
+            tinsert(out, copy)
+        else
+            tinsert(out, option)
+        end
+    end
+
+    return out
 end
 
 function Groups:IsListingWatched(entry)
@@ -1028,7 +1431,7 @@ function Groups:GetActivityMenu(mode)
     local primary = keys[1] and activities.map[keys[1]]
     local full = #keys >= self.MAXACTIVITIES
     local sized = primary and self:GetPageForMode(mode) == "raids"
-    if not full and not sized then return activities, selected end
+    if not full and not sized then return self:PopulateActivityInterest(activities), selected end
     local options = {map = activities.map, count = activities.count, cards = activities.cards}
     for _, option in ipairs(activities) do
         if option.header or selected[option.value] or (not full and option.size == primary.size) then
@@ -1044,7 +1447,7 @@ function Groups:GetActivityMenu(mode)
         end
     end
 
-    return options, selected
+    return self:PopulateActivityInterest(options), selected
 end
 
 function Groups:ToggleDraftActivity(mode, value)
@@ -2957,6 +3360,7 @@ function Groups:SetMode(mode)
     self.detailOpen = nil
     if mode ~= "T" and GuildHelper.RaidLoot then GuildHelper.RaidLoot.returnToRaid = nil end
     if GuildHelper.Members.menu then GuildHelper.Members.menu:Hide() end
+    self:HideWatchPanel()
     if mode == "H" and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Request() end
     self:SyncNote()
     self:Refresh()
@@ -3042,6 +3446,8 @@ function Groups:LayoutPage()
     if not full then self.detailOpen = nil end
     local showShared = self.mode == "Q" and not full and self.sharedCard ~= nil
     if self.sharedCard then self.sharedCard:SetShown(showShared) end
+    local showInterest = not full and not self:IsOutdoor(self.mode) and self.interestCard ~= nil and self.interestCard:IsShown()
+    if self.interestCard and not showInterest then self.interestCard:Hide() end
     self.form:SetShown(not full)
     self.list:SetShown(not full)
     self.detail:SetShown(not split or full)
@@ -3056,7 +3462,14 @@ function Groups:LayoutPage()
     elseif split then
         self.form:SetPoint("TOPLEFT", body, "TOPLEFT", 0, 0)
         self.form:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, 0)
-        self.list:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -12)
+        if showInterest then
+            self.interestCard:ClearAllPoints()
+            self.interestCard:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -10)
+            self.interestCard:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, 0)
+            self.list:SetPoint("TOPLEFT", self.interestCard, "BOTTOMLEFT", 0, -10)
+        else
+            self.list:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -12)
+        end
         self.list:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, bottom)
     else
         self.detail:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, 0)
@@ -3069,6 +3482,11 @@ function Groups:LayoutPage()
             self.sharedCard:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -10)
             self.sharedCard:SetPoint("TOPRIGHT", self.detail, "TOPLEFT", -12, 0)
             self.list:SetPoint("TOPLEFT", self.sharedCard, "BOTTOMLEFT", 0, -10)
+        elseif showInterest then
+            self.interestCard:ClearAllPoints()
+            self.interestCard:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -10)
+            self.interestCard:SetPoint("TOPRIGHT", self.detail, "TOPLEFT", -12, 0)
+            self.list:SetPoint("TOPLEFT", self.interestCard, "BOTTOMLEFT", 0, -10)
         else
             self.list:SetPoint("TOPLEFT", self.form, "BOTTOMLEFT", 0, -12)
         end
@@ -3778,15 +4196,8 @@ function Groups:Build(content)
     end
     self.watchPill = Members:CreatePill(content, "")
     self.watchPill:SetPoint("TOPRIGHT", content, "TOPRIGHT", -Window.MARGIN - 42, -26)
-    self.watchPill:SetScript("OnClick", function(button)
-        local raid = self:GetPageForMode(self.mode) == "raids"
-        local options = self:GetModeActivities(raid and "R" or "L")
-        Members:OpenMenu(button, options, self:GetWatchMap(), function(value)
-            self:ToggleWatch(value)
-            self:RefreshForm()
-
-            return options, self:GetWatchMap()
-        end, nil, true)
+    self.watchPill:SetScript("OnClick", function()
+        self:ToggleWatchPanel()
     end)
     self.watchPill:HookScript("OnEnter", function(sel)
         GameTooltip:SetOwner(sel, "ANCHOR_TOP")
@@ -3821,6 +4232,11 @@ function Groups:Build(content)
     self.sharedCard:Hide()
     self.sharedEmpty = self:Text(self.sharedCard, "LID_GROUPSHAREDNONE", 14, -38)
     self.sharedRows = {}
+    self.interestCard = Dashboard:CreateList(Dashboard:CreateCard(body, "LID_GROUPINTERESTED"))
+    self.interestCard.scrollPage = function(delta) self:ScrollPage(delta) end
+    GuildHelper.Feedback:AddThumb(self.interestCard.scroll, -4)
+    self.interestCard:Hide()
+    self.interestRows = {}
     self.list = Dashboard:CreateList(Dashboard:CreateCard(body, "LID_GROUPLIST"))
     self.list.scrollPage = function(delta) self:ScrollPage(delta) end
     self.requests.scrollPage = self.list.scrollPage
@@ -3854,6 +4270,7 @@ function Groups:Build(content)
         end
 
         if Members.menu then Members.menu:Hide() end
+        self:HideWatchPanel()
     end
 
     self:SyncNote()
@@ -4567,10 +4984,300 @@ function Groups:RefreshSharedQuests()
     self.sharedCard:SetHeight(limit == 0 and 66 or (40 + limit * 24))
 end
 
+function Groups:HideWatchPanel()
+    if self.watchPanel then self.watchPanel:Hide() end
+end
+
+function Groups:BuildWatchPanel()
+    local Theme, Members, Window = GuildHelper.Theme, GuildHelper.Members, GuildHelper.Window
+    local panel = CreateFrame("Frame", nil, Window.frame)
+    panel:SetFrameStrata("DIALOG")
+    panel:SetFrameLevel(Window.frame:GetFrameLevel() + 20)
+    panel:SetClampedToScreen(true)
+    panel:EnableMouse(true)
+    panel:SetWidth(440)
+    panel.ghNoInside = true
+    Theme:Panel(panel, "card", "border", 8)
+    panel.title = Theme:Text(panel, 13.5, "text")
+    panel.title:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -12)
+    Theme:SetTrans(panel.title, "LID_GROUPWATCHPANELTITLE")
+    panel.close = Members:CreatePill(panel, "×")
+    panel.close:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -7)
+    panel.close:SetScript("OnClick", function() panel:Hide() end)
+    panel.hint = Theme:Text(panel, 11, "muted")
+    panel.hint:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -34)
+    panel.hint:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -14, -34)
+    panel.hint:SetJustifyH("LEFT")
+    panel.hint:SetWordWrap(true)
+    Theme:SetTrans(panel.hint, "LID_GROUPWATCHPANELHINT")
+    panel.choose = Members:CreateButton(panel, "LID_GROUPWATCHCHOOSE", true)
+    panel.choose:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -72)
+    panel.choose:SetSize(190, 26)
+    panel.choose:SetScript("OnClick", function(button)
+        local raid = self:GetPageForMode(self.mode) == "raids"
+        local options = self:GetModeActivities(raid and "R" or "L")
+        Members:OpenMenu(button, self:PopulateActivityInterest(options), self:GetWatchMap(), function(value)
+            self:ToggleWatch(value)
+            self:RefreshWatchPanel()
+            self:RefreshForm()
+
+            return self:PopulateActivityInterest(options), self:GetWatchMap()
+        end, nil, true, not raid and self:GetLevelToggle("L") or nil)
+    end)
+    panel.clear = Members:CreatePill(panel, GuildHelper:Trans("LID_GROUPWATCHCLEAR"))
+    panel.clear:SetPoint("RIGHT", panel, "RIGHT", -14, 0)
+    panel.clear:SetPoint("TOP", panel.choose, "TOP", 0, -1)
+    panel.clear:SetScript("OnClick", function()
+        if Members.menu and Members.menu.anchor == panel.choose then Members.menu:Hide() end
+        local raid = self:GetPageForMode(self.mode) == "raids"
+        if self:ClearWatched(raid) then
+            self:RefreshWatchPanel()
+            self:RefreshForm()
+        end
+    end)
+    local scroll = CreateFrame("ScrollFrame", nil, panel)
+    scroll:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -108)
+    scroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -10, 10)
+    local body = CreateFrame("Frame", nil, scroll)
+    body:SetSize(412, 1)
+    scroll:SetScrollChild(body)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", function(sel, delta)
+        local nextScroll = min(max(sel:GetVerticalScroll() - delta * 36, 0), sel:GetVerticalScrollRange())
+        sel:SetVerticalScroll(nextScroll)
+    end)
+    scroll:SetScript("OnSizeChanged", function(sel, width) body:SetWidth(max(1, width or sel:GetWidth())) end)
+    scroll:SetScript("OnScrollRangeChanged", function(sel) sel:SetVerticalScroll(min(sel:GetVerticalScroll(), sel:GetVerticalScrollRange())) end)
+    GuildHelper.Feedback:AddThumb(scroll, -2)
+    panel.scroll = scroll
+    panel.body = body
+    panel.rows = {}
+    panel.empty = Theme:Text(panel, 12, "muted")
+    panel.empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -114)
+    panel.empty:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -16, -114)
+    panel.empty:SetJustifyH("LEFT")
+    panel.empty:SetWordWrap(true)
+    Theme:SetTrans(panel.empty, "LID_GROUPWATCHEMPTY")
+    panel:SetScript("OnHide", function()
+        if Members.menu and Members.menu.anchor == panel.choose then Members.menu:Hide() end
+    end)
+    panel:Hide()
+    self.watchPanel = panel
+
+    return panel
+end
+
+function Groups:ToggleWatchPanel()
+    local panel = self.watchPanel or self:BuildWatchPanel()
+    if panel:IsShown() then
+        panel:Hide()
+
+        return
+    end
+    if GuildHelper.Members and GuildHelper.Members.menu then GuildHelper.Members.menu:Hide() end
+    panel:ClearAllPoints()
+    panel:SetPoint("TOPRIGHT", self.watchPill, "BOTTOMRIGHT", 0, -6)
+    self:RefreshWatchPanel()
+    panel:Show()
+end
+
+function Groups:RefreshWatchPanel()
+    local panel = self.watchPanel
+    if not panel then return end
+    local Theme, Members = GuildHelper.Theme, GuildHelper.Members
+    local raid = self:GetPageForMode(self.mode) == "raids"
+    Theme:SetTrans(panel.choose.text, raid and "LID_GROUPWATCHCHOOSERAID" or "LID_GROUPWATCHCHOOSE")
+    local list = self:GetOwnWatchedList(raid)
+    panel.clear:SetShown(#list > 0)
+    panel.empty:SetShown(#list == 0)
+    local rowHeight = 54
+    for index, item in ipairs(list) do
+        local row = panel.rows[index]
+        if not row then
+            row = CreateFrame("Frame", nil, panel.body)
+            row:SetHeight(rowHeight - 4)
+            row.bg = Theme:Round(row, "panel", 6)
+            row.label = Theme:Text(row, 12.5, "text")
+            row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 8, -5)
+            row.label:SetJustifyH("LEFT")
+            row.label:SetWordWrap(false)
+            row.remove = Members:CreatePill(row, "×")
+            row.remove:SetHeight(20)
+            row.remove:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, -3)
+            row.label:SetPoint("RIGHT", row.remove, "LEFT", -6, 0)
+            row.noteBox = self:CreateBox(row, self.WATCHNOTELIMIT)
+            row.noteBox:SetHeight(22)
+            row.noteBox:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 4)
+            row.noteBox:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -6, 4)
+            row.notePlaceholder = Theme:Text(row.noteBox, 11.5, "muted")
+            row.notePlaceholder:SetPoint("LEFT", row.noteBox, "LEFT", Theme:IsNative() and 2 or 8, 0)
+            row.notePlaceholder:SetPoint("RIGHT", row.noteBox, "RIGHT", -6, 0)
+            row.notePlaceholder:SetJustifyH("LEFT")
+            row.notePlaceholder:SetWordWrap(false)
+            Theme:SetTrans(row.notePlaceholder, "LID_GROUPWATCHNOTE")
+            row.noteBox:SetScript("OnTextChanged", function(box, userInput)
+                local text = box:GetText() or ""
+                row.notePlaceholder:SetShown(text == "")
+                if userInput and row.key then self:SetWatchNote(row.key, text) end
+            end)
+            row.noteBox:HookScript("OnEditFocusLost", function(box)
+                if row.key then self:SetWatchNote(row.key, box:GetText() or "") end
+            end)
+            panel.rows[index] = row
+        end
+        local changedKey = row.key ~= item.key
+        row.key = item.key
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", panel.body, "TOPLEFT", 2, -(index - 1) * rowHeight)
+        row:SetPoint("TOPRIGHT", panel.body, "TOPRIGHT", -4, -(index - 1) * rowHeight)
+        local text = item.info ~= "" and (item.label .. "  |cff999999(" .. item.info .. ")|r") or item.label
+        row.label:SetText(text)
+        row.remove:SetScript("OnClick", function()
+            self:ToggleWatch(item.key)
+            self:RefreshWatchPanel()
+            self:RefreshForm()
+        end)
+        if changedKey or not row.noteBox:HasFocus() then
+            row.noteBox:SetText(item.note or "")
+            row.notePlaceholder:SetShown((item.note or "") == "")
+        end
+        row:Show()
+    end
+    for index = #list + 1, #panel.rows do panel.rows[index]:Hide() end
+    panel.body:SetHeight(max(1, #list * rowHeight))
+    local visibleRows = min(#list, 5)
+    panel:SetHeight(118 + (visibleRows == 0 and 42 or (visibleRows * rowHeight + 6)))
+end
+
+function Groups:RefreshInterested()
+    if not self.interestCard then return false end
+    if self:IsHistoryMode() or self:IsLootMode() or self:IsOutdoor(self.mode) or self:IsDetailFull() then
+        self.interestCard:Hide()
+
+        return false
+    end
+    local Members, Theme = GuildHelper.Members, GuildHelper.Theme
+    local raid = self:GetPageForMode(self.mode) == "raids"
+    local draft = self.draft[self.mode]
+    local filterKeys = draft and draft.activity and self:GetDraftActivities(self.mode) or nil
+    local matches = self:GetInterestedMatches(raid, filterKeys)
+    if #matches == 0 then
+        self.interestCard:Hide()
+
+        return false
+    end
+    local baseTitle = GuildHelper:Trans("LID_GROUPINTERESTED")
+    if filterKeys then
+        local actLabel = self:GetDraftActivityLabel(self.mode) or ""
+        self.interestCard.title:SetText(strupper(format("%s: %s (%d)", baseTitle, actLabel, #matches)))
+    else
+        self.interestCard.title:SetText(strupper(format("%s (%d)", baseTitle, #matches)))
+    end
+    local rowHeight = 26
+    for index, m in ipairs(matches) do
+        local row = self.interestRows[index]
+        if not row then
+            row = CreateFrame("Button", nil, self.interestCard.body)
+            row:SetHeight(rowHeight - 2)
+            row.bg = Theme:Round(row, "rowHover", 5)
+            row.bg:SetShown(false)
+            row.text = self:Text(row, nil, 0, 0, 12, "text")
+            row.text:ClearAllPoints()
+            row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
+            row.text:SetWordWrap(false)
+            row.invite = Members:CreatePill(row, GuildHelper:Trans("LID_INVITE"))
+            row.invite:SetHeight(22)
+            row.invite:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+            row.whisper = Members:CreatePill(row, GuildHelper:Trans("LID_WHISPER"))
+            row.whisper:SetHeight(22)
+            row.whisper:SetPoint("RIGHT", row.invite, "LEFT", -6, 0)
+            row.text:SetPoint("RIGHT", row.whisper, "LEFT", -8, 0)
+            row:SetScript("OnEnter", function(sel)
+                sel.bg:SetShown(true)
+                local match = sel.match
+                if not match then return end
+                GameTooltip:SetOwner(sel, "ANCHOR_RIGHT")
+                local nameLine = (match.roleIcons or "") .. Members:ClassColorText(match.member, Members:StatusName(match.member, match.name))
+                if match.level > 0 then nameLine = nameLine .. " |cffaaaaaa[" .. match.level .. "]|r" end
+                GameTooltip:SetText(nameLine, 1, 1, 1)
+                if match.member.zone and match.member.zone ~= "" then
+                    GameTooltip:AddLine(match.member.zone, 0.7, 0.7, 0.7)
+                end
+                for _, act in ipairs(match.activities) do
+                    local line = act.note and (act.label .. " — |cffffd966" .. act.note .. "|r") or act.label
+                    GameTooltip:AddLine(line, 0.9, 0.9, 0.9, true)
+                end
+                if not sel.filtered then
+                    GameTooltip:AddLine(GuildHelper:Trans("LID_GROUPINTERESTEDCLICK"), 0.55, 0.85, 1, true)
+                end
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function(sel)
+                sel.bg:SetShown(false)
+                GameTooltip:Hide()
+            end)
+            row:SetScript("OnClick", function(sel)
+                if sel.filtered or not sel.match or not sel.match.activities[1] then return end
+                local pickKey = sel.match.activities[1].key
+                local activeDraft = self.draft[self.mode]
+                if not activeDraft then return end
+                activeDraft.activity = nil
+                activeDraft.activities = {}
+                self:ToggleDraftActivity(self.mode, pickKey)
+                self:Refresh()
+            end)
+            self.interestRows[index] = row
+        end
+        row.match = m
+        row.filtered = filterKeys ~= nil
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", self.interestCard.body, "TOPLEFT", 0, -(index - 1) * rowHeight)
+        row:SetPoint("TOPRIGHT", self.interestCard.body, "TOPRIGHT", 0, -(index - 1) * rowHeight)
+        local levelTag = m.level > 0 and self:LevelTag(m.level, m.member) or ""
+        local nameText = (m.roleIcons or "") .. levelTag .. Members:ClassColorText(m.member, Members:StatusName(m.member, m.name))
+        local parts = {}
+        local noteParts = {}
+        for _, act in ipairs(m.activities) do
+            tinsert(parts, act.label)
+            if act.note then tinsert(noteParts, (#m.activities > 1 and not filterKeys) and (act.label .. ": " .. act.note) or act.note) end
+        end
+        local detail = ""
+        if not filterKeys or #m.activities > 1 then
+            detail = " · " .. table.concat(parts, ", ")
+        end
+        if #noteParts > 0 then
+            detail = detail .. " — |cffffd966" .. table.concat(noteParts, " | ") .. "|r"
+        end
+        row.text:SetText(nameText .. detail)
+        row.invite:SetScript("OnClick", function() Members:InviteName(m.member.name) end)
+        row.whisper:SetScript("OnClick", function() Members:Whisper(m.member) end)
+        row:Show()
+    end
+    for index = #matches + 1, #self.interestRows do self.interestRows[index]:Hide() end
+    self.interestCard.body:SetHeight(max(1, #matches * rowHeight))
+    self.interestCard:SetHeight(42 + min(#matches, 4) * rowHeight)
+    self.interestCard:Show()
+
+    return true
+end
+
 function Groups:Refresh(fromTick)
     if self.content and self.content:IsVisible() and self.list then
+        if not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(self.mode) then
+            self:RequestWatches()
+            self:RefreshInterested()
+        elseif self.interestCard then
+            self.interestCard:Hide()
+        end
         self:LayoutPage()
         self:RefreshForm()
+        if self.watchPanel and self.watchPanel:IsShown() then
+            if self:IsHistoryMode() or self:IsLootMode() or self:IsOutdoor(self.mode) then
+                self.watchPanel:Hide()
+            elseif not fromTick then
+                self:RefreshWatchPanel()
+            end
+        end
         if self:IsHistoryMode() then
             if not fromTick and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Refresh() end
         elseif self:IsLootMode() then
@@ -4615,7 +5322,10 @@ end
 
 GuildHelper.Window:SetPageBuilder("groups", function(content) Groups:AttachPage(content, "groups") end)
 GuildHelper.Window:SetPageBuilder("raids", function(content) Groups:AttachPage(content, "raids") end)
-GuildHelper.Window:OnRebuild(function() Groups.content = nil end)
+GuildHelper.Window:OnRebuild(function()
+    Groups.content = nil
+    Groups.watchPanel = nil
+end)
 GuildHelper.Theme:OnRefresh(function() Groups:Refresh() end)
 Groups.events = CreateFrame("Frame")
 Groups.events:RegisterEvent("PLAYER_LOGIN")

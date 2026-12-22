@@ -722,7 +722,7 @@ function Sync:DropTarget(prefix, target)
     return dropped
 end
 
-Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", RL = "raidloot", HC = "hardcore", PL = "polls", SQ = "groups", BR = "bridge", GR = "bridge", GS = "bridge", GSL = "bridge", GSC = "bridge", F = "groups"}
+Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", RL = "raidloot", HC = "hardcore", PL = "polls", SQ = "groups", GW = "groups", BR = "bridge", GR = "bridge", GS = "bridge", GSL = "bridge", GSC = "bridge", F = "groups"}
 Sync.CATEGORYKINDS = {I = "info", S = "specs", T = "specs", M = "specs", A = "account", R = "avatar", V = "version", L = "layer", H = "history", P = "recipes", Q = "query", O = "orders"}
 function Sync:GetCategory(prefix, message)
     local map = GuildHelper.GuildMap
@@ -849,6 +849,8 @@ function Sync:GetSubType(category, prefix, message)
         if message == "F~Q" then return "F~Q", true end
         if message == "SQ~Q" then return "SQ~Q", true end
         if strsub(message, 1, 3) == "SQ~" then return "SQ~data", false end
+        if message == "GW~Q" then return "GW~Q", true end
+        if strsub(message, 1, 3) == "GW~" then return "GW~data", false end
         local sub = message:match("^F~([A-Z]+)")
 
         return sub and ("F~" .. sub) or "F~other", false
@@ -1289,6 +1291,11 @@ function Sync:OnMessage(message, channel, sender)
     end
     if strsub(message, 1, 3) == "SQ~" and GuildHelper.Groups then
         GuildHelper.Groups:OnSharedQuests(message, sender)
+
+        return
+    end
+    if strsub(message, 1, 3) == "GW~" and GuildHelper.Groups then
+        GuildHelper.Groups:OnWatchMessage(message, sender)
 
         return
     end

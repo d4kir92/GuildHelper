@@ -1095,7 +1095,8 @@ function Members:ApplyMenuLayout()
     for _, option in ipairs(options) do
         menu.measure:SetText(options.cards and not option.header and (option.name or option.label) or option.label)
         local extra = options.cards and 24 or (option.texture and 126 or 36)
-        width = max(width, menu.measure:GetStringWidth() * scale + extra + ((option.count or menu.multi) and 30 or 0))
+        local badgeExtra = ((option.count or 0) > 0 and menu.multi) and 56 or (((option.count or 0) > 0 or menu.multi) and 30 or 0)
+        width = max(width, menu.measure:GetStringWidth() * scale + extra + badgeExtra)
     end
 
     width = min(width, large and 400 or 420)
@@ -1399,6 +1400,9 @@ function Members:OpenMenu(anchor, options, current, onSelect, atCursor, searchab
         end
     end
     self:RenderMenu()
+    if anchor and anchor.GetFrameLevel and menu.SetFrameLevel then
+        menu:SetFrameLevel(max(menu:GetFrameLevel(), anchor:GetFrameLevel() + 10))
+    end
     menu:Show()
     if searchable then menu.search:SetFocus() end
 end
@@ -1423,10 +1427,20 @@ function Members:RenderMenu()
                 if sel.header then return end
                 if sel.card and not sel.selected then Theme:SetKey(sel.bg, "muted") end
                 sel.bg:SetShown(true)
+                if sel.tooltip then
+                    GameTooltip:SetOwner(sel, "ANCHOR_RIGHT")
+                    if type(sel.tooltip) == "function" then
+                        sel.tooltip(GameTooltip)
+                    else
+                        GameTooltip:SetText(sel.tooltip, 1, 1, 1, 1, true)
+                    end
+                    GameTooltip:Show()
+                end
             end)
             button:SetScript("OnLeave", function(sel)
                 if sel.card and not sel.selected then Theme:SetKey(sel.bg, "border") end
                 sel.bg:SetShown(sel.selected or sel.card)
+                if sel.tooltip then GameTooltip:Hide() end
             end)
             button:SetScript("OnClick", function(sel)
                 if sel.header then return end
@@ -1463,14 +1477,15 @@ function Members:RenderMenu()
         button.text:SetMaxLines(menu.options.cards and 2 or 1)
         button.text:SetPoint("LEFT", button, "LEFT", option.texture and 100 or 10, 0)
         button.header = option.header == true
+        button.tooltip = not button.header and option.tooltip or nil
         button:SetEnabled(not option.disabled)
         button.value = option.value
         button.text:SetText(option.label)
+        local checkable = menu.multi and not button.header
         local counted = (option.count or 0) > 0
         if counted and not button.countBadge then
             button.countBadge = Theme:Icon(button, "circle", 18, "online")
             button.countBadge:SetDrawLayer("ARTWORK", 3)
-            button.countBadge:SetPoint("RIGHT", button, "RIGHT", -6, 0)
             button.countText = Theme:Text(button, 11, "window")
             button.countText:SetPoint("CENTER", button.countBadge, "CENTER")
         end
@@ -1480,14 +1495,20 @@ function Members:RenderMenu()
             if counted then
                 button.countText:SetText(tostring(option.count))
                 button.countBadge:SetSize(max(18, ceil(button.countText:GetStringWidth()) + 8), 18)
+                button.countBadge:ClearAllPoints()
+                if checkable then
+                    button.countBadge:SetPoint("RIGHT", button.box, "LEFT", -6, 0)
+                else
+                    button.countBadge:SetPoint("RIGHT", button, "RIGHT", -6, 0)
+                end
             end
         end
-        local checkable = menu.multi and not button.header
         button.box:SetShown(checkable)
         button.box:SetChecked(checkable and self:IsMenuSelected(option.value))
-        button.text:SetPoint("RIGHT", button, "RIGHT", (counted or checkable) and -32 or -4, 0)
+        local rightInset = (counted and checkable) and -58 or ((counted or checkable) and -32 or -4)
+        button.text:SetPoint("RIGHT", button, "RIGHT", rightInset, 0)
         if button.card then
-            self:RenderMenuCard(button, option, (counted or checkable) and -32 or -8)
+            self:RenderMenuCard(button, option, (counted and checkable) and -58 or ((counted or checkable) and -32 or -8))
         end
         if option.color then
             button.text:SetTextColor(option.color.r, option.color.g, option.color.b)
