@@ -258,6 +258,8 @@ GuildHelper:AddTrans("esMX", "LID_GROUPWATCHEMPTY", "Aún no hay calabozos ni ba
 GuildHelper:AddTrans("esMX", "LID_GROUPWATCHNOTE", "Nota (opcional, ej. jefe, objeto, misión)")
 GuildHelper:AddTrans("esMX", "LID_GROUPWATCHPANELHINT", "Visible para los miembros de la hermandad conectados al crear un grupo (sin chat de hermandad). También recibirás un aviso cuando empiece un grupo.")
 GuildHelper:AddTrans("esMX", "LID_GROUPWATCHPANELTITLE", "Quiero ir y avisos")
+GuildHelper:AddTrans("esMX", "LID_GROUPWATCHROLES", "Roles")
+GuildHelper:AddTrans("esMX", "LID_GROUPWATCHROLESTIP", "Elige uno o más roles que quieras jugar (ninguno = automático según tu especialización principal).")
 GuildHelper:AddTrans("esMX", "LID_GROUPWATCHTIP", "Marca calabozos o bandas a los que quieras ir (con una nota opcional). Los miembros conectados verán tu interés al crear un grupo (sin chat de hermandad) y recibirás un aviso cuando se publique uno.")
 GuildHelper:AddTrans("esMX", "LID_GROUPWATCHTITLE", "Grupo de calabozo vigilado")
 GuildHelper:AddTrans("esMX", "LID_GROUPWITHDRAW", "Retirarse")

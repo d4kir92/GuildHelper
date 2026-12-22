@@ -308,6 +308,25 @@ function Groups:GetWatchNotes()
     return GHTABPC.GROUPWATCHNOTES
 end
 
+function Groups:GetWatchRoles()
+    GHTABPC = GHTABPC or {}
+    GHTABPC.GROUPWATCHROLES = GHTABPC.GROUPWATCHROLES or {}
+
+    return GHTABPC.GROUPWATCHROLES
+end
+
+function Groups:ToggleWatchRole(role)
+    if not GuildHelper.Specs or not GuildHelper.Specs:GetRole(role) then return false end
+    local roles = self:GetWatchRoles()
+    roles[role] = not roles[role] and true or nil
+    if next(self:GetWatchMap()) ~= nil then
+        self:TouchOwnWatch()
+        self:ScheduleWatchBroadcast()
+    end
+
+    return true
+end
+
 function Groups:IsValidWatchKey(key)
     if type(key) ~= "string" or key == "" or #key > 24 then return false end
 
@@ -527,7 +546,10 @@ function Groups:BuildWatchRecords()
         tinsert(sigParts, note ~= "" and (key .. "=" .. note) or key)
     end
 
-    return records, table.concat(sigParts, "\n")
+    local roleCodes = self:EncodeOptionalRoles(self:GetWatchRoles())
+    if roleCodes ~= "" then tinsert(sigParts, 1, "R=" .. roleCodes) end
+
+    return records, table.concat(sigParts, "\n"), roleCodes
 end
 
 function Groups:ScheduleWatchBroadcast()
@@ -541,7 +563,7 @@ end
 function Groups:BroadcastWatches(force)
     if not self:CheckGuild() then return end
     local now = GetTime()
-    local records, sig = self:BuildWatchRecords()
+    local records, sig, roleCodes = self:BuildWatchRecords()
     if #records == 0 then
         if self.watchSentNonEmpty or self.watchNeedsClear then
             self.watchSentNonEmpty = nil
@@ -555,7 +577,7 @@ function Groups:BroadcastWatches(force)
     end
     if not force and self.lastWatchSend and now - self.lastWatchSend < self.WATCHANSWERCOOLDOWN and sig == self.lastWatchSig then return end
     self.watchSerial = (self.watchSerial or 0) + 1
-    local chunks, payload = {}, ""
+    local chunks, payload = {}, roleCodes ~= "" and ("~R=" .. roleCodes) or ""
     for _, rec in ipairs(records) do
         local token = "~" .. (rec.note ~= "" and (rec.key .. "=" .. rec.note) or rec.key)
         if #payload > 0 and #payload + #token > 216 then
@@ -587,23 +609,24 @@ function Groups:RequestWatches()
 end
 
 function Groups:ApplyWatchPayload(key, sender, tokens)
-    local keys, notes, count = {}, {}, 0
+    local keys, notes, roles, count = {}, {}, nil, 0
     for _, token in ipairs(tokens) do
-        if type(token) == "string" and token ~= "" then
+        if type(token) == "string" and token:sub(1, 2) == "R=" then
+            local decoded, ok = self:DecodeOptionalRoles(token:sub(3))
+            if ok then roles = decoded end
+        elseif type(token) == "string" and token ~= "" then
             local actKey, note = token:match("^([^=]+)=(.*)$")
             if not actKey then actKey, note = token, nil end
             if self:IsValidWatchKey(actKey) and (keys[actKey] or count < self.WATCHMAX) then
                 if not keys[actKey] then count = count + 1 end
                 keys[actKey] = true
-                if note and note ~= "" then
-                    local cleaned = self:CleanText(note, self.WATCHNOTELIMIT)
-                    if cleaned ~= "" then notes[actKey] = cleaned end
-                end
+                local cleaned = note and note ~= "" and self:CleanText(note, self.WATCHNOTELIMIT) or ""
+                if cleaned ~= "" then notes[actKey] = cleaned end
             end
         end
     end
     if count == 0 then return end
-    self.watchedBy[key] = {name = sender, keys = keys, notes = notes, time = GetTime()}
+    self.watchedBy[key] = {name = sender, keys = keys, notes = notes, roles = roles, time = GetTime()}
     if self.content and self.content:IsVisible() and not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(self.mode) then
         self:Refresh()
     end
@@ -682,6 +705,21 @@ function Groups:FormatMemberRoleIcons(member)
     return ""
 end
 
+function Groups:FormatWatchRoleIcons(member, roles)
+    local Specs = GuildHelper.Specs
+    if Specs and type(roles) == "table" then
+        local icons = {}
+        for _, role in ipairs(Specs.ROLES) do
+            if roles[role.value] then
+                tinsert(icons, Specs:GetIconString(Specs.ROLEICONS, role.coords))
+            end
+        end
+        if #icons > 0 then return table.concat(icons) end
+    end
+
+    return self:FormatMemberRoleIcons(member)
+end
+
 function Groups:GetOwnWatchEntry()
     local map = self:GetWatchMap()
     if next(map) == nil then return nil end
@@ -702,8 +740,9 @@ function Groups:GetOwnWatchEntry()
             zone = ownZone
         }
     end
+    local ownRoles = self:GetWatchRoles()
+    local roleIcons = self:FormatWatchRoleIcons(member, ownRoles)
     local ownSpecs = GuildHelper.Specs and GuildHelper.Specs:GetOwn()
-    local roleIcons = self:FormatMemberRoleIcons(member)
     if roleIcons == "" and ownSpecs and ownSpecs[1] then
         roleIcons = GuildHelper.Specs:FormatIcons(ownSpecs[1]) or ""
     end
@@ -713,6 +752,7 @@ function Groups:GetOwnWatchEntry()
         name = member.short or member.name,
         level = member.level or (UnitLevel and UnitLevel("player")) or 0,
         roleIcons = roleIcons,
+        roles = ownRoles,
         keys = map,
         notes = self:GetWatchNotes(),
         isSelf = true
@@ -750,7 +790,7 @@ function Groups:GetInterestByActivity()
                 if now - data.offlineSince > self.WATCHOFFLINEGRACE then self.watchedBy[key] = nil end
             elseif member and member.online and not Members:IsSelf(member) then
                 data.offlineSince = nil
-                local roleIcons = self:FormatMemberRoleIcons(member)
+                local roleIcons = self:FormatWatchRoleIcons(member, data.roles)
                 local displayName = member.short or member.name
                 for actKey, on in pairs(data.keys or {}) do
                     if on then
@@ -829,7 +869,7 @@ function Groups:GetInterestedMatches(raid, filterKeys)
                 if now - data.offlineSince > self.WATCHOFFLINEGRACE then self.watchedBy[key] = nil end
             elseif member and member.online and not Members:IsSelf(member) then
                 data.offlineSince = nil
-                appendMatches(member, member.short or member.name, member.level or 0, self:FormatMemberRoleIcons(member), data.keys, data.notes, false)
+                appendMatches(member, member.short or member.name, member.level or 0, self:FormatWatchRoleIcons(member, data.roles), data.keys, data.notes, false)
             end
         end
     end
@@ -5170,6 +5210,32 @@ function Groups:HideWatchPanel()
     if self.watchPanel then self.watchPanel:Hide() end
 end
 
+function Groups:CreateCloseIcon(parent, size, iconSize)
+    local Theme, Members = GuildHelper.Theme, GuildHelper.Members
+    if Theme:IsNative() then
+        local native = Members:CreateNativeButton(parent, size)
+        native:SetSize(size, size)
+        native.text:SetText("×")
+
+        return native
+    end
+    local button = CreateFrame("Button", nil, parent)
+    button:SetSize(size, size)
+    button.bg = Theme:Panel(button, "control", "border", size <= 22 and 5 or 6)
+    button.icon = Theme:Icon(button, "close", iconSize or 9, "muted")
+    button.icon:SetPoint("CENTER", button, "CENTER", 0, 0)
+    button:SetScript("OnEnter", function(sel)
+        Theme:SetKey(sel.bg, "hover")
+        Theme:SetKey(sel.icon, "text")
+    end)
+    button:SetScript("OnLeave", function(sel)
+        Theme:SetKey(sel.bg, "control")
+        Theme:SetKey(sel.icon, "muted")
+    end)
+
+    return button
+end
+
 function Groups:BuildWatchPanel()
     local Theme, Members, Window = GuildHelper.Theme, GuildHelper.Members, GuildHelper.Window
     local panel = CreateFrame("Frame", nil, Window.frame)
@@ -5183,18 +5249,18 @@ function Groups:BuildWatchPanel()
     panel.title = Theme:Text(panel, 13.5, "text")
     panel.title:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -12)
     Theme:SetTrans(panel.title, "LID_GROUPWATCHPANELTITLE")
-    panel.close = Members:CreatePill(panel, "×")
-    panel.close:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -8, -7)
+    panel.close = self:CreateCloseIcon(panel, 26, 9)
+    panel.close:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -10, -8)
     panel.close:SetScript("OnClick", function() panel:Hide() end)
     panel.hint = Theme:Text(panel, 11, "muted")
-    panel.hint:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -34)
-    panel.hint:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -14, -34)
+    panel.hint:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -36)
+    panel.hint:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -42, -36)
     panel.hint:SetJustifyH("LEFT")
     panel.hint:SetWordWrap(true)
     Theme:SetTrans(panel.hint, "LID_GROUPWATCHPANELHINT")
     panel.choose = Members:CreateButton(panel, "LID_GROUPWATCHCHOOSE", true)
-    panel.choose:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -72)
-    panel.choose:SetSize(190, 26)
+    panel.choose:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -74)
+    panel.choose:SetSize(190, 28)
     panel.choose:SetScript("OnClick", function(button)
         local raid = self:GetPageForMode(self.mode) == "raids"
         local options = self:GetModeActivities(raid and "R" or "L")
@@ -5208,9 +5274,9 @@ function Groups:BuildWatchPanel()
             return self:PopulateActivityInterest(options), self:GetWatchMap()
         end, nil, true, not raid and self:GetLevelToggle("L") or nil)
     end)
-    panel.clear = Members:CreatePill(panel, GuildHelper:Trans("LID_GROUPWATCHCLEAR"))
-    panel.clear:SetPoint("RIGHT", panel, "RIGHT", -14, 0)
-    panel.clear:SetPoint("TOP", panel.choose, "TOP", 0, -1)
+    panel.clear = Members:CreateButton(panel, "LID_GROUPWATCHCLEAR")
+    panel.clear:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -14, -74)
+    panel.clear:SetSize(124, 28)
     panel.clear:SetScript("OnClick", function()
         if Members.menu and Members.menu.anchor == panel.choose then Members.menu:Hide() end
         local raid = self:GetPageForMode(self.mode) == "raids"
@@ -5221,8 +5287,32 @@ function Groups:BuildWatchPanel()
             self:LayoutPage()
         end
     end)
+    panel.rolesLabel = Theme:Text(panel, 11.5, "muted")
+    panel.rolesLabel:SetPoint("TOPLEFT", panel, "TOPLEFT", 14, -120)
+    Theme:SetTrans(panel.rolesLabel, "LID_GROUPWATCHROLES")
+    panel.rolePills = {}
+    local prevRole = panel.rolesLabel
+    for index, role in ipairs(GuildHelper.Specs.ROLES) do
+        local roleValue = role.value
+        local pill = Members:CreatePill(panel, GuildHelper.Specs:Format({role = roleValue}))
+        pill:SetPoint("LEFT", prevRole, "RIGHT", index == 1 and 12 or 6, 0)
+        pill.roleValue = roleValue
+        pill:SetScript("OnClick", function()
+            self:ToggleWatchRole(roleValue)
+            self:RefreshWatchPanel()
+            self:RefreshInterested()
+        end)
+        pill:HookScript("OnEnter", function(sel)
+            GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+            GameTooltip:SetText(GuildHelper:Trans("LID_GROUPWATCHROLESTIP"), 1, 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        pill:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        panel.rolePills[index] = pill
+        prevRole = pill
+    end
     local scroll = CreateFrame("ScrollFrame", nil, panel)
-    scroll:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -108)
+    scroll:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, -152)
     scroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -10, 10)
     local body = CreateFrame("Frame", nil, scroll)
     body:SetSize(412, 1)
@@ -5239,8 +5329,8 @@ function Groups:BuildWatchPanel()
     panel.body = body
     panel.rows = {}
     panel.empty = Theme:Text(panel, 12, "muted")
-    panel.empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -114)
-    panel.empty:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -16, -114)
+    panel.empty:SetPoint("TOPLEFT", panel, "TOPLEFT", 16, -158)
+    panel.empty:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -16, -158)
     panel.empty:SetJustifyH("LEFT")
     panel.empty:SetWordWrap(true)
     Theme:SetTrans(panel.empty, "LID_GROUPWATCHEMPTY")
@@ -5273,10 +5363,15 @@ function Groups:RefreshWatchPanel()
     local Theme, Members = GuildHelper.Theme, GuildHelper.Members
     local raid = self:GetPageForMode(self.mode) == "raids"
     Theme:SetTrans(panel.choose.text, raid and "LID_GROUPWATCHCHOOSERAID" or "LID_GROUPWATCHCHOOSE")
+    local ownRoles = self:GetWatchRoles()
+    for _, pill in ipairs(panel.rolePills or {}) do
+        Members:SetPillText(pill, GuildHelper.Specs:Format({role = pill.roleValue}))
+        Members:SetPillActive(pill, ownRoles[pill.roleValue] == true)
+    end
     local list = self:GetOwnWatchedList(raid)
     panel.clear:SetShown(#list > 0)
     panel.empty:SetShown(#list == 0)
-    local rowHeight = 54
+    local rowHeight = 58
     for index, item in ipairs(list) do
         local row = panel.rows[index]
         if not row then
@@ -5284,17 +5379,16 @@ function Groups:RefreshWatchPanel()
             row:SetHeight(rowHeight - 4)
             row.bg = Theme:Round(row, "panel", 6)
             row.label = Theme:Text(row, 12.5, "text")
-            row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 8, -5)
+            row.label:SetPoint("TOPLEFT", row, "TOPLEFT", 8, -7)
             row.label:SetJustifyH("LEFT")
             row.label:SetWordWrap(false)
-            row.remove = Members:CreatePill(row, "×")
-            row.remove:SetHeight(20)
-            row.remove:SetPoint("TOPRIGHT", row, "TOPRIGHT", -4, -3)
+            row.remove = self:CreateCloseIcon(row, 20, 8)
+            row.remove:SetPoint("TOPRIGHT", row, "TOPRIGHT", -6, -5)
             row.label:SetPoint("RIGHT", row.remove, "LEFT", -6, 0)
             row.noteBox = self:CreateBox(row, self.WATCHNOTELIMIT)
             row.noteBox:SetHeight(22)
-            row.noteBox:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 4)
-            row.noteBox:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -6, 4)
+            row.noteBox:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 6, 5)
+            row.noteBox:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -6, 5)
             row.notePlaceholder = Theme:Text(row.noteBox, 11.5, "muted")
             row.notePlaceholder:SetPoint("LEFT", row.noteBox, "LEFT", Theme:IsNative() and 2 or 8, 0)
             row.notePlaceholder:SetPoint("RIGHT", row.noteBox, "RIGHT", -6, 0)
@@ -5341,7 +5435,7 @@ function Groups:RefreshWatchPanel()
     for index = #list + 1, #panel.rows do panel.rows[index]:Hide() end
     panel.body:SetHeight(max(1, #list * rowHeight))
     local visibleRows = min(#list, 5)
-    panel:SetHeight(118 + (visibleRows == 0 and 42 or (visibleRows * rowHeight + 6)))
+    panel:SetHeight(162 + (visibleRows == 0 and 42 or (visibleRows * rowHeight + 6)))
 end
 
 function Groups:UpperTitle(text)
@@ -5372,7 +5466,7 @@ function Groups:RefreshInterested()
     else
         self.interestCard.title:SetText(self:UpperTitle(format("%s (%d)", baseTitle, #matches)))
     end
-    local rowHeight = 26
+    local rowHeight = 28
     for index, m in ipairs(matches) do
         local row = self.interestRows[index]
         if not row then
@@ -5384,11 +5478,11 @@ function Groups:RefreshInterested()
             row.text:ClearAllPoints()
             row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
             row.text:SetWordWrap(false)
-            row.invite = Members:CreatePill(row, GuildHelper:Trans("LID_INVITE"))
-            row.invite:SetHeight(22)
+            row.invite = Members:CreateButton(row, "LID_INVITE")
+            row.invite:SetSize(max(72, ceil(row.invite.text:GetStringWidth()) + 20), 22)
             row.invite:SetPoint("RIGHT", row, "RIGHT", -4, 0)
-            row.whisper = Members:CreatePill(row, GuildHelper:Trans("LID_WHISPER"))
-            row.whisper:SetHeight(22)
+            row.whisper = Members:CreateButton(row, "LID_WHISPER")
+            row.whisper:SetSize(max(72, ceil(row.whisper.text:GetStringWidth()) + 20), 22)
             row.whisper:SetPoint("RIGHT", row.invite, "LEFT", -6, 0)
             row.text:SetPoint("RIGHT", row.whisper, "LEFT", -8, 0)
             row:SetScript("OnEnter", function(sel)

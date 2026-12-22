@@ -258,6 +258,8 @@ GuildHelper:AddTrans("deDE", "LID_GROUPWATCHEMPTY", "Noch keine Dungeons oder Ra
 GuildHelper:AddTrans("deDE", "LID_GROUPWATCHNOTE", "Notiz (optional, z. B. Boss, Item, Quest)")
 GuildHelper:AddTrans("deDE", "LID_GROUPWATCHPANELHINT", "Sichtbar für Online-Gildenmitglieder beim Gruppe-Erstellen (kein Gildenchat). Du wirst außerdem benachrichtigt, wenn eine Gruppe startet.")
 GuildHelper:AddTrans("deDE", "LID_GROUPWATCHPANELTITLE", "Würde gern laufen & Benachrichtigen")
+GuildHelper:AddTrans("deDE", "LID_GROUPWATCHROLES", "Rollen")
+GuildHelper:AddTrans("deDE", "LID_GROUPWATCHROLESTIP", "Wähle eine oder mehrere Rollen, die du spielen möchtest (keine = automatisch aus deinem Haupt-Spec).")
 GuildHelper:AddTrans("deDE", "LID_GROUPWATCHTIP", "Markiere Dungeons oder Raids, die du gern laufen möchtest (mit optionaler Notiz). Online-Gildenmitglieder sehen dein Interesse direkt beim Gruppe-Erstellen (ohne Gildenchat) und du wirst benachrichtigt, sobald eine Gruppe startet.")
 GuildHelper:AddTrans("deDE", "LID_GROUPWATCHTITLE", "Gesuchte Dungeon-Gruppe")
 GuildHelper:AddTrans("deDE", "LID_GROUPWITHDRAW", "Abmelden")

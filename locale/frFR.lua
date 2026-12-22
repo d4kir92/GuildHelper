@@ -258,6 +258,8 @@ GuildHelper:AddTrans("frFR", "LID_GROUPWATCHEMPTY", "Aucun donjon ou raid sélec
 GuildHelper:AddTrans("frFR", "LID_GROUPWATCHNOTE", "Note (optionnelle, ex. boss, objet, quête)")
 GuildHelper:AddTrans("frFR", "LID_GROUPWATCHPANELHINT", "Visible par les membres en ligne lors de la création d'un groupe (sans canal guilde). Vous êtes aussi averti quand un groupe démarre.")
 GuildHelper:AddTrans("frFR", "LID_GROUPWATCHPANELTITLE", "Envie d'y aller & alertes")
+GuildHelper:AddTrans("frFR", "LID_GROUPWATCHROLES", "Rôles")
+GuildHelper:AddTrans("frFR", "LID_GROUPWATCHROLESTIP", "Choisissez un ou plusieurs rôles que vous souhaitez jouer (aucun = automatique selon votre spé principale).")
 GuildHelper:AddTrans("frFR", "LID_GROUPWATCHTIP", "Indiquez les donjons ou raids qui vous intéressent (avec une note optionnelle). Les membres en ligne voient votre intérêt en créant un groupe (sans canal guilde) et vous êtes averti quand un groupe est publié.")
 GuildHelper:AddTrans("frFR", "LID_GROUPWATCHTITLE", "Groupe de donjon suivi")
 GuildHelper:AddTrans("frFR", "LID_GROUPWITHDRAW", "Se désinscrire")

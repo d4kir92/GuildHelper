@@ -258,6 +258,8 @@ GuildHelper:AddTrans("itIT", "LID_GROUPWATCHEMPTY", "Nessuna spedizione o incurs
 GuildHelper:AddTrans("itIT", "LID_GROUPWATCHNOTE", "Nota (opzionale, es. boss, oggetto, missione)")
 GuildHelper:AddTrans("itIT", "LID_GROUPWATCHPANELHINT", "Visibile ai membri di gilda online quando creano un gruppo (senza chat di gilda). Ricevi anche una notifica quando parte un gruppo.")
 GuildHelper:AddTrans("itIT", "LID_GROUPWATCHPANELTITLE", "Vorrei fare e notifiche")
+GuildHelper:AddTrans("itIT", "LID_GROUPWATCHROLES", "Ruoli")
+GuildHelper:AddTrans("itIT", "LID_GROUPWATCHROLESTIP", "Scegli uno o più ruoli che vuoi giocare (nessuno = automatico dalla tua specializzazione principale).")
 GuildHelper:AddTrans("itIT", "LID_GROUPWATCHTIP", "Segna spedizioni o incursioni che vorresti fare (con una nota opzionale). I membri online vedono il tuo interesse creando un gruppo (senza chat di gilda) e ricevi una notifica quando viene creato.")
 GuildHelper:AddTrans("itIT", "LID_GROUPWATCHTITLE", "Gruppo spedizione seguito")
 GuildHelper:AddTrans("itIT", "LID_GROUPWITHDRAW", "Ritira iscrizione")

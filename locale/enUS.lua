@@ -258,6 +258,8 @@ GuildHelper:AddTrans("enUS", "LID_GROUPWATCHEMPTY", "No dungeons or raids select
 GuildHelper:AddTrans("enUS", "LID_GROUPWATCHNOTE", "Note (optional, e.g. boss, item, quest)")
 GuildHelper:AddTrans("enUS", "LID_GROUPWATCHPANELHINT", "Visible to online guild members when creating a group (no guild chat). You also get notified when a group starts.")
 GuildHelper:AddTrans("enUS", "LID_GROUPWATCHPANELTITLE", "Want to run & notifications")
+GuildHelper:AddTrans("enUS", "LID_GROUPWATCHROLES", "Roles")
+GuildHelper:AddTrans("enUS", "LID_GROUPWATCHROLESTIP", "Choose one or more roles you want to play (none = automatic from your main spec).")
 GuildHelper:AddTrans("enUS", "LID_GROUPWATCHTIP", "Mark dungeons or raids you want to run (with an optional note). Online guild members see your interest when creating a group (no guild chat) and you get notified when a group starts.")
 GuildHelper:AddTrans("enUS", "LID_GROUPWATCHTITLE", "Watched dungeon group")
 GuildHelper:AddTrans("enUS", "LID_GROUPWITHDRAW", "Withdraw")

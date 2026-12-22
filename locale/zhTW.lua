@@ -258,6 +258,8 @@ GuildHelper:AddTrans("zhTW", "LID_GROUPWATCHEMPTY", "尚未選擇地下城或團
 GuildHelper:AddTrans("zhTW", "LID_GROUPWATCHNOTE", "備註（可選，例如首領、裝備、任務）")
 GuildHelper:AddTrans("zhTW", "LID_GROUPWATCHPANELHINT", "線上公會成員建立隊伍時可直接看到（不會發送到公會頻道）。有隊伍開啟時你也會收到通知。")
 GuildHelper:AddTrans("zhTW", "LID_GROUPWATCHPANELTITLE", "我想去與通知")
+GuildHelper:AddTrans("zhTW", "LID_GROUPWATCHROLES", "職責")
+GuildHelper:AddTrans("zhTW", "LID_GROUPWATCHROLESTIP", "選擇一個或多個想擔任的職責（不選則自動使用主專精）。")
 GuildHelper:AddTrans("zhTW", "LID_GROUPWATCHTIP", "標記想去的地下城或團隊副本（可附備註）。線上公會成員組隊時會直接看到（不發公會頻道），有隊伍發佈時你也會收到通知。")
 GuildHelper:AddTrans("zhTW", "LID_GROUPWATCHTITLE", "關注的地下城隊伍")
 GuildHelper:AddTrans("zhTW", "LID_GROUPWITHDRAW", "取消報名")

@@ -258,6 +258,8 @@ GuildHelper:AddTrans("esES", "LID_GROUPWATCHEMPTY", "Aún no hay mazmorras ni ba
 GuildHelper:AddTrans("esES", "LID_GROUPWATCHNOTE", "Nota (opcional, p. ej. jefe, objeto, misión)")
 GuildHelper:AddTrans("esES", "LID_GROUPWATCHPANELHINT", "Visible para los miembros de la hermandad conectados al crear un grupo (sin chat de hermandad). También recibirás un aviso cuando empiece un grupo.")
 GuildHelper:AddTrans("esES", "LID_GROUPWATCHPANELTITLE", "Quiero ir y avisos")
+GuildHelper:AddTrans("esES", "LID_GROUPWATCHROLES", "Roles")
+GuildHelper:AddTrans("esES", "LID_GROUPWATCHROLESTIP", "Elige uno o más roles que quieras jugar (ninguno = automático según tu especialización principal).")
 GuildHelper:AddTrans("esES", "LID_GROUPWATCHTIP", "Marca mazmorras o bandas a las que quieras ir (con una nota opcional). Los miembros conectados verán tu interés al crear un grupo (sin chat de hermandad) y recibirás un aviso cuando se publique uno.")
 GuildHelper:AddTrans("esES", "LID_GROUPWATCHTITLE", "Grupo de mazmorra vigilado")
 GuildHelper:AddTrans("esES", "LID_GROUPWITHDRAW", "Retirarse")

@@ -258,6 +258,8 @@ GuildHelper:AddTrans("ruRU", "LID_GROUPWATCHEMPTY", "Подземелья или
 GuildHelper:AddTrans("ruRU", "LID_GROUPWATCHNOTE", "Заметка (необяз., напр. босс, предмет, задание)")
 GuildHelper:AddTrans("ruRU", "LID_GROUPWATCHPANELHINT", "Видно согильдийцам в сети при создании группы (без чата гильдии). Вы также получите уведомление о новой группе.")
 GuildHelper:AddTrans("ruRU", "LID_GROUPWATCHPANELTITLE", "Хочу пойти и уведомления")
+GuildHelper:AddTrans("ruRU", "LID_GROUPWATCHROLES", "Роли")
+GuildHelper:AddTrans("ruRU", "LID_GROUPWATCHROLESTIP", "Выберите одну или несколько ролей (не выбрано = автоматически по основной специализации).")
 GuildHelper:AddTrans("ruRU", "LID_GROUPWATCHTIP", "Отметьте подземелья или рейды, куда хотите пойти (с заметкой по желанию). Согильдийцы в сети увидят это при создании группы (без чата гильдии), а вы получите уведомление при сборе.")
 GuildHelper:AddTrans("ruRU", "LID_GROUPWATCHTITLE", "Отслеживаемая группа")
 GuildHelper:AddTrans("ruRU", "LID_GROUPWITHDRAW", "Отозвать заявку")

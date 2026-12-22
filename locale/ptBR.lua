@@ -258,6 +258,8 @@ GuildHelper:AddTrans("ptBR", "LID_GROUPWATCHEMPTY", "Nenhuma masmorra ou raide s
 GuildHelper:AddTrans("ptBR", "LID_GROUPWATCHNOTE", "Nota (opcional, ex.: chefe, item, missão)")
 GuildHelper:AddTrans("ptBR", "LID_GROUPWATCHPANELHINT", "Visível para membros da guilda online ao criar um grupo (sem chat da guilda). Você também recebe um aviso quando um grupo começar.")
 GuildHelper:AddTrans("ptBR", "LID_GROUPWATCHPANELTITLE", "Quero ir e notificações")
+GuildHelper:AddTrans("ptBR", "LID_GROUPWATCHROLES", "Funções")
+GuildHelper:AddTrans("ptBR", "LID_GROUPWATCHROLESTIP", "Escolha uma ou mais funções que deseja jogar (nenhuma = automático pela especialização principal).")
 GuildHelper:AddTrans("ptBR", "LID_GROUPWATCHTIP", "Marque masmorras ou raides em que gostaria de ir (com nota opcional). Membros online veem seu interesse ao criar um grupo (sem chat da guilda) e você é avisado quando um grupo for publicado.")
 GuildHelper:AddTrans("ptBR", "LID_GROUPWATCHTITLE", "Grupo de masmorra monitorado")
 GuildHelper:AddTrans("ptBR", "LID_GROUPWITHDRAW", "Cancelar inscrição")

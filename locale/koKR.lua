@@ -258,6 +258,8 @@ GuildHelper:AddTrans("koKR", "LID_GROUPWATCHEMPTY", "아직 선택한 던전이�
 GuildHelper:AddTrans("koKR", "LID_GROUPWATCHNOTE", "메모 (선택, 예: 우두머리, 아이템, 퀘스트)")
 GuildHelper:AddTrans("koKR", "LID_GROUPWATCHPANELHINT", "파티를 만들 때 접속 중인 길드원에게 표시됩니다 (길드 채팅 없음). 파티가 등록되면 알림도 받습니다.")
 GuildHelper:AddTrans("koKR", "LID_GROUPWATCHPANELTITLE", "가고 싶음 및 알림")
+GuildHelper:AddTrans("koKR", "LID_GROUPWATCHROLES", "역할")
+GuildHelper:AddTrans("koKR", "LID_GROUPWATCHROLESTIP", "플레이하고 싶은 역할을 하나 이상 선택하세요 (미선택 = 주 전문화에서 자동 설정).")
 GuildHelper:AddTrans("koKR", "LID_GROUPWATCHTIP", "가고 싶은 던전이나 공격대를 표시하세요 (선택 메모 포함). 접속 중인 길드원이 파티 생성 시 바로 볼 수 있고 (길드 채팅 없음) 파티가 등록되면 알림을 받습니다.")
 GuildHelper:AddTrans("koKR", "LID_GROUPWATCHTITLE", "관심 던전 파티")
 GuildHelper:AddTrans("koKR", "LID_GROUPWITHDRAW", "신청 취소")
