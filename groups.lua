@@ -28,6 +28,7 @@ Groups.watchedBy = {}
 Groups.watchBuffers = {}
 Groups.watchSerial = 0
 Groups.WATCHTTL = 3600
+Groups.WATCHOFFLINEGRACE = 600
 Groups.WATCHNOTELIMIT = 60
 Groups.WATCHMAX = 15
 Groups.WATCHQUERYCOOLDOWN = 120
@@ -318,6 +319,70 @@ function Groups:GetWatchNote(key)
     return self:GetWatchNotes()[key] or ""
 end
 
+function Groups:TouchOwnWatch(stamp)
+    GHTABPC = GHTABPC or {}
+    if next(self:GetWatchMap()) ~= nil then
+        GHTABPC.GROUPWATCHSEEN = stamp or time()
+    else
+        GHTABPC.GROUPWATCHSEEN = nil
+    end
+end
+
+function Groups:CheckOwnWatchExpiry()
+    if self.ownWatchChecked then return false end
+    self.ownWatchChecked = true
+    local map = self:GetWatchMap()
+    if next(map) == nil then
+        GHTABPC.GROUPWATCHSEEN = nil
+
+        return false
+    end
+    local now = time()
+    local seen = GHTABPC and GHTABPC.GROUPWATCHSEEN
+    if type(seen) == "number" and seen > 0 and now - seen > self.WATCHOFFLINEGRACE then
+        wipe(map)
+        wipe(self:GetWatchNotes())
+        GHTABPC.GROUPWATCHSEEN = nil
+        C_Timer.After(6, function()
+            if next(Groups:GetWatchMap()) == nil and Groups:CheckGuild() then
+                GuildHelper.Sync:Send("GW~0", "GW~0")
+            end
+        end)
+
+        return true
+    end
+    GHTABPC.GROUPWATCHSEEN = now
+
+    return false
+end
+
+function Groups:TickWatches(now, stamp, rosterOnly)
+    if not rosterOnly then
+        if self.lastWatchTick and now - self.lastWatchTick < 30 then return end
+        self.lastWatchTick = now
+        if not self.lastWatchTouch or now - self.lastWatchTouch >= 60 then
+            self.lastWatchTouch = now
+            self:TouchOwnWatch(stamp)
+        end
+    end
+    local Members = GuildHelper.Members
+    for key, data in pairs(self.watchedBy) do
+        if now - (data.time or 0) > self.WATCHTTL then
+            self.watchedBy[key] = nil
+        elseif Members then
+            local member = Members:FindByName(data.name)
+            if member and member.online then
+                data.offlineSince = nil
+            elseif member and not member.online then
+                data.offlineSince = data.offlineSince or now
+                if now - data.offlineSince > self.WATCHOFFLINEGRACE then
+                    self.watchedBy[key] = nil
+                end
+            end
+        end
+    end
+end
+
 function Groups:SetWatchNote(key, text)
     if not self:IsValidWatchKey(key) or not self:GetWatchMap()[key] then return end
     local notes = self:GetWatchNotes()
@@ -325,6 +390,7 @@ function Groups:SetWatchNote(key, text)
     local value = cleaned ~= "" and cleaned or nil
     if notes[key] == value then return end
     notes[key] = value
+    self:TouchOwnWatch()
     self:ScheduleWatchBroadcast()
 end
 
@@ -335,6 +401,7 @@ function Groups:ToggleWatch(key)
     if map[key] then
         map[key] = nil
         notes[key] = nil
+        self:TouchOwnWatch()
         self:ScheduleWatchBroadcast()
 
         return true
@@ -345,6 +412,7 @@ function Groups:ToggleWatch(key)
     end
     if total >= self.WATCHMAX then return false end
     map[key] = true
+    self:TouchOwnWatch()
     self:ScheduleWatchBroadcast()
 
     return true
@@ -364,7 +432,10 @@ function Groups:ClearWatched(raid)
             end
         end
     end
-    if changed then self:ScheduleWatchBroadcast() end
+    if changed then
+        self:TouchOwnWatch()
+        self:ScheduleWatchBroadcast()
+    end
 
     return changed
 end
@@ -569,24 +640,84 @@ end
 
 function Groups:FormatMemberRoleIcons(member)
     local Members, Specs = GuildHelper.Members, GuildHelper.Specs
-    if not member or not Members or not Specs then return "" end
-    local data = Members:GetData(member)
+    if not Specs then return "" end
+    local data = member and Members and Members:GetData(member)
     local spec = data and data.specs and data.specs[1]
+    if not spec and member and Members and Members:IsSelf(member) then
+        local own = Specs:GetOwn()
+        spec = own and own[1]
+    end
     if spec then return Specs:FormatIcons(spec) or "" end
 
     return ""
 end
 
+function Groups:GetOwnWatchEntry()
+    local map = self:GetWatchMap()
+    if next(map) == nil then return nil end
+    local Members = GuildHelper.Members
+    local member = Members and Members.GetSelf and Members:GetSelf()
+    if not member then
+        local ownName = (GuildHelper.Sync and GuildHelper.Sync:GetOwnName()) or (UnitName and UnitName("player"))
+        if not ownName or ownName == "" then return nil end
+        local _, classFile = UnitClass and UnitClass("player")
+        member = {
+            name = ownName,
+            short = Ambiguate and Ambiguate(ownName, "guild") or ownName,
+            level = UnitLevel and UnitLevel("player") or 0,
+            online = true,
+            class = classFile,
+            zone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or ""
+        }
+    end
+    local ownSpecs = GuildHelper.Specs and GuildHelper.Specs:GetOwn()
+    local roleIcons = self:FormatMemberRoleIcons(member)
+    if roleIcons == "" and ownSpecs and ownSpecs[1] then
+        roleIcons = GuildHelper.Specs:FormatIcons(ownSpecs[1]) or ""
+    end
+
+    return {
+        member = member,
+        name = member.short or member.name,
+        level = member.level or (UnitLevel and UnitLevel("player")) or 0,
+        roleIcons = roleIcons,
+        keys = map,
+        notes = self:GetWatchNotes(),
+        isSelf = true
+    }
+end
+
 function Groups:GetInterestByActivity()
     local Members = GuildHelper.Members
     local byActivity = {}
+    local own = self:GetOwnWatchEntry()
+    if own then
+        for actKey, on in pairs(own.keys) do
+            if on then
+                local note = own.notes and own.notes[actKey]
+                byActivity[actKey] = byActivity[actKey] or {}
+                tinsert(byActivity[actKey], {
+                    member = own.member,
+                    name = own.name,
+                    level = own.level,
+                    note = (note and note ~= "") and note or nil,
+                    roleIcons = own.roleIcons,
+                    isSelf = true
+                })
+            end
+        end
+    end
     local now = GetTime()
     for key, data in pairs(self.watchedBy) do
         if now - (data.time or 0) > self.WATCHTTL then
             self.watchedBy[key] = nil
         else
             local member = Members and Members:FindByName(data.name)
-            if member and member.online and not Members:IsSelf(member) then
+            if member and not member.online then
+                data.offlineSince = data.offlineSince or now
+                if now - data.offlineSince > self.WATCHOFFLINEGRACE then self.watchedBy[key] = nil end
+            elseif member and member.online and not Members:IsSelf(member) then
+                data.offlineSince = nil
                 local roleIcons = self:FormatMemberRoleIcons(member)
                 local displayName = member.short or member.name
                 for actKey, on in pairs(data.keys or {}) do
@@ -622,38 +753,51 @@ function Groups:GetInterestedMatches(raid, filterKeys)
     end
     local activities = self:GetModeActivities(raid and "R" or "L")
     local matches = {}
+    local function appendMatches(member, displayName, level, roleIcons, keys, notes, isSelf)
+        local matched = {}
+        for actKey, on in pairs(keys or {}) do
+            if on then
+                local isRaid = actKey:sub(1, 1) == "r"
+                local ok = filterSet and filterSet[actKey] or (not filterSet and ((raid and isRaid) or (not raid and not isRaid)))
+                if ok then
+                    local act = activities and activities.map and activities.map[actKey] or self:GetActivity(actKey)
+                    local note = notes and notes[actKey]
+                    tinsert(matched, {
+                        key = actKey,
+                        label = act and (act.name or act.label) or actKey,
+                        note = (note and note ~= "") and note or nil
+                    })
+                end
+            end
+        end
+        if #matched > 0 then
+            table.sort(matched, function(a, b) return strlower(a.label or "") < strlower(b.label or "") end)
+            tinsert(matches, {
+                member = member,
+                name = displayName,
+                level = level,
+                roleIcons = roleIcons,
+                activities = matched,
+                isSelf = isSelf or nil
+            })
+        end
+    end
+    local own = self:GetOwnWatchEntry()
+    if own then
+        appendMatches(own.member, own.name, own.level, own.roleIcons, own.keys, own.notes, true)
+    end
     local now = GetTime()
     for key, data in pairs(self.watchedBy) do
         if now - (data.time or 0) > self.WATCHTTL then
             self.watchedBy[key] = nil
         else
             local member = Members and Members:FindByName(data.name)
-            if member and member.online and not Members:IsSelf(member) then
-                local matched = {}
-                for actKey, on in pairs(data.keys or {}) do
-                    if on then
-                        local isRaid = actKey:sub(1, 1) == "r"
-                        local ok = filterSet and filterSet[actKey] or (not filterSet and ((raid and isRaid) or (not raid and not isRaid)))
-                        if ok then
-                            local act = activities and activities.map and activities.map[actKey] or self:GetActivity(actKey)
-                            tinsert(matched, {
-                                key = actKey,
-                                label = act and (act.name or act.label) or actKey,
-                                note = data.notes and data.notes[actKey] or nil
-                            })
-                        end
-                    end
-                end
-                if #matched > 0 then
-                    table.sort(matched, function(a, b) return strlower(a.label or "") < strlower(b.label or "") end)
-                    tinsert(matches, {
-                        member = member,
-                        name = member.short or member.name,
-                        level = member.level or 0,
-                        roleIcons = self:FormatMemberRoleIcons(member),
-                        activities = matched
-                    })
-                end
+            if member and not member.online then
+                data.offlineSince = data.offlineSince or now
+                if now - data.offlineSince > self.WATCHOFFLINEGRACE then self.watchedBy[key] = nil end
+            elseif member and member.online and not Members:IsSelf(member) then
+                data.offlineSince = nil
+                appendMatches(member, member.short or member.name, member.level or 0, self:FormatMemberRoleIcons(member), data.keys, data.notes, false)
             end
         end
     end
@@ -3108,6 +3252,7 @@ function Groups:Tick()
     if not self:CheckGuild() then return end
     self:RestoreLiveAfterReload()
     local now, stamp = GetTime(), time()
+    self:TickWatches(now, stamp)
     for _, snapshots in ipairs({self.signupSnapshots, self.extraSnapshots}) do
         for key, snapshot in pairs(snapshots) do
             if snapshot.expires <= now or not self:Find(key) then snapshots[key] = nil end
@@ -5020,6 +5165,8 @@ function Groups:BuildWatchPanel()
             self:ToggleWatch(value)
             self:RefreshWatchPanel()
             self:RefreshForm()
+            self:RefreshInterested()
+            self:LayoutPage()
 
             return self:PopulateActivityInterest(options), self:GetWatchMap()
         end, nil, true, not raid and self:GetLevelToggle("L") or nil)
@@ -5033,6 +5180,8 @@ function Groups:BuildWatchPanel()
         if self:ClearWatched(raid) then
             self:RefreshWatchPanel()
             self:RefreshForm()
+            self:RefreshInterested()
+            self:LayoutPage()
         end
     end)
     local scroll = CreateFrame("ScrollFrame", nil, panel)
@@ -5118,10 +5267,16 @@ function Groups:RefreshWatchPanel()
             row.noteBox:SetScript("OnTextChanged", function(box, userInput)
                 local text = box:GetText() or ""
                 row.notePlaceholder:SetShown(text == "")
-                if userInput and row.key then self:SetWatchNote(row.key, text) end
+                if userInput and row.key then
+                    self:SetWatchNote(row.key, text)
+                    self:RefreshInterested()
+                end
             end)
             row.noteBox:HookScript("OnEditFocusLost", function(box)
-                if row.key then self:SetWatchNote(row.key, box:GetText() or "") end
+                if row.key then
+                    self:SetWatchNote(row.key, box:GetText() or "")
+                    self:RefreshInterested()
+                end
             end)
             panel.rows[index] = row
         end
@@ -5136,6 +5291,8 @@ function Groups:RefreshWatchPanel()
             self:ToggleWatch(item.key)
             self:RefreshWatchPanel()
             self:RefreshForm()
+            self:RefreshInterested()
+            self:LayoutPage()
         end)
         if changedKey or not row.noteBox:HasFocus() then
             row.noteBox:SetText(item.note or "")
@@ -5249,8 +5406,18 @@ function Groups:RefreshInterested()
             detail = detail .. " — |cffffd966" .. table.concat(noteParts, " | ") .. "|r"
         end
         row.text:SetText(nameText .. detail)
-        row.invite:SetScript("OnClick", function() Members:InviteName(m.member.name) end)
-        row.whisper:SetScript("OnClick", function() Members:Whisper(m.member) end)
+        local showActions = not m.isSelf
+        row.invite:SetShown(showActions)
+        row.whisper:SetShown(showActions)
+        row.text:ClearAllPoints()
+        row.text:SetPoint("LEFT", row, "LEFT", 6, 0)
+        if showActions then
+            row.text:SetPoint("RIGHT", row.whisper, "LEFT", -8, 0)
+            row.invite:SetScript("OnClick", function() Members:InviteName(m.member.name) end)
+            row.whisper:SetScript("OnClick", function() Members:Whisper(m.member) end)
+        else
+            row.text:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+        end
         row:Show()
     end
     for index = #matches + 1, #self.interestRows do self.interestRows[index]:Hide() end
@@ -5342,6 +5509,7 @@ for _, event in ipairs({"QUEST_TURNED_IN", "QUEST_REMOVED"}) do
 end
 Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
     if event == "PLAYER_LOGOUT" then
+        Groups:TouchOwnWatch()
         Groups:SaveLiveForReload()
         for _, entry in pairs(Groups.live) do
             if Groups:IsOwn(entry) then
@@ -5362,6 +5530,7 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
         Groups.questActivities = nil
         Groups:CheckQuestListing(arg1)
     elseif event == "GUILD_ROSTER_UPDATE" then
+        Groups:TickWatches(GetTime(), time(), true)
         if Groups.content and Groups.content:IsVisible() then
             GuildHelper.Members:ScanIfNeeded()
             Groups:Refresh()
@@ -5374,6 +5543,7 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
         Groups:CheckGuild()
         if event == "PLAYER_ENTERING_WORLD" and not Groups.enteredWorld then
             Groups.enteredWorld = true
+            Groups:CheckOwnWatchExpiry()
             if reloadingUI then
                 Groups.reloadReadyAt = GetTime() + 2
             else
