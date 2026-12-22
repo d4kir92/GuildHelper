@@ -36,6 +36,7 @@ function Bank:Store()
     local key = guild .. "#" .. rank
     GHTABPC.BANK[key] = GHTABPC.BANK[key] or {tabs = {}, public = {}}
     GHTABPC.BANK[key].icons = GHTABPC.BANK[key].icons or {}
+    GHTABPC.BANK[key].iconStamps = GHTABPC.BANK[key].iconStamps or {}
     return GHTABPC.BANK[key]
 end
 
@@ -147,14 +148,83 @@ function Bank:ValidIcon(icon)
     if type(icon) == "string" and #icon <= 120 and icon:match("^[%w_%.%-\\/]+$") then return icon end
 end
 
-function Bank:TabIcon(tab)
-    if self.open and GetGuildBankTabInfo then
-        local _, icon = GetGuildBankTabInfo(tab)
-        icon = self:ValidIcon(icon)
-        if icon then return icon end
+function Bank:IsDefaultIcon(icon)
+    if icon == 134400 then return true end
+    if type(icon) == "string" then
+        local lower = strlower(icon)
+        if lower == "134400" or lower:find("inv_misc_questionmark", 1, true) ~= nil then return true end
     end
+    return false
+end
+
+function Bank:SaveIcon(tab, icon, stamp, allowDefault)
     local store = self:Store()
-    return store and store.icons[tab]
+    if not store then return false end
+    icon = self:ValidIcon(icon)
+    if not icon then return false end
+    store.iconStamps = store.iconStamps or {}
+    local current = store.icons[tab]
+    local hasReal = current ~= nil and not self:IsDefaultIcon(current)
+    if self:IsDefaultIcon(icon) then
+        if hasReal or not allowDefault or current == icon then return false end
+        store.icons[tab] = icon
+        return true
+    end
+    if stamp then
+        local currentStamp = store.iconStamps[tab] or 0
+        if hasReal and currentStamp > stamp then return false end
+        store.iconStamps[tab] = max(currentStamp, stamp)
+    else
+        local tabStamp = store.tabs[tab] and store.tabs[tab].stamp or 0
+        store.iconStamps[tab] = max(store.iconStamps[tab] or 0, tabStamp, time())
+    end
+    if current == icon then return false end
+    store.icons[tab] = icon
+    return true
+end
+
+function Bank:BroadcastIcon(tab)
+    local store = self:Store()
+    local icon = store and store.icons[tab]
+    if not store or not icon or self:IsDefaultIcon(icon) or not self:Allowed(tab) then return end
+    store.iconStamps = store.iconStamps or {}
+    local stamp = max(time(), store.tabs[tab] and store.tabs[tab].stamp or 0, store.iconStamps[tab] or 0)
+    store.iconStamps[tab] = stamp
+    local message = table.concat({"BK", "I", tab, stamp, icon}, "~")
+    if store.public[tab] then
+        self:Send(message, "icon:" .. tab .. ":GUILD")
+        return
+    end
+    for name in pairs(self.peers) do
+        local rank, member, online = self:Member(name)
+        if online and rank == self.rank then self:Send(message, "icon:" .. tab .. ":" .. member, member) end
+    end
+end
+
+function Bank:ScanTabIcons()
+    if not self.open or not self:Store() or not GetGuildBankTabInfo or not GetNumGuildBankTabs then return end
+    local count = min(GetNumGuildBankTabs() or 0, self.MAXTABS)
+    local store = self:Store()
+    local changed = false
+    for tab = 1, count do
+        local name, icon, view = GetGuildBankTabInfo(tab)
+        if name and self:SaveIcon(tab, icon, nil, view) then
+            changed = true
+            if not self:IsDefaultIcon(store.icons[tab]) then self:BroadcastIcon(tab) end
+        end
+    end
+    if changed then self:Refresh() end
+end
+
+function Bank:TabIcon(tab)
+    local store = self:Store()
+    local stored = store and store.icons[tab]
+    if self.open and GetGuildBankTabInfo then
+        local _, icon, view = GetGuildBankTabInfo(tab)
+        icon = self:ValidIcon(icon)
+        if icon and (not self:IsDefaultIcon(icon) or (view and not stored)) then return icon end
+    end
+    return stored
 end
 
 function Bank:Encode(record)
@@ -227,7 +297,10 @@ function Bank:Pump()
                 transfer.index = 0
                 self:Send(table.concat({"BK", "H", transfer.tab, record.stamp, #transfer.parts, transfer.public and "1" or "0", record.name}, "~"), "head:" .. key, transfer.target)
                 local icon = store.icons[transfer.tab]
-                if icon then self:Send(table.concat({"BK", "I", transfer.tab, record.stamp, icon}, "~"), "icon:" .. key, transfer.target) end
+                if icon and not self:IsDefaultIcon(icon) then
+                    local iconStamp = max(record.stamp, store.iconStamps and store.iconStamps[transfer.tab] or 0)
+                    self:Send(table.concat({"BK", "I", transfer.tab, iconStamp, icon}, "~"), "icon:" .. key, transfer.target)
+                end
             else
                 transfer.index = transfer.index + 1
                 self:Send(table.concat({"BK", "D", transfer.tab, record.stamp, transfer.index, transfer.parts[transfer.index]}, "~"), "part:" .. key .. ":" .. transfer.index, transfer.target)
@@ -324,13 +397,10 @@ function Bank:OnMessage(message, channel, sender)
     if not stamp or stamp < 1 or stamp > time() + 300 then return end
     local key = name .. ":" .. tab
     if command == "I" and #parts == 5 then
+        if not self:TrustedVersion(name) then return end
         if channel == "WHISPER" and rank ~= self.rank and not store.public[tab] then return end
         if channel ~= "WHISPER" and not store.public[tab] then return end
-        local icon = self:ValidIcon(parts[5])
-        if icon then
-            store.icons[tab] = icon
-            self:Refresh()
-        end
+        if self:SaveIcon(tab, parts[5], stamp, false) then self:Refresh() end
         return
     end
     if command == "H" and #parts == 7 then
@@ -386,10 +456,9 @@ function Bank:Capture(tab)
     if not self.open or not self:Store() or not GetGuildBankTabInfo then return end
     local name, icon, view = GetGuildBankTabInfo(tab)
     if not name then return end
-    icon = self:ValidIcon(icon)
-    if icon then self:Store().icons[tab] = icon end
+    local store = self:Store()
+    local iconChanged = self:SaveIcon(tab, icon, nil, view)
     if not view then
-        local store = self:Store()
         if store.tabs[tab] then self:Debug("Tab", tab, "gelöscht: eigene Bank zeigt ihn als nicht einsehbar") end
         store.tabs[tab] = nil
         self:Refresh()
@@ -406,7 +475,6 @@ function Bank:Capture(tab)
             items[slot] = {id = id, count = count}
         end
     end
-    local store = self:Store()
     local record = {items = items, name = GuildHelper.Groups:CleanText(name, 90), stamp = time(), rank = self.rank, authorized = true}
     local previous = store.tabs[tab]
     local encoded = self:Encode(record)
@@ -416,7 +484,13 @@ function Bank:Capture(tab)
     elseif not self:ConfirmEmpty(tab, previous) then
         return
     end
-    if previous and previous.name == record.name and self:Encode(previous) == encoded then return end
+    if previous and previous.name == record.name and self:Encode(previous) == encoded then
+        if iconChanged and not self:IsDefaultIcon(store.icons[tab]) then
+            self:BroadcastIcon(tab)
+            self:Refresh()
+        end
+        return
+    end
     local count = 0
     for _ in pairs(items) do count = count + 1 end
     self:Debug("Tab", tab, "aus eigener Bank erfasst:", count, "Gegenstände")
@@ -508,7 +582,7 @@ function Bank:SetDebug(enabled)
     for tab = 1, self.MAXTABS do
         local record = store.tabs[tab]
         if record or store.public[tab] then
-            self:Debug("Tab", tab, record and "Daten" or "keine Daten", store.public[tab] and "öffentlich" or "privat", "sichtbar:", self:Allowed(tab) and "ja" or "nein")
+            self:Debug("Tab", tab, record and "Daten" or "keine Daten", store.public[tab] and "öffentlich" or "privat", "sichtbar:", self:Allowed(tab) and "ja" or "nein", "Icon:", store.icons[tab] or "-")
         end
     end
 end
@@ -566,7 +640,8 @@ function Bank:Refresh()
     self.status:SetText(statusText)
     self.release:SetShown(self:IsLeader())
     GuildHelper.Theme:SetTrans(self.release.text, store.public[self.selected] and "LID_BANKPRIVATE" or "LID_BANKPUBLIC")
-    self.release:SetSize(max(200, self.release.text:GetStringWidth() + 40), 34)
+    self.release:SetWidth(max(200, self.release.text:GetStringWidth() + 40))
+    self:LayoutFooter()
     for slot, button in ipairs(self.slots) do
         local item = record and allowed and record.items[slot]
         local texture
@@ -578,6 +653,28 @@ function Bank:Refresh()
         button.icon:SetTexture(texture or (item and "Interface\\Icons\\INV_Misc_QuestionMark"))
         button.count:SetText(item and item.count > 1 and item.count or "")
         button:SetAlpha(item and not self:Matches(item, search) and 0.18 or 1)
+    end
+end
+
+function Bank:LayoutFooter()
+    if not self.content or not self.grid or not self.status or not self.release then return end
+    local leader = self:IsLeader()
+    local buttonHeight = leader and max(26, math.ceil(self.release:GetHeight() or 32)) or 0
+    local statusBottom = leader and (16 + buttonHeight + 12) or 16
+    if self.statusBottom ~= statusBottom then
+        self.statusBottom = statusBottom
+        self.status:ClearAllPoints()
+        self.status:SetPoint("BOTTOMLEFT", self.content, "BOTTOMLEFT", 18, statusBottom)
+        self.status:SetPoint("BOTTOMRIGHT", self.content, "BOTTOMRIGHT", -24, statusBottom)
+    end
+    local rawHeight = (self.content:GetWidth() or 0) > 100 and (self.status:GetStringHeight() or 0) or 0
+    local statusHeight = min(64, max(16, math.ceil(rawHeight)))
+    local gridBottom = statusBottom + statusHeight + 12
+    if self.gridBottom ~= gridBottom then
+        self.gridBottom = gridBottom
+        self.grid:ClearAllPoints()
+        self.grid:SetPoint("TOPLEFT", self.content, "TOPLEFT", 18, -92)
+        self.grid:SetPoint("BOTTOMRIGHT", self.content, "BOTTOMRIGHT", -190, gridBottom)
     end
 end
 
@@ -597,6 +694,7 @@ end
 function Bank:Build(content)
     local Theme, Members = GuildHelper.Theme, GuildHelper.Members
     self.content, self.tabs, self.slots = content, {}, {}
+    self.statusBottom, self.gridBottom = nil, nil
     GuildHelper.Window:CreatePageTitle(content, "LID_GUILDBANK")
     self.search = GuildHelper.Groups:CreateBox(content, 60)
     self.search:SetSize(210, 26)
@@ -611,7 +709,7 @@ function Bank:Build(content)
     self.search:SetScript("OnEscapePressed", function(box) box:SetText("") box:ClearFocus() end)
     self.grid = CreateFrame("Frame", nil, content)
     self.grid:SetPoint("TOPLEFT", content, "TOPLEFT", 18, -92)
-    self.grid:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", -190, 70)
+    self.grid:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", -190, 88)
     Theme:Panel(self.grid, "panel", "border", 8)
     for tab = 1, self.MAXTABS do
         local index = tab
@@ -644,16 +742,16 @@ function Bank:Build(content)
         self.slots[slot] = button
     end
     self.status = Theme:Text(content, 12, "muted")
-    self.status:SetPoint("TOPLEFT", self.grid, "BOTTOMLEFT", 0, -12)
-    self.status:SetPoint("RIGHT", content, "RIGHT", -24, 0)
+    self.status:SetJustifyV("BOTTOM")
     self.status:SetWordWrap(true)
     self.release = Members:CreateButton(content, "LID_BANKPUBLIC")
-    self.release:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 18, 14)
+    self.release:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 18, 16)
     self.release:SetScript("OnClick", function()
         local store = self:Store()
         if store then self:Policy(self.selected, not store.public[self.selected]) end
     end)
-    self.grid:SetScript("OnSizeChanged", function() self:Layout() end)
+    self:LayoutFooter()
+    self.grid:SetScript("OnSizeChanged", function() self:LayoutFooter() self:Layout() end)
     content.OnPageShow = function() self:Store() self:Layout() self:Request() self:Refresh() end
     content.OnPageHide = function() self.search:ClearFocus() end
 end
@@ -680,6 +778,7 @@ Bank.events:SetScript("OnEvent", function(_, event, kind)
         Bank.queryNext = 1
         Bank.queryAt = GetTime() + 1
         Bank:TabCount()
+        Bank:ScanTabIcons()
     elseif event == "GUILDBANKFRAME_CLOSED" then
         Bank.open = false
         Bank.scanAt = nil
@@ -689,6 +788,7 @@ Bank.events:SetScript("OnEvent", function(_, event, kind)
         Bank.scanAt = GetTime() + 1
     elseif event == "GUILDBANK_UPDATE_TABS" and Bank.open then
         Bank:TabCount()
+        Bank:ScanTabIcons()
         Bank.queryNext = Bank.queryNext or 1
         Bank.queryAt = GetTime() + 1
     elseif event == "PLAYER_GUILD_UPDATE" then
