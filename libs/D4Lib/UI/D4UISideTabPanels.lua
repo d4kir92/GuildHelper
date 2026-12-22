@@ -13,6 +13,13 @@ local function GetPanelWidth(panel, win, pad)
     return math.max(180, raw - (pad or 0))
 end
 
+local function FitButtonWidth(btn, minW, pad)
+    if btn == nil then return end
+    local fs = btn.GetFontString and btn:GetFontString() or btn.Text
+    local tw = fs and fs.GetStringWidth and fs:GetStringWidth() or 0
+    btn:SetWidth(math.max(minW or 60, math.ceil(tw + (pad or 22))))
+end
+
 local function CreateSectionHeader(parent, text)
     local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     fs:SetJustifyH("LEFT")
@@ -605,13 +612,12 @@ Builders.diagnostics = function(win)
     panel.CopyBox:SetFontObject("GameFontHighlightSmall")
     panel.CopyBox:SetAutoFocus(false)
     panel.CopyBox:SetWidth(240)
-    panel.CopyBox:SetScript("OnEscapePressed", function(sel) sel:ClearFocus() end)
+    ST.BindCopyBox(panel.CopyBox, function() return panel.copyReportText or "" end)
     panel.CopyScroll:SetScrollChild(panel.CopyBox)
 
     local function ShowCopyText(text)
         panel.copyReportText = text
-        panel:Refresh()
-        panel.CopyBox:SetText(text or "")
+        panel:Refresh(true)
         panel.CopyBox:SetFocus()
         panel.CopyBox:HighlightText()
     end
@@ -723,8 +729,11 @@ Builders.diagnostics = function(win)
         local hasProf = pinfo ~= nil or D4.ToggleProfiler ~= nil
         local profActive = pinfo and type(pinfo.IsActive) == "function" and pinfo.IsActive() == true
         self.OpenProfBtn:SetText(UI:Text("LID_OPENPROFILER"))
+        FitButtonWidth(self.OpenProfBtn, 96)
         self.StartStopBtn:SetText(UI:Text(profActive and "LID_STOP" or "LID_START"))
+        FitButtonWidth(self.StartStopBtn, 68)
         self.ReportBtn:SetText(UI:Text("LID_REPORT"))
+        FitButtonWidth(self.ReportBtn, 68)
         self.BtnRow:ClearAllPoints()
         self.BtnRow:SetPoint("TOPLEFT", self.content, "TOPLEFT", 8, -y)
         self.BtnRow:SetWidth(innerW)
@@ -746,8 +755,11 @@ Builders.diagnostics = function(win)
         y = y + 18
 
         self.CopyAllBtn:SetText(UI:Text("LID_D4ERR_ALLCOPY"))
+        FitButtonWidth(self.CopyAllBtn, 80)
         self.ClearBtn:SetText(UI:Text("LID_D4ERR_CLEAR"))
+        FitButtonWidth(self.ClearBtn, 60)
         self.AllBugsBtn:SetText(UI:Text("LID_ALLERRORS"))
+        FitButtonWidth(self.AllBugsBtn, 124)
         self.CopyAllBtn:SetShown(#bucket > 0)
         self.ClearBtn:SetShown(#bucket > 0)
         self.ErrBtnRow:ClearAllPoints()
@@ -759,11 +771,13 @@ Builders.diagnostics = function(win)
         if self.copyReportText and self.copyReportText ~= "" then
             self.CopyFrame.Hint:SetText(UI:Text("LID_D4ERR_COPYHINT"))
             self.CopyFrame.CloseBtn:SetText(UI:Text("LID_D4ERR_CLOSE"))
+            FitButtonWidth(self.CopyFrame.CloseBtn, 54, 18)
             self.CopyFrame:ClearAllPoints()
             self.CopyFrame:SetPoint("TOPLEFT", self.content, "TOPLEFT", 8, -y)
             self.CopyFrame:SetWidth(innerW)
             self.CopyBox:SetWidth(math.max(120, innerW - 16))
             self.CopyBox:SetText(self.copyReportText)
+            if self.CopyScroll.UpdateScrollChildRect then self.CopyScroll:UpdateScrollChildRect() end
             self.CopyScroll:SetVerticalScroll(0)
             self.CopyFrame:Show()
             y = y + 102
@@ -785,6 +799,7 @@ Builders.diagnostics = function(win)
                 local row = GetErrorRow(i)
                 row.entry = entry
                 row.CopyBtn:SetText(copyText)
+                FitButtonWidth(row.CopyBtn, 60, 18)
                 row.Msg:SetText(tostring(entry.msg or ""))
                 local meta = tostring(entry.count or 1) .. "x  |  #" .. tostring(entry.hash or "?")
                 if reg and type(reg.FormatEntryTimeRange) == "function" then
@@ -911,6 +926,7 @@ Builders.discord = function(win)
         self.Title:SetText(heading)
         self.Desc:SetText(UI:Text("LID_DISCORDDESC"))
         self.SelectButton:SetText(UI:Text("LID_SELECT"))
+        FitButtonWidth(self.SelectButton, 74)
         self.Hint:SetText(UI:Text("LID_DISCORDCOPYHINT"))
         self.Box:SetText(url)
         if self.Box.SetCursorPosition then self.Box:SetCursorPosition(0) end
@@ -956,6 +972,7 @@ Builders.discord = function(win)
                 row.url = def.url
                 row.Label:SetText(def.label)
                 row.SelectBtn:SetText(selectLabel)
+                FitButtonWidth(row.SelectBtn, 70)
                 row.Box:SetText(def.url)
                 if row.Box.SetCursorPosition then row.Box:SetCursorPosition(0) end
                 row:ClearAllPoints()
@@ -1319,11 +1336,11 @@ Builders.addons = function(win)
             row.Desc:SetText(item.entry.desc or "")
             if row.opener ~= nil then
                 row.ActionBtn:SetText(openLabel)
-                row.ActionBtn:SetWidth(64)
+                FitButtonWidth(row.ActionBtn, 64)
                 row.ActionBtn:Show()
             elseif ST.GetEntryCurseForgeUrl(item.entry) ~= nil then
                 row.ActionBtn:SetText("CurseForge")
-                row.ActionBtn:SetWidth(80)
+                FitButtonWidth(row.ActionBtn, 80)
                 row.ActionBtn:Show()
             else
                 row.ActionBtn:Hide()
