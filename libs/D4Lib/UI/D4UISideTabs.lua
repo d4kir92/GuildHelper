@@ -712,6 +712,7 @@ local function CreateSideTabButton(win, def)
             if self.SelectedTexture then self.SelectedTexture:SetShown(self.selected) end
         end
 
+        if tab.HighlightTexture then tab.HighlightTexture:Hide() end
         tab:EnableMouse(true)
         if tab.SetCustomOnMouseUpHandler then
             tab:SetCustomOnMouseUpHandler(function(_, button, upInside)
@@ -761,13 +762,15 @@ local function CreateSideTabButton(win, def)
     tab.labelKey = def.label or def.labelKey or def.id
     tab.tooltipText = UI:Text(tab.labelKey)
     tab:SetScript("OnEnter", function(sel)
+        if sel.isModernSideTab and sel.HighlightTexture and sel.HighlightTexture.SetShown then sel.HighlightTexture:SetShown(true) end
         if GameTooltip == nil then return end
         GameTooltip:SetOwner(sel, "ANCHOR_RIGHT")
         GameTooltip:SetText(UI:Text(sel.labelKey))
         GameTooltip:Show()
     end)
 
-    tab:SetScript("OnLeave", function()
+    tab:SetScript("OnLeave", function(sel)
+        if sel.isModernSideTab and sel.HighlightTexture and sel.HighlightTexture.SetShown then sel.HighlightTexture:SetShown(false) end
         if GameTooltip then GameTooltip:Hide() end
     end)
 
@@ -824,7 +827,7 @@ function UI.WindowMixin:LayoutSideTabPanels()
 end
 
 function UI.WindowMixin:LayoutSideTabs()
-    if self.sideTabs == nil or type(self.sideTabList) ~= "table" then return end
+    if self.sideTabs == nil or self.sideTabLayoutSuspended or type(self.sideTabList) ~= "table" then return end
     table.sort(self.sideTabList, function(a, b)
         local oa = a.order or 100
         local ob = b.order or 100
@@ -1006,6 +1009,21 @@ function UI.WindowMixin:RemoveSideTab(id)
     self:LayoutSideTabs()
 end
 
+local function EnsureErrorListener(win)
+    if win == nil or win.errListenerRegistered then return end
+    local reg = _G["D4ErrorsRegistry"]
+    if type(reg) ~= "table" or type(reg.AddUIListener) ~= "function" then return end
+    win.errListenerRegistered = true
+    reg.AddUIListener(function()
+        if win.sideTabs then
+            win:LayoutSideTabs()
+            if win.activeSideTab == "diagnostics" and win.sideTabPanels and win.sideTabPanels.diagnostics and win.sideTabPanels.diagnostics:IsShown() then
+                win.sideTabPanels.diagnostics:Refresh()
+            end
+        end
+    end)
+end
+
 function UI.WindowMixin:EnableSideTabs(opts)
     if self.sideTabs then return self.sideTabButtons end
     opts = type(opts) == "table" and opts or {}
@@ -1075,13 +1093,20 @@ function UI.WindowMixin:EnableSideTabs(opts)
         },
     }
 
+    self.sideTabLayoutSuspended = true
     for _, def in ipairs(builtins) do
         self:AddSideTab(def)
     end
 
+    self.sideTabLayoutSuspended = false
+    self:LayoutSideTabs()
     self.sideTabButtons.settings:SetTabSelected(true)
     self:HookScript("OnShow", function(sel)
+        EnsureErrorListener(sel)
         sel:LayoutSideTabs()
+    end)
+
+    self:HookScript("OnHide", function(sel)
         if sel.activeSideTab ~= "settings" then sel:SelectSideTab("settings") end
     end)
 
@@ -1089,17 +1114,7 @@ function UI.WindowMixin:EnableSideTabs(opts)
         if sel.activeSideTab and sel.activeSideTab ~= "settings" then sel:LayoutSideTabPanels() end
     end)
 
-    local reg = _G["D4ErrorsRegistry"]
-    if type(reg) == "table" and type(reg.AddUIListener) == "function" then
-        reg.AddUIListener(function()
-            if self.sideTabs then
-                self:LayoutSideTabs()
-                if self.activeSideTab == "diagnostics" and self.sideTabPanels and self.sideTabPanels.diagnostics and self.sideTabPanels.diagnostics:IsShown() then
-                    self.sideTabPanels.diagnostics:Refresh()
-                end
-            end
-        end)
-    end
+    EnsureErrorListener(self)
 
     return self.sideTabButtons
 end

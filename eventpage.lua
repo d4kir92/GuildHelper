@@ -622,11 +622,7 @@ invites:RegisterEvent("GROUP_ROSTER_UPDATE")
 invites:SetScript("OnEvent", function()
     if Events.inviteQueue then C_Timer.After(0.5, function() Events:ProcessInvites() end) end
 end)
-local inviteCheck = 0
-invites:SetScript("OnUpdate", function(_, elapsed)
-    inviteCheck = inviteCheck + elapsed
-    if inviteCheck < 15 then return end
-    inviteCheck = 0
+C_Timer.NewTicker(15, function()
     local detail = Events.detail
     if not detail or not detail:IsVisible() or not detail.event then return end
     local bucket = Events:Get(detail.event)

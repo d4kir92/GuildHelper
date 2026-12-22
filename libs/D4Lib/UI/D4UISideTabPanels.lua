@@ -154,7 +154,7 @@ Builders.whatsnew = function(win)
 
     local scrollFrame, content, scrollBox, scrollBar = ST.CreatePanelScroll(panel, panelName)
     scrollFrame:SetPoint("TOPLEFT", hint, "BOTTOMLEFT", -2, -6)
-    scrollFrame:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", scrollBox and -24 or -28, 6)
+    scrollFrame:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", scrollBox and -24 or -28, scrollBox and 6 or 22)
     panel.scrollFrame = scrollFrame
     panel.content = content
     panel.scrollBox = scrollBox
@@ -306,7 +306,7 @@ Builders.info = function(win)
 
     local scrollFrame, content, scrollBox, scrollBar = ST.CreatePanelScroll(panel, panelName)
     scrollFrame:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -4)
-    scrollFrame:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", scrollBox and -24 or -28, 6)
+    scrollFrame:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", scrollBox and -24 or -28, scrollBox and 6 or 22)
     panel.scrollFrame = scrollFrame
     panel.content = content
     panel.scrollBox = scrollBox
@@ -467,6 +467,34 @@ Builders.info = function(win)
     return panel
 end
 
+local function LayoutButtonRow(container, buttons, maxWidth)
+    local x = 0
+    local y = 0
+    local rowH = 22
+    local gapX = 6
+    local gapY = 4
+    local anyShown = false
+    for _, btn in ipairs(buttons) do
+        if btn and btn:IsShown() then
+            anyShown = true
+            local w = btn:GetWidth() or 70
+            if x > 0 and x + w > maxWidth then
+                x = 0
+                y = y + rowH + gapY
+            end
+
+            btn:ClearAllPoints()
+            btn:SetPoint("TOPLEFT", container, "TOPLEFT", x, -y)
+            x = x + w + gapX
+        end
+    end
+
+    local totalH = anyShown and (y + rowH + 2) or 0
+    container:SetHeight(math.max(1, totalH))
+
+    return totalH
+end
+
 Builders.diagnostics = function(win)
     local winName = D4:GetName(win, true)
     local panelName = winName ~= "" and (winName .. "DiagTabPanel") or "D4UIDiagTab"
@@ -476,7 +504,7 @@ Builders.diagnostics = function(win)
 
     local scrollFrame, content, scrollBox, scrollBar = ST.CreatePanelScroll(panel, panelName)
     scrollFrame:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -4)
-    scrollFrame:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", scrollBox and -24 or -28, 6)
+    scrollFrame:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", scrollBox and -24 or -28, scrollBox and 6 or 22)
     panel.scrollFrame = scrollFrame
     panel.content = content
     panel.scrollBox = scrollBox
@@ -545,7 +573,8 @@ Builders.diagnostics = function(win)
     panel.EmptyErr:SetTextColor(0.35, 0.9, 0.45)
 
     panel.CopyFrame = CreateFrame("Frame", nil, content)
-    panel.CopyFrame:SetHeight(86)
+    panel.CopyFrame:SetHeight(96)
+    if panel.CopyFrame.SetClipsChildren then panel.CopyFrame:SetClipsChildren(true) end
     panel.CopyFrame:Hide()
     panel.CopyFrame.Bg = panel.CopyFrame:CreateTexture(nil, "BACKGROUND")
     panel.CopyFrame.Bg:SetAllPoints(panel.CopyFrame)
@@ -560,13 +589,24 @@ Builders.diagnostics = function(win)
         panel:Refresh()
     end)
 
-    panel.CopyBox = CreateFrame("EditBox", panelName .. "CopyBox", panel.CopyFrame)
+    panel.CopyScroll = CreateFrame("ScrollFrame", panelName .. "CopyScroll", panel.CopyFrame)
+    panel.CopyScroll:SetPoint("TOPLEFT", panel.CopyFrame, "TOPLEFT", 6, -22)
+    panel.CopyScroll:SetPoint("BOTTOMRIGHT", panel.CopyFrame, "BOTTOMRIGHT", -6, 4)
+    if panel.CopyScroll.SetClipsChildren then panel.CopyScroll:SetClipsChildren(true) end
+    panel.CopyScroll:EnableMouseWheel(true)
+    panel.CopyScroll:SetScript("OnMouseWheel", function(sel, delta)
+        local cur = sel:GetVerticalScroll() or 0
+        local maxScroll = sel:GetVerticalScrollRange() or 0
+        sel:SetVerticalScroll(math.max(0, math.min(maxScroll, cur - delta * 24)))
+    end)
+
+    panel.CopyBox = CreateFrame("EditBox", panelName .. "CopyBox", panel.CopyScroll)
     panel.CopyBox:SetMultiLine(true)
     panel.CopyBox:SetFontObject("GameFontHighlightSmall")
     panel.CopyBox:SetAutoFocus(false)
-    panel.CopyBox:SetPoint("TOPLEFT", panel.CopyFrame, "TOPLEFT", 6, -22)
-    panel.CopyBox:SetPoint("BOTTOMRIGHT", panel.CopyFrame, "BOTTOMRIGHT", -6, 4)
+    panel.CopyBox:SetWidth(240)
     panel.CopyBox:SetScript("OnEscapePressed", function(sel) sel:ClearFocus() end)
+    panel.CopyScroll:SetScrollChild(panel.CopyBox)
 
     local function ShowCopyText(text)
         panel.copyReportText = text
@@ -631,7 +671,7 @@ Builders.diagnostics = function(win)
         return row
     end
 
-    function panel:Refresh()
+    function panel:Refresh(skipMemScan)
         local width = GetPanelWidth(self, win, 38)
         self.content:SetWidth(width)
         local innerW = math.max(160, width - 16)
@@ -645,10 +685,16 @@ Builders.diagnostics = function(win)
 
         local statParts = {}
         if UpdateAddOnMemoryUsage and GetAddOnMemoryUsage and type(AddonName) == "string" then
-            pcall(UpdateAddOnMemoryUsage)
-            local ok, mem = pcall(GetAddOnMemoryUsage, AddonName)
-            if ok and type(mem) == "number" then
-                tinsert(statParts, UI:Text("LID_MEMORY") .. ": " .. FormatMemory(mem))
+            local now = GetTime and GetTime() or 0
+            if not skipMemScan and (self.lastMemScan == nil or now - self.lastMemScan >= 2.0) then
+                pcall(UpdateAddOnMemoryUsage)
+                local ok, mem = pcall(GetAddOnMemoryUsage, AddonName)
+                if ok and type(mem) == "number" then self.cachedMem = mem end
+                self.lastMemScan = now
+            end
+
+            if type(self.cachedMem) == "number" then
+                tinsert(statParts, UI:Text("LID_MEMORY") .. ": " .. FormatMemory(self.cachedMem))
             end
         end
 
@@ -683,7 +729,10 @@ Builders.diagnostics = function(win)
         self.BtnRow:SetPoint("TOPLEFT", self.content, "TOPLEFT", 8, -y)
         self.BtnRow:SetWidth(innerW)
         self.BtnRow:SetShown(hasProf)
-        if hasProf then y = y + 32 end
+        if hasProf then
+            local btnRowH = LayoutButtonRow(self.BtnRow, { self.OpenProfBtn, self.StartStopBtn, self.ReportBtn }, innerW)
+            y = y + btnRowH + 8
+        end
 
         y = y + 8
         local reg = _G["D4ErrorsRegistry"]
@@ -701,27 +750,23 @@ Builders.diagnostics = function(win)
         self.AllBugsBtn:SetText(UI:Text("LID_ALLERRORS"))
         self.CopyAllBtn:SetShown(#bucket > 0)
         self.ClearBtn:SetShown(#bucket > 0)
-        self.AllBugsBtn:ClearAllPoints()
-        if #bucket > 0 then
-            self.AllBugsBtn:SetPoint("LEFT", self.ClearBtn, "RIGHT", 6, 0)
-        else
-            self.AllBugsBtn:SetPoint("LEFT", self.ErrBtnRow, "LEFT", 0, 0)
-        end
-
         self.ErrBtnRow:ClearAllPoints()
         self.ErrBtnRow:SetPoint("TOPLEFT", self.content, "TOPLEFT", 8, -y)
         self.ErrBtnRow:SetWidth(innerW)
-        y = y + 30
+        local errBtnH = LayoutButtonRow(self.ErrBtnRow, { self.CopyAllBtn, self.ClearBtn, self.AllBugsBtn }, innerW)
+        y = y + errBtnH + 8
 
         if self.copyReportText and self.copyReportText ~= "" then
             self.CopyFrame.Hint:SetText(UI:Text("LID_D4ERR_COPYHINT"))
             self.CopyFrame.CloseBtn:SetText(UI:Text("LID_D4ERR_CLOSE"))
-            self.CopyBox:SetText(self.copyReportText)
             self.CopyFrame:ClearAllPoints()
             self.CopyFrame:SetPoint("TOPLEFT", self.content, "TOPLEFT", 8, -y)
             self.CopyFrame:SetWidth(innerW)
+            self.CopyBox:SetWidth(math.max(120, innerW - 16))
+            self.CopyBox:SetText(self.copyReportText)
+            self.CopyScroll:SetVerticalScroll(0)
             self.CopyFrame:Show()
-            y = y + 92
+            y = y + 102
         else
             self.CopyFrame:Hide()
         end
@@ -768,7 +813,7 @@ Builders.diagnostics = function(win)
     end
 
     function panel:Layout()
-        self:Refresh()
+        self:Refresh(true)
     end
 
     panel:SetScript("OnSizeChanged", function(sel)
@@ -787,7 +832,7 @@ Builders.discord = function(win)
 
     local scrollFrame, content, scrollBox, scrollBar = ST.CreatePanelScroll(panel, panelName)
     scrollFrame:SetPoint("TOPLEFT", panel, "TOPLEFT", 4, -4)
-    scrollFrame:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", scrollBox and -24 or -28, 6)
+    scrollFrame:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", scrollBox and -24 or -28, scrollBox and 6 or 22)
     panel.scrollFrame = scrollFrame
     panel.content = content
     panel.scrollBox = scrollBox
@@ -900,7 +945,9 @@ Builders.discord = function(win)
                 local row = self.extraRows[i]
                 if row == nil then
                     row = CreateLinkRow(self.content, panelName .. "Link" .. i, function()
-                        return row.url or ""
+                        local cur = self.extraRows[i]
+
+                        return cur and cur.url or ""
                     end)
 
                     self.extraRows[i] = row
@@ -1139,6 +1186,23 @@ Builders.addons = function(win)
     panel.emptyText:SetJustifyH("CENTER")
     panel.emptyText:Hide()
 
+    function panel:LayoutBottomBar()
+        if self.selectedEntry == nil then return end
+        local barW = GetPanelWidth(self, win, 12 + GRIP_MARGIN)
+        self.linkBox:ClearAllPoints()
+        if barW < 360 then
+            self.selectedLabel:Hide()
+            self.linkBox:SetPoint("LEFT", self.bottomBar, "LEFT", 6, 0)
+        else
+            local maxLabelW = math.max(48, math.min(100, barW - 260))
+            self.selectedLabel:SetWidth(maxLabelW)
+            self.selectedLabel:Show()
+            self.linkBox:SetPoint("LEFT", self.selectedLabel, "RIGHT", 8, 0)
+        end
+
+        self.linkBox:SetPoint("RIGHT", prevBtn, "LEFT", -8, 0)
+    end
+
     function panel:SelectEntry(entry, mode, focusBox)
         self.selectedEntry = entry
         if mode then self.linkMode = mode end
@@ -1153,7 +1217,6 @@ Builders.addons = function(win)
             local url = GetSelectedUrl()
             self.hintText:Hide()
             self.selectedLabel:SetText(entry.name)
-            self.selectedLabel:Show()
             self.linkBox:SetText(url)
             self.linkBox:Show()
             for id, btn in pairs(self.modeBtns) do
@@ -1161,6 +1224,7 @@ Builders.addons = function(win)
                 if btn.SetEnabled then btn:SetEnabled(id ~= self.linkMode) end
             end
 
+            self:LayoutBottomBar()
             if focusBox then
                 self.linkBox:SetFocus()
                 self.linkBox:HighlightText()
@@ -1223,6 +1287,17 @@ Builders.addons = function(win)
         end
 
         self.countText:SetText(UI:Text("LID_INSTALLEDCOUNT", installedCount, totalCount))
+        self.shownItems = shown
+        self:LayoutRows()
+    end
+
+    function panel:LayoutRows()
+        local shown = self.shownItems
+        if shown == nil then
+            self:Refresh()
+
+            return
+        end
 
         local scrollWidth = self.scrollFrame:GetWidth() or 0
         if scrollWidth <= 0 then scrollWidth = (win:GetWidth() or 420) - (win.leftInset or 4) - 46 end
@@ -1254,10 +1329,15 @@ Builders.addons = function(win)
                 row.ActionBtn:Hide()
             end
 
-            local rightInset = row.ActionBtn:IsShown() and -(row.ActionBtn:GetWidth() + 16) or -8
+            local actionW = row.ActionBtn:IsShown() and (row.ActionBtn:GetWidth() + 16) or 8
+            local badgeW = item.installed and ((row.Badge.GetStringWidth and row.Badge:GetStringWidth() or 60) + 10) or 0
+            local maxNameW = math.max(48, width - 54 - actionW - badgeW)
+            local rawNameW = row.Name.GetStringWidth and row.Name:GetStringWidth() or maxNameW
+            row.Name:SetWidth(math.min(rawNameW + 2, maxNameW))
+
             row.Desc:ClearAllPoints()
             row.Desc:SetPoint("TOPLEFT", row.Name, "BOTTOMLEFT", 0, -2)
-            row.Desc:SetPoint("RIGHT", row, "RIGHT", rightInset, 0)
+            row.Desc:SetPoint("RIGHT", row, "RIGHT", -actionW, 0)
             row.Desc:SetHeight(28)
 
             row:ClearAllPoints()
@@ -1275,6 +1355,7 @@ Builders.addons = function(win)
         self.emptyText:SetShown(#shown == 0)
         self.content:SetHeight(math.max(1, y))
         self:UpdateRowHighlight()
+        self:LayoutBottomBar()
 
         if self.scrollBox and self.scrollBox.FullUpdate and ScrollBoxConstants then
             self.scrollBox:FullUpdate(ScrollBoxConstants.UpdateImmediately)
@@ -1282,7 +1363,7 @@ Builders.addons = function(win)
     end
 
     function panel:Layout()
-        self:Refresh()
+        self:LayoutRows()
     end
 
     panel:SetScript("OnSizeChanged", function(sel)

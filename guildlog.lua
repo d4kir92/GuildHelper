@@ -372,6 +372,7 @@ function Log:GetGroupGuildMembers()
 end
 
 function Log:OnEncounterEnd(encounterID, encounterName, success)
+    if not GuildHelper:CanAccessValues(encounterID, encounterName, success) then return end
     if success ~= 1 and success ~= true then
         self:Debug("ENCOUNTER_END ohne Erfolg, ignoriert")
         return
@@ -1350,7 +1351,7 @@ Log.events:RegisterEvent("GUILD_ROSTER_UPDATE")
 for _, event in ipairs({"PLAYER_LEVEL_UP", "ACHIEVEMENT_EARNED", "CHAT_MSG_GUILD_ACHIEVEMENT", "ENCOUNTER_END"}) do
     if not C_EventUtils or not C_EventUtils.IsEventValid or C_EventUtils.IsEventValid(event) then Log.events:RegisterEvent(event) end
 end
-if Log.FINALNPCLAYERS[GuildHelper:GetWoWBuild()] and CombatLogGetCurrentEventInfo then
+if not GuildHelper:IsForever() and Log.FINALNPCLAYERS[GuildHelper:GetWoWBuild()] and CombatLogGetCurrentEventInfo then
     pcall(Log.events.RegisterEvent, Log.events, "COMBAT_LOG_EVENT_UNFILTERED")
 end
 Log.events:RegisterEvent("PLAYER_LOGIN")
@@ -1359,7 +1360,7 @@ Log.events:SetScript("OnEvent", function(_, event, arg1, arg2, _, _, arg5)
         if GuildHelper:GetConfig("LOGDEBUG", false) == true and GuildHelper.FeedbackShare and GuildHelper.FeedbackShare:IsDeveloper() then Log:SetDebug(true) end
     elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
         local _, subEvent, _, _, _, _, _, destGUID = CombatLogGetCurrentEventInfo()
-        if subEvent == "UNIT_DIED" then Log:OnUnitDied(destGUID) end
+        if GuildHelper:CanAccessValues(subEvent, destGUID) and subEvent == "UNIT_DIED" then Log:OnUnitDied(destGUID) end
     elseif event == "ENCOUNTER_END" then
         Log:OnEncounterEnd(arg1, arg2, arg5)
     elseif event == "PLAYER_LEVEL_UP" then

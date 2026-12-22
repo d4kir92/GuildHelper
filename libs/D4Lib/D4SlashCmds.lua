@@ -183,9 +183,9 @@ function D4:AddSlash(name, func, opts)
     if type(name) ~= "string" then return end
     if type(func) ~= "function" then return end
     local key = "/" .. string.lower(name)
-    RecordAddonSlash(key, opts)
     if cmds[key] then return end
     cmds[key] = func
+    RecordAddonSlash(key, opts)
     HookChatEditBoxes()
 end
 
@@ -195,9 +195,9 @@ function D4:AddSlashAlias(name, target, opts)
     target = string.match(target, "^/?([^%s]+)$")
     if not target then return end
     local key = "/" .. string.lower(name)
-    RecordAddonSlash(key, opts)
     if cmds[key] then return end
     cmds[key] = string.lower(target)
+    RecordAddonSlash(key, opts)
     HookChatEditBoxes()
 end
 
