@@ -7,6 +7,7 @@ Sync.DEPRECATE = nil
 Sync.DEPRECATE_TTL = 86400
 Sync.DEPRECATE_COOLDOWN = 300
 Sync.DEPRECATE_CANCEL_COUNT = 4
+Sync.DEPRECATE_MAX_KEYS = 20
 Sync.DEPRECATE_REASONS = {
     NET = "LID_SYNCDEPRECATE_NET",
     BUG = "LID_SYNCDEPRECATE_BUG",
@@ -186,6 +187,7 @@ function Sync:GetOwnName()
         local memberName, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, memberGUID = GetGuildRosterInfo(index)
         if GuildHelper:CanAccessValues(memberGUID, memberName) and memberGUID == guid and memberName then
             self.ownNameCache = {guid = guid, name = memberName}
+            self.ownKey = nil
 
             return memberName
         end
@@ -1126,6 +1128,15 @@ end
 function Sync:RecordDeprecateHeard(key, senderKey, now)
     local bucket = self.deprecateHeard[key]
     if not bucket then
+        local keys = 0
+        for existingKey in pairs(self.deprecateHeard) do
+            if self:CountRecentDeprecatePeers(existingKey, now) == 0 then
+                self.deprecateHeard[existingKey] = nil
+            else
+                keys = keys + 1
+            end
+        end
+        if keys >= self.DEPRECATE_MAX_KEYS then return end
         bucket = {}
         self.deprecateHeard[key] = bucket
     end
@@ -1179,9 +1190,12 @@ function Sync:OnDeprecateMessage(message, sender)
     local ownVer = GuildHelper:GetVersion()
     local cmp = self:CompareVersion(ownVer, minVer)
     if cmp == nil or cmp >= 0 then return end
-    if self.sessionUnlockedMin and self:CompareVersion(self.sessionUnlockedMin, minVer) == 0 then return end
+    if self.sessionUnlockedMin and self:CompareVersion(minVer, self.sessionUnlockedMin) <= 0 then return end
     local votes = self.deprecateVotes[key]
     if not votes then
+        local keyCount = 0
+        for _ in pairs(self.deprecateVotes) do keyCount = keyCount + 1 end
+        if keyCount >= self.DEPRECATE_MAX_KEYS then return end
         votes = {}
         self.deprecateVotes[key] = votes
     end
@@ -1269,6 +1283,12 @@ function Sync:UnlockSync()
     if GuildHelper.Window and GuildHelper.Window.UpdateDeprecateBanner then GuildHelper.Window:UpdateDeprecateBanner() end
     print("|cff33cc66[GuildHelper]|r " .. GuildHelper:Trans("LID_SYNCDEPRECATE_UNLOCKED"))
     self:ScheduleInfo(2)
+    C_Timer.After(4, function()
+        if not Sync.disabled and IsInGuild() then
+            Sync:Send("Q")
+            if GuildHelper.Feedback and GuildHelper.Feedback.Request then GuildHelper.Feedback:Request() end
+        end
+    end)
 end
 
 function Sync:IsSupportedVersion(version)
@@ -1899,7 +1919,16 @@ function Sync:WatchChat()
         end
 
         if not GuildHelper:CanAccessValue(first) or first ~= "" then
-            if Sync.debug and GuildHelper:CanAccessValue(first) and type(first) == "string" then print("RAW", format("%q", first)) end
+            if GuildHelper:CanAccessValue(first) and type(first) == "string" then
+                if ERR_CHAT_PLAYER_NOT_FOUND_S then
+                    if not Sync.missingPlayerPattern then
+                        Sync.missingPlayerPattern = "^" .. ERR_CHAT_PLAYER_NOT_FOUND_S:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"):gsub("%%%%s", "(.+)") .. "$"
+                    end
+                    local missing = first:match(Sync.missingPlayerPattern)
+                    if missing and missing ~= "" then Sync:DropTarget(Sync.PREFIX, missing) end
+                end
+                if Sync.debug then print("RAW", format("%q", first)) end
+            end
 
             return
         end

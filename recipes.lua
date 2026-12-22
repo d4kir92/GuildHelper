@@ -306,6 +306,20 @@ function Recipes:GetOnlineCrafterTargets()
     return whisperTargets, guildTargets
 end
 
+function Recipes:IsMemberOnline(fullName)
+    if type(fullName) ~= "string" or fullName == "" then return false end
+    local targetKey = Sync:GetKey(fullName)
+    local total = GetNumGuildMembers and GetNumGuildMembers() or 0
+    for index = 1, total do
+        local name, _, _, _, _, _, _, _, online = GetGuildRosterInfo(index)
+        if GuildHelper:CanAccessValues(name, online) and type(name) == "string" and Sync:GetKey(name) == targetKey then
+            return online == true
+        end
+    end
+
+    return false
+end
+
 function Recipes:PumpPullQueue()
     if self.pullTimer or not self.pullQueue or #self.pullQueue == 0 then return end
     if Sync.IsDisabled and Sync:IsDisabled() then
@@ -319,11 +333,16 @@ function Recipes:PumpPullQueue()
 
         return
     end
-    local item = tremove(self.pullQueue, 1)
-    if item then
-        self:RequestPlayer(item.member, true)
+    local sentAny = false
+    while #self.pullQueue > 0 do
+        local item = tremove(self.pullQueue, 1)
+        if item and item.member and self:IsMemberOnline(item.member.name or item.member.short) then
+            self:RequestPlayer(item.member, true)
+            sentAny = true
+            break
+        end
     end
-    if #self.pullQueue == 0 then return end
+    if not sentAny or #self.pullQueue == 0 then return end
     local nextItem = self.pullQueue[1]
     local delay = nextItem and nextItem.whisper and self.PULL_INTERVAL_WHISPER or self.PULL_INTERVAL_GUILD
     self.pullTimer = true
@@ -337,6 +356,7 @@ function Recipes:Request()
     local guild = Sync:GetGuildKey()
     local now = GetTime()
     if not guild or (Sync.IsDisabled and Sync:IsDisabled()) then return end
+    if self.pullTimer or (self.pullQueue and #self.pullQueue > 0) then return end
     if self.requestGuild == guild and now - self.requestTime < 300 then return end
     self.requestGuild, self.requestTime = guild, now
     local whisperTargets, guildTargets = self:GetOnlineCrafterTargets()
@@ -383,9 +403,14 @@ function Recipes:ScheduleRespond(guild, attempt)
         local name = Sync:GetOwnName()
         local data = name and Sync:GetData(name)
         Recipes:ReplayRemovals(data)
-        local sent = Recipes.sent[guild] or {}
+        Recipes.sent[guild] = Recipes.sent[guild] or {}
+        local sent = Recipes.sent[guild]
+        local nowTs = GetTime()
         for key, recipes in pairs(data and data.recipes or {}) do
-            if not sent[key] or GetTime() - sent[key] >= Recipes.ANSWER_COOLDOWN then Recipes:Publish(key, recipes) end
+            if not sent[key] or nowTs - sent[key] >= Recipes.ANSWER_COOLDOWN then
+                Recipes:Publish(key, recipes)
+                sent[key] = nowTs
+            end
         end
     end)
 end
@@ -667,7 +692,7 @@ function Recipes:Capture(craft)
     entry.recipes[key] = recipes
     self.sent[guild] = self.sent[guild] or {}
     local sent = self.sent[guild]
-    if changed or not sent[key] or GetTime() - sent[key] >= 300 then
+    if changed or not sent[key] or GetTime() - sent[key] >= self.ANSWER_COOLDOWN then
         self:Publish(key, recipes)
         sent[key] = GetTime()
     end

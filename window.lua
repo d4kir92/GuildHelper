@@ -926,6 +926,7 @@ function Window:ApplySize()
     local frame = self.frame
     frame:SetSize(max(self.MINWIDTH, GuildHelper:GetConfig("WIDTH", self.WIDTH)), max(self.MINHEIGHT, GuildHelper:GetConfig("HEIGHT", self.HEIGHT)))
     self:SetScaleKeepPosition(GuildHelper:GetConfig("SCALE", 1))
+    self:UpdateDeprecateBanner()
 end
 
 function Window:ResetSize()
@@ -1047,11 +1048,13 @@ function Window:CreateDeprecateBanner()
     title:SetPoint("TOPLEFT", bar, "TOPLEFT", 12, -7)
     title:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -12, -7)
     title:SetJustifyH("LEFT")
+    title:SetWordWrap(true)
     title:SetTextColor(1, 0.85, 0.85)
     local sub = Theme:Text(bar, 11, "muted")
     sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
     sub:SetPoint("TOPRIGHT", title, "BOTTOMRIGHT", 0, -2)
     sub:SetJustifyH("LEFT")
+    sub:SetWordWrap(true)
     sub:SetTextColor(0.95, 0.72, 0.72)
     bar.title, bar.sub = title, sub
     bar:Hide()
@@ -1073,6 +1076,9 @@ function Window:UpdateDeprecateBanner()
         bar.sub:SetTextColor(0.95, 0.72, 0.72)
         bar.title:SetText(format(GuildHelper:Trans("LID_SYNCDEPRECATE_BANNER"), ownVer, tostring(block.min or "?"), reasonText))
         bar.sub:SetText(format(GuildHelper:Trans("LID_SYNCDEPRECATE_BANNER_SUB"), sourceText))
+        local titleH = bar.title.GetStringHeight and bar.title:GetStringHeight() or 16
+        local subH = bar.sub.GetStringHeight and bar.sub:GetStringHeight() or 14
+        bar:SetHeight(max(46, floor(titleH + subH + 18 + 0.5)))
     end
     if self.viewBar then
         self.viewBar:ClearAllPoints()
