@@ -1016,6 +1016,14 @@ function Sync:GetOnlineGuildCount()
     return count
 end
 
+function Sync:ScaleJitter(minDelay, baseMax, factor, cap)
+    local online = self:GetOnlineGuildCount()
+    local spanMax = min(cap or 120, max(baseMax or minDelay, floor(online * (factor or 0.5))))
+    if spanMax <= minDelay then return minDelay end
+
+    return minDelay + random() * (spanMax - minDelay)
+end
+
 function Sync:IsDisabled()
     return self.disabled == true
 end
@@ -1864,7 +1872,7 @@ function Sync:OnMessage(message, channel, sender)
     elseif message == "Q" then
         if GuildHelper.Bridge then GuildHelper.Bridge:OnQuery() end
         self.answerPending = true
-        self:ScheduleInfo(max(0, self.ANSWER_THROTTLE - (GetTime() - self.lastSend)) + random(2, 12))
+        self:ScheduleInfo(max(0, self.ANSWER_THROTTLE - (GetTime() - self.lastSend)) + self:ScaleJitter(2, 12, 0.5, 120))
     end
 end
 

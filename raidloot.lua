@@ -721,7 +721,8 @@ function RaidLoot:OnMessage(message, sender)
         if self.answerPending or (self.lastAnswer and now - self.lastAnswer < self.ANSWERCOOLDOWN) then return end
         self.answerPending = true
         local asked = now
-        C_Timer.After(random(3, 12), function()
+        local delay = Sync and Sync.ScaleJitter and Sync:ScaleJitter(3, 12, 0.35, 45) or random(3, 12)
+        C_Timer.After(delay, function()
             RaidLoot.answerPending = nil
             RaidLoot:AnswerQuery(asked)
         end)
@@ -729,8 +730,14 @@ function RaidLoot:OnMessage(message, sender)
         return
     end
     if message == "RL~CHK~Q" then
+        local now = GetTime()
+        if self.chkAnswerPending or (self.lastChkAnswer and now - self.lastChkAnswer < 30) then return end
+        self.chkAnswerPending = true
+        self.lastChkAnswer = now
         local attunes, flasks, pots, food, buffs = self:StoreOwnPrep()
-        C_Timer.After(random(1, 3), function()
+        local delay = Sync and Sync.ScaleJitter and Sync:ScaleJitter(1, 3, 0.25, 45) or random(1, 3)
+        C_Timer.After(delay, function()
+            RaidLoot.chkAnswerPending = nil
             if IsInGuild() then
                 Sync:Send(format("RL~CHK~%s~%d~%d~%d~%d", attunes or "", flasks or 0, pots or 0, food or 0, buffs or 0), "rl:chk:a")
             end

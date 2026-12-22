@@ -1230,7 +1230,8 @@ function Hardcore:OnMessage(message, sender)
         if self.answerPending or (self.lastAnswer and now - self.lastAnswer < self.ANSWERCOOLDOWN) then return end
         self.answerPending = true
         local asked = now
-        C_Timer.After(random(3, 18), function()
+        local delay = Sync and Sync.ScaleJitter and Sync:ScaleJitter(3, 18, 0.4, 60) or random(3, 18)
+        C_Timer.After(delay, function()
             Hardcore.answerPending = nil
             Hardcore:AnswerQuery(asked)
         end)

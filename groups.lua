@@ -1035,7 +1035,8 @@ function Groups:OnSharedQuests(message, sender)
         local now = GetTime()
         if self.questAnswerPending or (self.lastQuestSend and now - self.lastQuestSend < 300) then return end
         self.questAnswerPending = true
-        C_Timer.After(random(2, 12), function()
+        local delay = GuildHelper.Sync and GuildHelper.Sync.ScaleJitter and GuildHelper.Sync:ScaleJitter(2, 12, 0.4, 90) or random(2, 12)
+        C_Timer.After(delay, function()
             Groups.questAnswerPending = nil
             Groups:BroadcastSharedQuests(true)
         end)

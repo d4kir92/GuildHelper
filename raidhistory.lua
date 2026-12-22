@@ -1436,6 +1436,7 @@ end
 
 function RaidHistory:AnnounceRaidRun(run)
     if not run or not IsInRaid or not IsInRaid() then return end
+    if Sync.IsDisabled and Sync:IsDisabled() then return end
     if self.raidSent[run.id] and GetTime() - self.raidSent[run.id] < 30 then return end
     if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then return end
     self.raidSent[run.id] = GetTime()

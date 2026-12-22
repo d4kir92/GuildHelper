@@ -337,13 +337,14 @@ function Bank:OnMessage(message, channel, sender)
         self.requests = self.requests or {}
         if self.requests[name] and GetTime() - self.requests[name] < 60 then return end
         self.requests[name] = GetTime()
-        C_Timer.After(random(2, 6), function()
+        local delay = GuildHelper.Sync and GuildHelper.Sync.ScaleJitter and GuildHelper.Sync:ScaleJitter(2, 6, 0.25, 30) or random(2, 6)
+        C_Timer.After(delay, function()
             if not self:Store() then return end
             for index in pairs(store.tabs) do
                 local key = name .. ":" .. index
                 local claim = self.claims[key]
                 if self:Allowed(index) and (store.public[index] or rank == self.rank) and (not claim or claim.expires <= GetTime()) then
-                    self.claims[key] = {sender = GuildHelper.Groups:Name(UnitName("player") .. "-" .. GetRealmName()), expires = GetTime() + 60}
+                    self.claims[key] = {sender = GuildHelper.Groups:Self(), expires = GetTime() + 60}
                     self:Send("BK~C~" .. index .. "~" .. name, "claim:" .. key)
                     self:QueueTab(index, name)
                 end

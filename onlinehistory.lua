@@ -292,7 +292,8 @@ function History:OnRequest(sender, today, recent, old)
     if mineRecent == recent and mineOld == old then return end
     local token = {}
     self.answerTo[key] = token
-    C_Timer.After(random(3, 15), function()
+    local delay = Sync and Sync.ScaleJitter and Sync:ScaleJitter(3, 15, 0.4, 45) or random(3, 15)
+    C_Timer.After(delay, function()
         if History.answerTo[key] ~= token then return end
         History.answerTo[key] = nil
         if History.lastAnswer and GetTime() - History.lastAnswer < History.GLOBALANSWER then return end

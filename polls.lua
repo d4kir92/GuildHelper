@@ -306,7 +306,8 @@ function Polls:OnMessage(message, sender)
         if self.answerPending or (self.lastAnswer and now - self.lastAnswer < self.ANSWERCOOLDOWN) then return end
         self.answerPending = true
         local asked = now
-        C_Timer.After(random(3, 12), function()
+        local delay = Sync and Sync.ScaleJitter and Sync:ScaleJitter(3, 12, 0.35, 45) or random(3, 12)
+        C_Timer.After(delay, function()
             Polls.answerPending = nil
             Polls:AnswerQuery(asked)
         end)
