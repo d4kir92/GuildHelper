@@ -1032,6 +1032,58 @@ function Window:CreateResizeGrip()
     self.grip = grip
 end
 
+function Window:CreateDeprecateBanner()
+    local bar = CreateFrame("Frame", nil, self.frame)
+    bar:SetPoint("BOTTOMLEFT", self.frame, "TOPLEFT", 0, 4)
+    bar:SetPoint("BOTTOMRIGHT", self.frame, "TOPRIGHT", 0, 4)
+    bar:SetHeight(46)
+    Theme:Panel(bar, "panel", "border", 8)
+    local bg = bar:CreateTexture(nil, "BACKGROUND", nil, 1)
+    bg:SetPoint("TOPLEFT", bar, "TOPLEFT", 2, -2)
+    bg:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", -2, 2)
+    bg:SetColorTexture(0.28, 0.06, 0.06, 0.92)
+    bar.bgTint = bg
+    local title = Theme:Text(bar, 13, "text")
+    title:SetPoint("TOPLEFT", bar, "TOPLEFT", 12, -7)
+    title:SetPoint("TOPRIGHT", bar, "TOPRIGHT", -12, -7)
+    title:SetJustifyH("LEFT")
+    title:SetTextColor(1, 0.85, 0.85)
+    local sub = Theme:Text(bar, 11, "muted")
+    sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -2)
+    sub:SetPoint("TOPRIGHT", title, "BOTTOMRIGHT", 0, -2)
+    sub:SetJustifyH("LEFT")
+    sub:SetTextColor(0.95, 0.72, 0.72)
+    bar.title, bar.sub = title, sub
+    bar:Hide()
+    self.deprecateBanner = bar
+    self:UpdateDeprecateBanner()
+end
+
+function Window:UpdateDeprecateBanner()
+    local bar = self.deprecateBanner
+    if not bar then return end
+    local Sync = GuildHelper.Sync
+    local block = Sync and Sync.GetActiveBlock and Sync:GetActiveBlock() or nil
+    bar:SetShown(block ~= nil)
+    if block then
+        local ownVer = tostring(GuildHelper:GetVersion() or "?")
+        local reasonText = Sync:FormatDeprecateReason(block.reason)
+        local sourceText = Sync:GetDeprecateSourceText(block)
+        bar.title:SetTextColor(1, 0.88, 0.88)
+        bar.sub:SetTextColor(0.95, 0.72, 0.72)
+        bar.title:SetText(format(GuildHelper:Trans("LID_SYNCDEPRECATE_BANNER"), ownVer, tostring(block.min or "?"), reasonText))
+        bar.sub:SetText(format(GuildHelper:Trans("LID_SYNCDEPRECATE_BANNER_SUB"), sourceText))
+    end
+    if self.viewBar then
+        self.viewBar:ClearAllPoints()
+        if block then
+            self.viewBar:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, 4)
+        else
+            self.viewBar:SetPoint("BOTTOMLEFT", self.frame, "TOPLEFT", 0, 4)
+        end
+    end
+end
+
 function Window:CreateViewBar()
     local bar = CreateFrame("Frame", nil, self.frame)
     bar:SetPoint("BOTTOMLEFT", self.frame, "TOPLEFT", 0, 4)
@@ -1157,13 +1209,16 @@ function Window:Create()
     self.closeButton = self:CreateCloseButton()
     self:CreateMuteButton()
     self:CreateResizeGrip()
+    self:CreateDeprecateBanner()
     self:CreateViewBar()
+    self:UpdateDeprecateBanner()
     self:ApplySize()
     frame:SetScript("OnShow", function()
         if GuildHelper.Notifications then GuildHelper.Notifications:Suppress() end
         Window:UpdateLogo()
         Window:UpdateGuildName()
         Window:UpdateMuteButton()
+        Window:UpdateDeprecateBanner()
         Window:UpdateViewBar()
         Window:SelectPage(Window.current or GuildHelper:GetConfig("PAGE", "dashboard"))
         if GuildHelper.Settings then GuildHelper.Settings:ShowSetup() end
@@ -1181,6 +1236,7 @@ function Window:Create()
         Window:UpdateLogo()
         Window:UpdateGuildName()
         Window:UpdateMuteButton()
+        Window:UpdateDeprecateBanner()
         Window:UpdateViewBar()
     end)
 

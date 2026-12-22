@@ -228,28 +228,175 @@ function Recipes:Publish(key, recipes, response)
     return #records
 end
 
+Recipes.WHISPER_MIN_VERSION = "1.0.6"
+Recipes.ANSWER_COOLDOWN = 1800
+Recipes.PULL_INTERVAL_WHISPER = 3
+Recipes.PULL_INTERVAL_GUILD = 6
+Recipes.PULL_MAX_WHISPER = 40
+Recipes.PULL_MAX_GUILD = 10
+Recipes.PULL_STALE_AGE = 3600
+Recipes.lastGuildRecipeAt = 0
+
+function Recipes:HasCraftingProfession(data)
+    if not data or type(data.professions) ~= "table" then return false end
+    for _, prof in ipairs(data.professions) do
+        local id = Sync.GetProfessionID and Sync:GetProfessionID(prof[1], prof[4]) or prof[4]
+        if (Sync.IsCraftingProfession and Sync:IsCraftingProfession(id)) or id == 185 or id == 129 or (id and self.SERVICEBYSKILL[id]) then
+            return true
+        end
+    end
+
+    return false
+end
+
+function Recipes:SupportsWhisperPull(name)
+    if not name or not Sync.IsVersionAtLeast then return false end
+    local ver = Sync:GetSenderVersion(name)
+
+    return Sync:IsVersionAtLeast(ver, self.WHISPER_MIN_VERSION)
+end
+
+function Recipes:BuildCrafterTarget(fullName, seen, cooldowns, now)
+    if not GuildHelper:CanAccessValue(fullName) or type(fullName) ~= "string" or fullName == "" or Sync:IsOwnSender(fullName) then return nil end
+    local shortName = strsplit("-", fullName)
+    local lowerKey = Sync:GetKey(shortName)
+    if seen[lowerKey] or not Sync:IsModernSender(fullName) then return nil end
+    seen[lowerKey] = true
+    local data = Sync:GetData(shortName)
+    if not self:HasCraftingProfession(data) then return nil end
+    local reqKey = self:PlayerRequestKey(shortName)
+    local lastPulled = reqKey and cooldowns[reqKey] or 0
+    if now - lastPulled < self.PULL_STALE_AGE then return nil end
+    local hasRecipes = data and type(data.recipes) == "table" and next(data.recipes) ~= nil
+
+    return {
+        name = fullName,
+        short = shortName,
+        online = true,
+        remote = false,
+        missing = not hasRecipes,
+        lastPulled = lastPulled,
+    }
+end
+
+function Recipes:GetOnlineCrafterTargets()
+    local whisperTargets, guildTargets = {}, {}
+    local seen = {}
+    local cooldowns = GuildHelper:GetConfig("RECIPE_REQUEST_TIMES", {})
+    local now = time()
+    local total = GetNumGuildMembers and GetNumGuildMembers() or 0
+    for index = 1, total do
+        local fullName, _, _, _, _, _, _, _, online = GetGuildRosterInfo(index)
+        if online and GuildHelper:CanAccessValue(online) then
+            local entry = self:BuildCrafterTarget(fullName, seen, cooldowns, now)
+            if entry then
+                tinsert(self:SupportsWhisperPull(fullName) and whisperTargets or guildTargets, entry)
+            end
+        end
+    end
+    local sortFn = function(a, b)
+        if a.missing ~= b.missing then return a.missing end
+        if a.lastPulled ~= b.lastPulled then return a.lastPulled < b.lastPulled end
+
+        return a.short < b.short
+    end
+    table.sort(whisperTargets, sortFn)
+    table.sort(guildTargets, sortFn)
+
+    return whisperTargets, guildTargets
+end
+
+function Recipes:PumpPullQueue()
+    if self.pullTimer or not self.pullQueue or #self.pullQueue == 0 then return end
+    if Sync.IsDisabled and Sync:IsDisabled() then
+        wipe(self.pullQueue)
+
+        return
+    end
+    local guild = Sync:GetGuildKey()
+    if not guild or self.pullGuild ~= guild then
+        wipe(self.pullQueue)
+
+        return
+    end
+    local item = tremove(self.pullQueue, 1)
+    if item then
+        self:RequestPlayer(item.member, true)
+    end
+    if #self.pullQueue == 0 then return end
+    local nextItem = self.pullQueue[1]
+    local delay = nextItem and nextItem.whisper and self.PULL_INTERVAL_WHISPER or self.PULL_INTERVAL_GUILD
+    self.pullTimer = true
+    C_Timer.After(delay, function()
+        Recipes.pullTimer = false
+        Recipes:PumpPullQueue()
+    end)
+end
+
 function Recipes:Request()
     local guild = Sync:GetGuildKey()
     local now = GetTime()
-    if not guild or (self.requestGuild == guild and now - self.requestTime < 300) then return end
+    if not guild or (Sync.IsDisabled and Sync:IsDisabled()) then return end
+    if self.requestGuild == guild and now - self.requestTime < 300 then return end
     self.requestGuild, self.requestTime = guild, now
-    Sync:Send("P?", nil, nil, guild)
+    local whisperTargets, guildTargets = self:GetOnlineCrafterTargets()
+    local queue = {}
+    for index = 1, min(#whisperTargets, self.PULL_MAX_WHISPER) do
+        tinsert(queue, {member = whisperTargets[index], whisper = true})
+    end
+    for index = 1, min(#guildTargets, self.PULL_MAX_GUILD) do
+        tinsert(queue, {member = guildTargets[index], whisper = false})
+    end
+    if #queue == 0 then return end
+    self.pullGuild = guild
+    self.pullQueue = queue
+    self:PumpPullQueue()
+end
+
+function Recipes:ScheduleRespond(guild, attempt)
+    local online = Sync.GetOnlineGuildCount and Sync:GetOnlineGuildCount() or 0
+    local delay
+    if attempt == 0 then
+        local maxDelay = min(240, max(15, floor(online * 1.5)))
+        delay = 4 + random() * (maxDelay - 4)
+    else
+        local backoffMax = min(30, max(10, floor(online * 0.25)))
+        delay = 4 + random() * (backoffMax - 4)
+    end
+    C_Timer.After(delay, function()
+        if Sync.IsDisabled and Sync:IsDisabled() then
+            Recipes.respondPending = nil
+
+            return
+        end
+        if Sync:GetGuildKey() ~= guild then
+            Recipes.respondPending = nil
+
+            return
+        end
+        if attempt < 6 and GetTime() - (Recipes.lastGuildRecipeAt or 0) < 3 then
+            Recipes:ScheduleRespond(guild, attempt + 1)
+
+            return
+        end
+        Recipes.respondPending = nil
+        local name = Sync:GetOwnName()
+        local data = name and Sync:GetData(name)
+        Recipes:ReplayRemovals(data)
+        local sent = Recipes.sent[guild] or {}
+        for key, recipes in pairs(data and data.recipes or {}) do
+            if not sent[key] or GetTime() - sent[key] >= Recipes.ANSWER_COOLDOWN then Recipes:Publish(key, recipes) end
+        end
+    end)
 end
 
 function Recipes:Respond()
     local guild = Sync:GetGuildKey()
-    if not guild or (self.responseGuild == guild and GetTime() - self.responseTime < 300) then return end
+    if not guild or (Sync.IsDisabled and Sync:IsDisabled()) then return end
+    if self.respondPending or (self.responseGuild == guild and GetTime() - self.responseTime < self.ANSWER_COOLDOWN) then return end
     self.responseGuild, self.responseTime = guild, GetTime()
-    C_Timer.After(random(2, 12), function()
-        if Sync:GetGuildKey() ~= guild then return end
-        local name = Sync:GetOwnName()
-        local data = name and Sync:GetData(name)
-        self:ReplayRemovals(data)
-        local sent = self.sent[guild] or {}
-        for key, recipes in pairs(data and data.recipes or {}) do
-            if not sent[key] or GetTime() - sent[key] >= 300 then self:Publish(key, recipes) end
-        end
-    end)
+    self.respondPending = true
+    self:ScheduleRespond(guild, 0)
 end
 
 function Recipes:PlayerRequestKey(name)
@@ -257,8 +404,9 @@ function Recipes:PlayerRequestKey(name)
     return guild and (guild .. "~" .. Sync:GetKey(name))
 end
 
-function Recipes:RequestPlayer(member)
-    if not member or member.remote or not member.online or GuildHelper.Members:IsSelf(member) then return end
+function Recipes:RequestPlayer(member, silent)
+    if not member or member.remote or not member.online or (GuildHelper.Members and GuildHelper.Members.IsSelf and GuildHelper.Members:IsSelf(member)) then return end
+    if Sync.IsDisabled and Sync:IsDisabled() then return end
     local key = self:PlayerRequestKey(member.short)
     if not key then return end
     local cooldowns = GuildHelper:GetConfig("RECIPE_REQUEST_TIMES", {})
@@ -283,11 +431,13 @@ function Recipes:RequestPlayer(member)
         end
     end
     C_Timer.After(120, expire)
-    Sync:Send(format("P?~%s~%s", Sync:GetKey(member.short), request.id), nil, nil, Sync:GetGuildKey())
-    if self.onProgress then self.onProgress() end
+    local targetName = member.name or member.short
+    local whisperTarget = self:SupportsWhisperPull(targetName) and targetName or nil
+    Sync:Send(format("P?~%s~%s", Sync:GetKey(member.short), request.id), nil, nil, Sync:GetGuildKey(), whisperTarget)
+    if not silent and self.onProgress then self.onProgress() end
 end
 
-function Recipes:RespondToPlayer(sender, target, id)
+function Recipes:RespondToPlayer(sender, target, id, channel, fullSender)
     local own = Sync:GetOwnName()
     if not own or Sync:GetKey(own) ~= target then return end
     local key = self:PlayerRequestKey(sender)
@@ -306,9 +456,10 @@ function Recipes:RespondToPlayer(sender, target, id)
     for skill, recipes in pairs(data and data.recipes or {}) do
         if (self:Publish(skill, recipes, packets) or 0) > 0 then shared = shared + 1 end
     end
-    Sync:Send(format("PA~%s~%d~%d", id, #packets, shared), nil, nil, guild)
+    local replyTarget = channel == "WHISPER" and (fullSender or sender) or nil
+    Sync:Send(format("PA~%s~%d~%d", id, #packets, shared), nil, nil, guild, replyTarget)
     for _, packet in ipairs(packets) do
-        Sync:Send(format("PX~%s~%s", id, packet), nil, nil, guild)
+        Sync:Send(format("PX~%s~%s", id, packet), nil, nil, guild, replyTarget)
     end
 end
 
@@ -345,12 +496,15 @@ function Recipes:StoreSnapshot(sender, key, token, recipes)
     if previous or recipes then Sync:Notify() end
 end
 
-function Recipes:OnMessage(message, sender, response)
+function Recipes:OnMessage(message, sender, response, channel, fullSender)
     if #message > 255 then return end
     if not response then
-        if message == "P?" then return self:Respond() end
+        if channel ~= "WHISPER" and (strsub(message, 1, 2) == "P~" or strsub(message, 1, 2) == "P!" or strsub(message, 1, 3) == "PX~") then
+            self.lastGuildRecipeAt = GetTime()
+        end
+        if message == "P?" and channel ~= "WHISPER" then return self:Respond() end
         local target, id = message:match("^P%?~([^~]+)~(%d+%.%d+)$")
-        if target and #id <= 23 then return self:RespondToPlayer(sender, target, id) end
+        if target and #id <= 23 then return self:RespondToPlayer(sender, target, id, channel, fullSender) end
         local ack, total, shared = message:match("^PA~(%d+%.%d+)~(%d+)~(%d+)$")
         if ack then return self:ReceivePlayerResponse(sender, ack, tonumber(total), tonumber(shared)) end
         local transfer, packet = message:match("^PX~(%d+%.%d+)~(.+)$")

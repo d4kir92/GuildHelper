@@ -618,13 +618,17 @@ function Requests:ScheduleCatchupRequest(targetId, targetRem)
     local now = GetTime()
     if self.lastRequest and now - self.lastRequest < 60 then return end
     self.catchupPending = true
+    local scheduledAt = now
     local requestedGuild = self.guild
     self.catchupTarget = targetId and {id = targetId, rem = targetRem} or nil
-    C_Timer.After(random(15, 35), function()
+    local online = Sync and Sync.GetOnlineGuildCount and Sync:GetOnlineGuildCount() or 0
+    local maxDelay = min(75, max(35, floor(online * 0.6)))
+    C_Timer.After(15 + random() * (maxDelay - 15), function()
         local target = Requests.catchupTarget
         Requests.catchupPending = nil
         Requests.catchupTarget = nil
         if Requests.guild ~= requestedGuild then return end
+        if (Requests.heardSameDigestAt or 0) >= scheduledAt then return end
         local store = Requests:GetStore()
         if not store then return end
         if target then

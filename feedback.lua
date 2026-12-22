@@ -251,6 +251,7 @@ end
 
 function Feedback:Queue(message, target)
     if not self.guild then return end
+    if GuildHelper.Sync and GuildHelper.Sync:IsDisabled() then return end
     GuildHelper.Sync:Send(message, nil, target and GuildHelper.FeedbackShare.PREFIX or self.PREFIX, nil, target)
 end
 
@@ -344,6 +345,7 @@ function Feedback:SendExtras(id, target)
 end
 
 function Feedback:Request(force)
+    if GuildHelper.Sync and GuildHelper.Sync:IsDisabled() then return end
     if not self:CheckGuild() then return end
     if not force and self.lastRequest and time() - self.lastRequest < self.REQUESTAGAIN then return end
     self.lastRequest = time()
@@ -378,13 +380,22 @@ end
 
 function Feedback:OnRequest(senderKey, sum)
     if sum == self:GetSum() or self.answerTo[senderKey] then return end
-    self:ResendOwn()
     local token = {}
     self.answerTo[senderKey] = token
-    C_Timer.After(self:IsGlobalAuthority() and 1 or random(2, 9), function()
+    local delay = 1
+    if not self:IsGlobalAuthority() then
+        local online = GuildHelper.Sync and GuildHelper.Sync.GetOnlineGuildCount and GuildHelper.Sync:GetOnlineGuildCount() or 0
+        local maxDelay = min(45, max(10, floor(online * 0.4)))
+        delay = 2 + random() * (maxDelay - 2)
+    end
+    C_Timer.After(delay, function()
+        if GuildHelper.Sync and GuildHelper.Sync:IsDisabled() then return end
         if self.answerTo[senderKey] ~= token then return end
         self.answerTo[senderKey] = nil
-        if self:CheckGuild() then self:SendIndex(senderKey) end
+        if self:CheckGuild() then
+            self:ResendOwn()
+            self:SendIndex(senderKey)
+        end
     end)
 end
 
@@ -739,6 +750,7 @@ function Feedback:ReadCommentDelete(id, cid, stamp, owner)
 end
 
 function Feedback:OnMessage(message, channel, sender)
+    if GuildHelper.Sync and GuildHelper.Sync:IsDisabled() then return end
     if channel ~= "GUILD" or type(message) ~= "string" or type(sender) ~= "string" then return end
     if not GuildHelper:CanAccessValues(message, sender) or not self:CheckGuild() then return end
     if GuildHelper.Sync and GuildHelper.Sync:ShouldIgnoreSenderMessage(sender, message, self.PREFIX) then return end
@@ -1728,11 +1740,24 @@ GuildHelper.Theme:OnRefresh(function() Feedback:Refresh() end)
 GuildHelper.Sync:OnUpdate(function()
     if Feedback.content and Feedback.content:IsVisible() then Feedback:Refresh() end
 end)
+function Feedback:DisableSync()
+    if self.events then self.events:UnregisterEvent("CHAT_MSG_ADDON") end
+    wipe(self.answerTo)
+end
+
+function Feedback:EnableSync()
+    if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
+        C_ChatInfo.RegisterAddonMessagePrefix(self.PREFIX)
+    elseif RegisterAddonMessagePrefix then
+        RegisterAddonMessagePrefix(self.PREFIX)
+    end
+    if self.events then self.events:RegisterEvent("CHAT_MSG_ADDON") end
+end
+
 Feedback.events = CreateFrame("Frame")
 Feedback.events:RegisterEvent("PLAYER_LOGIN")
 Feedback.events:RegisterEvent("PLAYER_GUILD_UPDATE")
 Feedback.events:RegisterEvent("GUILD_ROSTER_UPDATE")
-Feedback.events:RegisterEvent("CHAT_MSG_ADDON")
 Feedback.events:SetScript("OnEvent", function(_, event, prefix, message, channel, sender)
     if event == "CHAT_MSG_ADDON" then
         if prefix == Feedback.PREFIX then Feedback:OnMessage(message, channel, sender) end
@@ -1751,15 +1776,15 @@ Feedback.events:SetScript("OnEvent", function(_, event, prefix, message, channel
     if event == "PLAYER_GUILD_UPDATE" and prefix and prefix ~= "player" then return end
 
     if event == "PLAYER_LOGIN" then
-        if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
-            C_ChatInfo.RegisterAddonMessagePrefix(Feedback.PREFIX)
-        elseif RegisterAddonMessagePrefix then
-            RegisterAddonMessagePrefix(Feedback.PREFIX)
+        local blocked = GuildHelper.Sync and (GuildHelper.Sync:IsDisabled() or GuildHelper.Sync:CheckPersistedBlock())
+        if not blocked then
+            Feedback:EnableSync()
+            C_Timer.After(15, function() Feedback:Request() end)
         end
-
-        C_Timer.After(15, function() Feedback:Request() end)
     elseif Feedback.guild ~= GuildHelper.Sync:GetGuildKey() then
-        C_Timer.After(5, function() Feedback:Request() end)
+        if not (GuildHelper.Sync and GuildHelper.Sync:IsDisabled()) then
+            C_Timer.After(5, function() Feedback:Request() end)
+        end
     end
 
     Feedback:CheckGuild()

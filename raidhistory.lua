@@ -2743,13 +2743,17 @@ function RaidHistory:ScheduleCatchupRequest(targetRunId, targetRem)
     local now = GetTime()
     if self.lastRequest and now - self.lastRequest < self.REQUESTCOOLDOWN then return end
     self.catchupPending = true
+    local scheduledAt = now
     local requestedGuild = self.guild
     self.catchupTarget = targetRunId and {id = targetRunId, rem = targetRem} or nil
-    C_Timer.After(random(15, 35), function()
+    local online = Sync and Sync.GetOnlineGuildCount and Sync:GetOnlineGuildCount() or 0
+    local maxDelay = min(75, max(35, floor(online * 0.6)))
+    C_Timer.After(15 + random() * (maxDelay - 15), function()
         local target = RaidHistory.catchupTarget
         RaidHistory.catchupPending = nil
         RaidHistory.catchupTarget = nil
         if RaidHistory.guild ~= requestedGuild then return end
+        if (RaidHistory.heardSameDigestAt or 0) >= scheduledAt then return end
         local store = RaidHistory:GetStore()
         if not store then return end
         if target then

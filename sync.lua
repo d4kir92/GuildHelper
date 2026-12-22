@@ -3,6 +3,19 @@ local Sync = {}
 GuildHelper.Sync = Sync
 Sync.PREFIX = "GuildHelper"
 Sync.MIN_SYNC_MAJOR = 1
+Sync.DEPRECATE = nil
+Sync.DEPRECATE_TTL = 86400
+Sync.DEPRECATE_COOLDOWN = 300
+Sync.DEPRECATE_CANCEL_COUNT = 4
+Sync.DEPRECATE_REASONS = {
+    NET = "LID_SYNCDEPRECATE_NET",
+    BUG = "LID_SYNCDEPRECATE_BUG",
+    SYNC = "LID_SYNCDEPRECATE_SYNC",
+    SEC = "LID_SYNCDEPRECATE_SEC",
+}
+Sync.deprecateVotes = {}
+Sync.deprecateHeard = {}
+Sync.onlineCache = {time = 0, count = 0}
 Sync.SEND_THROTTLE = 15
 Sync.ANSWER_THROTTLE = 600
 Sync.lastSend = 0
@@ -676,6 +689,7 @@ function Sync:OnBundle(message, channel, sender)
     for part in payload:gmatch("[^%^]+") do
         if strsub(part, 1, 2) == "V~" then
             self:ApplyVersionMessage(sender, part)
+            self:MaybeNotifyDeprecatedPeer(sender)
         end
     end
     if not self:IsOwnSender(sender) and self:IsLegacySender(sender) then
@@ -694,6 +708,7 @@ function Sync:OnBundle(message, channel, sender)
 end
 
 function Sync:Send(message, key, prefix, guild, target)
+    if self.disabled then return end
     if (target == nil and not IsInGuild()) or type(message) ~= "string" or #message > 255 then return end
     if self.bundle and target == nil and self:AddBundlePart(message, key, prefix or self.PREFIX, guild) then return end
     for _, item in ipairs(self.queue) do
@@ -737,7 +752,7 @@ function Sync:DropTarget(prefix, target)
     return dropped
 end
 
-Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", RL = "raidloot", HC = "hardcore", PL = "polls", SQ = "groups", GW = "groups", BR = "bridge", GR = "bridge", GS = "bridge", GSL = "bridge", GSC = "bridge", F = "groups"}
+Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", RL = "raidloot", HC = "hardcore", PL = "polls", SQ = "groups", GW = "groups", BR = "bridge", GR = "bridge", GS = "bridge", GSL = "bridge", GSC = "bridge", F = "groups", VD = "version"}
 Sync.CATEGORYKINDS = {I = "info", S = "specs", T = "specs", M = "specs", A = "account", R = "avatar", V = "version", L = "layer", H = "history", P = "recipes", Q = "query", O = "orders"}
 function Sync:GetCategory(prefix, message)
     local map = GuildHelper.GuildMap
@@ -947,6 +962,313 @@ function Sync:GetVersionMajor(version)
     if type(version) ~= "string" or version == "" then return nil end
 
     return tonumber(version:match("^(%d+)%."))
+end
+
+function Sync:ParseVersion(version)
+    if type(version) ~= "string" or version == "" then return nil end
+    local major, minor, patch = version:match("^(%d+)%.(%d+)%.(%d+)")
+    if not major then
+        major, minor = version:match("^(%d+)%.(%d+)$")
+        if not major then return nil end
+        patch = "0"
+    end
+
+    return tonumber(major), tonumber(minor), tonumber(patch)
+end
+
+function Sync:CompareVersion(first, second)
+    local a1, a2, a3 = self:ParseVersion(first)
+    local b1, b2, b3 = self:ParseVersion(second)
+    if not a1 or not b1 then return nil end
+    if a1 ~= b1 then return a1 > b1 and 1 or -1 end
+    if a2 ~= b2 then return a2 > b2 and 1 or -1 end
+    if a3 ~= b3 then return a3 > b3 and 1 or -1 end
+
+    return 0
+end
+
+function Sync:IsVersionAtLeast(version, minVersion)
+    local cmp = self:CompareVersion(version, minVersion)
+
+    return cmp ~= nil and cmp >= 0
+end
+
+function Sync:GetOnlineGuildCount()
+    local now = GetTime()
+    local cache = self.onlineCache
+    if cache.time and now - cache.time < 15 then return cache.count end
+    local count = 0
+    if GetNumGuildMembers then
+        local total, online = GetNumGuildMembers()
+        if type(online) == "number" and online > 0 then
+            count = online
+        elseif type(total) == "number" and total > 0 and GetGuildRosterInfo then
+            for index = 1, total do
+                local _, _, _, _, _, _, _, _, isOnline = GetGuildRosterInfo(index)
+                if GuildHelper:CanAccessValue(isOnline) and isOnline then count = count + 1 end
+            end
+        end
+    end
+    cache.time, cache.count = now, count
+
+    return count
+end
+
+function Sync:IsDisabled()
+    return self.disabled == true
+end
+
+function Sync:GetActiveBlock()
+    if not self.disabled or type(self.activeBlock) ~= "table" then return nil end
+
+    return self.activeBlock
+end
+
+function Sync:SanitizeDeprecateReason(reason)
+    if type(reason) ~= "string" then return "" end
+    local text = reason
+    text = text:gsub("|c%x%x%x%x%x%x%x%x", "")
+    text = text:gsub("|r", "")
+    text = text:gsub("|H[^|]*|h([^|]*)|h", "%1")
+    text = text:gsub("|T[^|]*|t", "")
+    text = text:gsub("|A[^|]*|a", "")
+    text = text:gsub("|K[^|]*|k", "")
+    text = text:gsub("[|~%c]", " ")
+    text = text:gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
+    if #text > 80 then text = strsub(text, 1, 80) end
+
+    return text
+end
+
+function Sync:FormatDeprecateReason(reason)
+    if type(reason) == "string" and self.DEPRECATE_REASONS[reason] then
+        return GuildHelper:Trans(self.DEPRECATE_REASONS[reason])
+    end
+    local clean = self:SanitizeDeprecateReason(reason)
+    if clean ~= "" then return clean end
+
+    return GuildHelper:Trans("LID_SYNCDEPRECATE_GENERIC")
+end
+
+function Sync:GetDeprecateSourceText(block)
+    if block and block.byDev then return GuildHelper:Trans("LID_SYNCDEPRECATE_BY_DEV") end
+
+    return format(GuildHelper:Trans("LID_SYNCDEPRECATE_BY_PEERS"), block and block.count or 1)
+end
+
+function Sync:PrintDeprecateNotice(block)
+    if not block or self.deprecatePrinted then return end
+    self.deprecatePrinted = true
+    local ownVer = tostring(GuildHelper:GetVersion() or "?")
+    local reasonText = self:FormatDeprecateReason(block.reason)
+    local sourceText = self:GetDeprecateSourceText(block)
+    print("|cffff4444[GuildHelper]|r " .. format(GuildHelper:Trans("LID_SYNCDEPRECATE_CHAT"), ownVer, tostring(block.min or "?"), reasonText, sourceText))
+end
+
+function Sync:GetOnlineKnownPeerCount()
+    local store = self:GetStore()
+    local total = GetNumGuildMembers and GetNumGuildMembers() or 0
+    if not store or total == 0 or not GetGuildRosterInfo then return 0 end
+    local count = 0
+    for index = 1, total do
+        local name, _, _, _, _, _, _, _, online = GetGuildRosterInfo(index)
+        if online and GuildHelper:CanAccessValues(name, online) and type(name) == "string" and not self:IsOwnSender(name) then
+            local entry = store[self:GetKey(name)]
+            if entry and type(entry.version) == "string" and entry.version ~= "" then count = count + 1 end
+        end
+    end
+
+    return count
+end
+
+function Sync:GetDeprecateQuorum()
+    return self:GetOnlineKnownPeerCount() < 6 and 2 or 3
+end
+
+function Sync:IsSenderInGuild(sender)
+    if type(sender) ~= "string" or sender == "" then return false end
+    local Members = GuildHelper.Members
+    if Members and Members.IsInGuildByName and Members.list and #Members.list > 0 then
+        return Members:IsInGuildByName(sender)
+    end
+    local total = GetNumGuildMembers and GetNumGuildMembers() or 0
+    if total == 0 or not GetGuildRosterInfo then return false end
+    local targetKey = self:GetKey(sender)
+    for index = 1, total do
+        local name = GetGuildRosterInfo(index)
+        if GuildHelper:CanAccessValue(name) and type(name) == "string" and self:GetKey(name) == targetKey then
+            return true
+        end
+    end
+
+    return false
+end
+
+function Sync:IsDeveloperSender(sender)
+    return GuildHelper.FeedbackShare ~= nil and GuildHelper.FeedbackShare.IsDeveloperName ~= nil and GuildHelper.FeedbackShare:IsDeveloperName(sender) == true
+end
+
+function Sync:CountRecentDeprecatePeers(key, now)
+    local bucket = self.deprecateHeard[key]
+    if not bucket then return 0 end
+    local count = 0
+    for senderKey, stamp in pairs(bucket) do
+        if now - stamp > self.DEPRECATE_COOLDOWN then
+            bucket[senderKey] = nil
+        else
+            count = count + 1
+        end
+    end
+
+    return count
+end
+
+function Sync:RecordDeprecateHeard(key, senderKey, now)
+    local bucket = self.deprecateHeard[key]
+    if not bucket then
+        bucket = {}
+        self.deprecateHeard[key] = bucket
+    end
+    bucket[senderKey] = now
+end
+
+function Sync:ScheduleDeprecateNotice()
+    local dep = self.DEPRECATE
+    if type(dep) ~= "table" or type(dep.min) ~= "string" or self.disabled or not IsInGuild() then return end
+    if not self:IsVersionAtLeast(GuildHelper:GetVersion(), dep.min) then return end
+    local reason = self:SanitizeDeprecateReason(dep.reason or "")
+    local key = dep.min .. "\0" .. reason
+    local now = GetTime()
+    if self.deprecatePending or (self.lastDeprecateSent and now - self.lastDeprecateSent < self.DEPRECATE_COOLDOWN) then return end
+    if self:CountRecentDeprecatePeers(key, now) >= self.DEPRECATE_CANCEL_COUNT then return end
+    local guild = self:GetGuildKey()
+    if not guild then return end
+    self.deprecatePending = true
+    C_Timer.After(2 + random() * 14, function()
+        Sync.deprecatePending = nil
+        if Sync.disabled or Sync:GetGuildKey() ~= guild then return end
+        local cur = Sync.DEPRECATE
+        if type(cur) ~= "table" or cur.min ~= dep.min then return end
+        local ts = GetTime()
+        if Sync:CountRecentDeprecatePeers(key, ts) >= Sync.DEPRECATE_CANCEL_COUNT then return end
+        Sync.lastDeprecateSent = ts
+        Sync:Send(format("VD~%s~%s", dep.min, reason), "VD", nil, guild)
+    end)
+end
+
+function Sync:MaybeNotifyDeprecatedPeer(sender)
+    local dep = self.DEPRECATE
+    if type(dep) ~= "table" or type(dep.min) ~= "string" or self.disabled then return end
+    local ver = self:GetSenderVersion(sender)
+    local cmp = self:CompareVersion(ver, dep.min)
+    if cmp ~= nil and cmp < 0 then self:ScheduleDeprecateNotice() end
+end
+
+function Sync:OnDeprecateMessage(message, sender)
+    if self.disabled or self:IsOwnSender(sender) then return end
+    local minVer, rawReason = message:match("^VD~(%d+%.%d+%.%d+)~(.*)$")
+    if not minVer or #minVer > 24 or not self:ParseVersion(minVer) then return end
+    if not self:IsSenderInGuild(sender) then return end
+    local byDev = self:IsDeveloperSender(sender)
+    local senderVer = self:GetSenderVersion(sender)
+    if not byDev and not self:IsVersionAtLeast(senderVer, minVer) then return end
+    local reason = self:SanitizeDeprecateReason(rawReason)
+    local key = minVer .. "\0" .. reason
+    local senderKey = self:GetKey(sender)
+    self:RecordDeprecateHeard(key, senderKey, GetTime())
+    local ownVer = GuildHelper:GetVersion()
+    local cmp = self:CompareVersion(ownVer, minVer)
+    if cmp == nil or cmp >= 0 then return end
+    if self.sessionUnlockedMin and self:CompareVersion(self.sessionUnlockedMin, minVer) == 0 then return end
+    local votes = self.deprecateVotes[key]
+    if not votes then
+        votes = {}
+        self.deprecateVotes[key] = votes
+    end
+    votes[senderKey] = true
+    local count = 0
+    for _ in pairs(votes) do count = count + 1 end
+    if byDev or count >= self:GetDeprecateQuorum() then
+        self:ActivateDeprecateBlock(minVer, reason, count, byDev)
+    end
+end
+
+function Sync:ActivateDeprecateBlock(minVer, reason, count, byDev, skipPersist)
+    local block = {
+        min = minVer,
+        reason = self:SanitizeDeprecateReason(reason or ""),
+        at = time(),
+        count = count or 1,
+        byDev = byDev and true or nil,
+    }
+    if not skipPersist then
+        GHTAB = GHTAB or {}
+        GHTAB.SYNCBLOCK = block
+    end
+    self:ShutdownSync(block)
+end
+
+function Sync:ShutdownSync(block, silent)
+    self.disabled = true
+    self.activeBlock = block
+    self.bundle = nil
+    wipe(self.queue)
+    if self.eventsFrame then self.eventsFrame:UnregisterEvent("CHAT_MSG_ADDON") end
+    if GuildHelper.Feedback and GuildHelper.Feedback.DisableSync then GuildHelper.Feedback:DisableSync() end
+    if GuildHelper.Window and GuildHelper.Window.UpdateDeprecateBanner then GuildHelper.Window:UpdateDeprecateBanner() end
+    if not silent then self:PrintDeprecateNotice(block) end
+end
+
+function Sync:CheckPersistedBlock()
+    local block = GHTAB and GHTAB.SYNCBLOCK
+    if type(block) ~= "table" or type(block.min) ~= "string" or not self:ParseVersion(block.min) then
+        if GHTAB and GHTAB.SYNCBLOCK ~= nil then GHTAB.SYNCBLOCK = nil end
+
+        return false
+    end
+    local ownVer = GuildHelper:GetVersion()
+    local cmp = self:CompareVersion(ownVer, block.min)
+    if cmp ~= nil and cmp >= 0 then
+        GHTAB.SYNCBLOCK = nil
+
+        return false
+    end
+    if type(block.at) ~= "number" or time() - block.at >= self.DEPRECATE_TTL then
+        GHTAB.SYNCBLOCK = nil
+
+        return false
+    end
+    self.disabled = true
+    self.activeBlock = block
+
+    return true
+end
+
+function Sync:RegisterSyncPrefix()
+    if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
+        C_ChatInfo.RegisterAddonMessagePrefix(self.PREFIX)
+    elseif RegisterAddonMessagePrefix then
+        RegisterAddonMessagePrefix(self.PREFIX)
+    end
+end
+
+function Sync:UnlockSync()
+    if not self.disabled then
+        print("|cffff8000[GuildHelper]|r " .. GuildHelper:Trans("LID_SYNCDEPRECATE_NOTBLOCKED"))
+
+        return
+    end
+    self.sessionUnlockedMin = self.activeBlock and self.activeBlock.min or nil
+    if GHTAB then GHTAB.SYNCBLOCK = nil end
+    self.disabled = false
+    self.activeBlock = nil
+    self.deprecatePrinted = nil
+    self:RegisterSyncPrefix()
+    if self.eventsFrame then self.eventsFrame:RegisterEvent("CHAT_MSG_ADDON") end
+    if GuildHelper.Feedback and GuildHelper.Feedback.EnableSync then GuildHelper.Feedback:EnableSync() end
+    if GuildHelper.Window and GuildHelper.Window.UpdateDeprecateBanner then GuildHelper.Window:UpdateDeprecateBanner() end
+    print("|cff33cc66[GuildHelper]|r " .. GuildHelper:Trans("LID_SYNCDEPRECATE_UNLOCKED"))
+    self:ScheduleInfo(2)
 end
 
 function Sync:IsSupportedVersion(version)
@@ -1202,6 +1524,7 @@ function Sync:RecordMessage(category, field, prefix, message, channel, sender)
 end
 
 function Sync:Transmit(message, prefix, target)
+    if self.disabled then return true end
     local ok, result = false, nil
     local channel = type(target) == "string" and "WHISPER" or (target and "CHANNEL" or "GUILD")
     local category = self:GetCategory(prefix or self.PREFIX, message)
@@ -1241,6 +1564,11 @@ function Sync:SchedulePump()
 end
 
 function Sync:Pump(elapsed)
+    if self.disabled then
+        wipe(self.queue)
+
+        return
+    end
     local now = GetTime()
     if (elapsed == nil or elapsed == 0) and self.lastPump then
         elapsed = max(0, now - self.lastPump)
@@ -1291,7 +1619,7 @@ function Sync:SendAvatar(full)
 end
 
 function Sync:SendInfo(force)
-    if not IsInGuild() then return end
+    if self.disabled or not IsInGuild() then return end
     self.lastGuildKey = self:GetGuildKey()
     local now = GetTime()
     if not force and now - self.lastSend < self.SEND_THROTTLE then
@@ -1329,6 +1657,7 @@ function Sync:ScheduleInfo(delay)
 end
 
 function Sync:OnMessage(message, channel, sender)
+    if self.disabled then return end
     if (channel ~= "GUILD" and channel ~= "WHISPER" and channel ~= "RAID") or type(message) ~= "string" or type(sender) ~= "string" then return end
     if not GuildHelper:CanAccessValues(message, sender) then
         self:Trace("Gildennachricht vom Client gesperrt")
@@ -1336,8 +1665,14 @@ function Sync:OnMessage(message, channel, sender)
         return
     end
     if channel == "GUILD" then
+        if strsub(message, 1, 3) == "VD~" then
+            self:OnDeprecateMessage(message, sender)
+
+            return
+        end
         if strsub(message, 1, 2) == "V~" then
             self:ApplyVersionMessage(sender, message)
+            self:MaybeNotifyDeprecatedPeer(sender)
             if GuildHelper.History and not self:IsLegacySender(sender) then GuildHelper.History:Heard(sender) end
 
             return
@@ -1348,6 +1683,7 @@ function Sync:OnMessage(message, channel, sender)
             return
         end
     end
+    self:MaybeNotifyDeprecatedPeer(sender)
     if self:ShouldIgnoreSenderMessage(sender, message, self.PREFIX) then return end
     if channel == "RAID" then
         if strsub(message, 1, 5) == "RH~R~" and GuildHelper.RaidHistory then
@@ -1359,6 +1695,13 @@ function Sync:OnMessage(message, channel, sender)
     if channel == "GUILD" and GuildHelper.History then GuildHelper.History:Heard(sender) end
     if strsub(message, 1, 3) == "BK~" and GuildHelper.Bank then
         GuildHelper.Bank:OnMessage(message, channel, sender)
+        return
+    end
+    if channel == "WHISPER" then
+        if strsub(message, 1, 1) == "P" and GuildHelper.Recipes then
+            GuildHelper.Recipes:OnMessage(message, strsplit("-", sender), nil, channel, sender)
+        end
+
         return
     end
     if channel ~= "GUILD" then return end
@@ -1497,7 +1840,7 @@ function Sync:OnMessage(message, channel, sender)
     elseif kind == "H" and GuildHelper.History then
         GuildHelper.History:OnMessage(message, sender)
     elseif kind == "P" and GuildHelper.Recipes then
-        GuildHelper.Recipes:OnMessage(message, shortName)
+        GuildHelper.Recipes:OnMessage(message, shortName, nil, channel, sender)
     elseif message == "Q" then
         if GuildHelper.Bridge then GuildHelper.Bridge:OnQuery() end
         self.answerPending = true
@@ -1596,6 +1939,18 @@ function Sync:Init()
     self:WatchChat()
     GuildHelper:AddSlash("ghmute", function() if GuildHelper.SyncDebug then GuildHelper.SyncDebug:Toggle() end end)
     GuildHelper:AddSlash("ghreport", function() if GuildHelper.SyncDebug then GuildHelper.SyncDebug:ShowReport() end end)
+    GuildHelper:AddSlash("ghsyncunlock", function() Sync:UnlockSync() end)
+    GuildHelper:AddSlash("ghdeprecatetest", function(msg)
+        if not GuildHelper:IsDeveloper() then return end
+        local minVer, reason = tostring(msg or ""):match("^%s*(%d+%.%d+%.%d+)%s*(.-)%s*$")
+        if not minVer then
+            minVer = "9.9.9"
+            reason = "NET"
+        elseif reason == "" then
+            reason = "NET"
+        end
+        Sync:ActivateDeprecateBlock(minVer, reason, 3, false, true)
+    end)
     GuildHelper:AddSlash("ghsyncdebug", function()
         Sync.debug = not Sync.debug
         print("[GuildHelper Sync]", Sync.debug and "Debug an" or "Debug aus")
@@ -1606,14 +1961,8 @@ function Sync:Init()
         end
     end)
 
-    if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
-        C_ChatInfo.RegisterAddonMessagePrefix(self.PREFIX)
-    elseif RegisterAddonMessagePrefix then
-        RegisterAddonMessagePrefix(self.PREFIX)
-    end
-
     local events = CreateFrame("Frame")
-    events:RegisterEvent("CHAT_MSG_ADDON")
+    self.eventsFrame = events
     events:RegisterEvent("PLAYER_EQUIPMENT_CHANGED")
     events:RegisterUnitEvent("UNIT_INVENTORY_CHANGED", "player")
     events:RegisterEvent("SKILL_LINES_CHANGED")
@@ -1624,6 +1973,8 @@ function Sync:Init()
             if prefix == Sync.PREFIX then Sync:OnMessage(message, channel, sender) end
         elseif event == "GUILD_ROSTER_UPDATE" then
             Sync.guildKeyCache.time = nil
+            Sync.onlineCache.time = 0
+            if Sync.disabled then return end
             if GuildHelper.Specs:MigrateMain() then Sync:SendSpecs() end
             if Sync.lastAccount == nil then
                 GuildHelper.Specs:RecordCharacter()
@@ -1634,6 +1985,7 @@ function Sync:Init()
                 if prefix and prefix ~= "player" then return end
                 local prevGuild = Sync.lastGuildKey
                 Sync.guildKeyCache.time = nil
+                Sync.onlineCache.time = 0
                 local newGuild = Sync:GetGuildKey()
                 if newGuild == prevGuild then return end
                 Sync.lastGuildKey = newGuild
@@ -1642,6 +1994,7 @@ function Sync:Init()
                 Sync.lastAccount = nil
                 wipe(Sync.sent)
             end
+            if Sync.disabled then return end
             if event == "SKILL_LINES_CHANGED" then
                 Sync.ownProfCache, Sync.ownProfTime = nil, nil
                 if GuildHelper.Recipes then
@@ -1655,6 +2008,18 @@ function Sync:Init()
             Sync:ScheduleInfo(5)
         end
     end)
+
+    if self:CheckPersistedBlock() then
+        if GuildHelper.Window and GuildHelper.Window.UpdateDeprecateBanner then GuildHelper.Window:UpdateDeprecateBanner() end
+        C_Timer.After(6, function()
+            if Sync.disabled and Sync.activeBlock then Sync:PrintDeprecateNotice(Sync.activeBlock) end
+        end)
+
+        return
+    end
+
+    self:RegisterSyncPrefix()
+    events:RegisterEvent("CHAT_MSG_ADDON")
 
     self.bundle = {}
     C_Timer.After(self.BUNDLEDELAY, function() Sync:FlushBundle() end)

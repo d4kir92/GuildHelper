@@ -198,11 +198,11 @@ function SyncDebug:ShowRowTooltip(line, anchor)
     local dupes = stats.dupes or 0
     local dupePct = rx > 0 and floor(dupes * 100 / rx + 0.5) or 0
     GameTooltip:AddDoubleLine("Sent / Recv:", format("%d / %d", stats.sent or 0, rx), 0.8, 0.8, 0.8, 1, 1, 1)
-    GameTooltip:AddDoubleLine("Traffic TX / RX:", format("%s / %s", Sync:FormatBytes(stats.txBytes), Sync:FormatBytes(stats.rxBytes)), 0.8, 0.8, 0.8, 1, 1, 1)
+    GameTooltip:AddDoubleLine("Traffic (Sent / Recv):", format("%s / %s", Sync:FormatBytes(stats.txBytes), Sync:FormatBytes(stats.rxBytes)), 0.8, 0.8, 0.8, 1, 1, 1)
     if dupes > 0 then
-        GameTooltip:AddDoubleLine("Duplicates (RX):", format("%d (%d%%)", dupes, dupePct), 0.8, 0.8, 0.8, 1, 0.55, 0.2)
+        GameTooltip:AddDoubleLine("Duplicates (Recv):", format("%d (%d%%)", dupes, dupePct), 0.8, 0.8, 0.8, 1, 0.55, 0.2)
     end
-    GameTooltip:AddDoubleLine("Peak rate:", format("%d/s", stats.peak or 0), 0.8, 0.8, 0.8, 1, 1, 1)
+    GameTooltip:AddDoubleLine("Peak rate (msg/s):", format("%d/s", stats.peak or 0), 0.8, 0.8, 0.8, 1, 1, 1)
 
     local chParts = {}
     for ch, cnt in pairs(stats.channels or {}) do
@@ -222,7 +222,7 @@ function SyncDebug:ShowRowTooltip(line, anchor)
             local extra = s.dupes > 0 and format(" (%d dup)", s.dupes) or ""
             GameTooltip:AddDoubleLine(
                 "  " .. s.key,
-                format("TX:%d RX:%d%s  %s", s.sent, s.received, extra, Sync:FormatBytes(s.bytes)),
+                format("Sent:%d Recv:%d%s  %s", s.sent, s.received, extra, Sync:FormatBytes(s.bytes)),
                 0.9, 0.9, 0.9, 1, 1, 1
             )
         end
@@ -361,7 +361,7 @@ function SyncDebug:BuildReport()
         tostring(guildName), self:FormatDuration(elapsed), tostring(Sync.statsClock or ""), #Sync.queue
     ))
     tinsert(lines, format(
-        "GuildHelper Total: TX=%d (%s) RX=%d (%s) Dupes=%d (%d%%) Avg=%.2f/s Peak=%d/s (%s %s) Empty=%d",
+        "GuildHelper Total: Sent=%d (%s) Recv=%d (%s) Dupes=%d (%d%%) Avg=%.2f msg/s Peak=%d msg/s (%s %s) Empty=%d",
         ghSent, Sync:FormatBytes(ghTxB), ghRecv, Sync:FormatBytes(ghRxB), ghDupes, ghDupePct,
         ghTotal / elapsed, t.ghPeak or 0, t.ghPeakCat or "-", t.ghPeakClock or "-", ghEmpty
     ))
@@ -369,6 +369,13 @@ function SyncDebug:BuildReport()
         tinsert(lines, format(
             "Filtered: legacy(<%d.0.0)=%d, unverified-queries=%d",
             Sync.MIN_SYNC_MAJOR or 1, t.legacyDropped or 0, t.unknownQueryDropped or 0
+        ))
+    end
+    local block = Sync.GetActiveBlock and Sync:GetActiveBlock()
+    if block then
+        tinsert(lines, format(
+            "Sync status: PAUSED (requires >= v%s, reason: %s)",
+            tostring(block.min or "?"), tostring(block.reason or "")
         ))
     end
     tinsert(lines, format("Online guildies (%d): %s", onlineTotal, onlineVers))
@@ -407,7 +414,7 @@ function SyncDebug:BuildReport()
         local unique, vers = self:SummarizeVersions(s.senders)
         local verStr = unique > 0 and format(" | senders=%d [%s]", unique, self:FormatVersionList(vers, 5)) or ""
         tinsert(lines, format(
-            "- %s: TX=%d RX=%d Dup=%d(%d%%) Peak=%d/s Size=%s Empty=%d%s",
+            "- %s: Sent=%d Recv=%d Dup=%d(%d%%) Peak=%d/s Size=%s Empty=%d%s",
             item.key, s.sent or 0, rx, dup, pct, s.peak or 0,
             Sync:FormatBytes((s.txBytes or 0) + (s.rxBytes or 0)), s.empty or 0, verStr
         ))
@@ -424,7 +431,7 @@ function SyncDebug:BuildReport()
                 for index = 1, min(#subs, 10) do
                     local sub = subs[index]
                     local dStr = sub.dupes > 0 and format("/%ddup", sub.dupes) or ""
-                    tinsert(parts, format("%s=%dtx/%drx%s(%s)", sub.key, sub.sent, sub.received, dStr, Sync:FormatBytes(sub.bytes)))
+                    tinsert(parts, format("%s=%d sent/%d recv%s(%s)", sub.key, sub.sent, sub.received, dStr, Sync:FormatBytes(sub.bytes)))
                 end
                 tinsert(lines, format("- %s: %s", item.key, table.concat(parts, ", ")))
                 shownSubs = shownSubs + 1
@@ -471,7 +478,8 @@ function SyncDebug:BuildReport()
             local trigStr = "(no query <20s)"
             if b.trigger then
                 local tv = b.trigger.senderKey and Sync:GetSenderVersion(b.trigger.senderKey) or (b.trigger.dir == "TX" and tostring(ownVer) or "?")
-                trigStr = format("%s %s %s by %s(%s) [%s]", b.trigger.clock, b.trigger.dir, b.trigger.sub, b.trigger.sender, tv, b.trigger.payload)
+                local dirLabel = b.trigger.dir == "TX" and "SENT" or "RECV"
+                trigStr = format("%s %s %s by %s(%s) [%s]", b.trigger.clock, dirLabel, b.trigger.sub, b.trigger.sender, tv, b.trigger.payload)
             end
             tinsert(lines, format(
                 "- %s..%s (%ds): peak=%d/s msgs=%d | %s | senders=%d [%s] | trigger: %s",
@@ -490,7 +498,8 @@ function SyncDebug:BuildReport()
         for index = startIdx, #t.queries do
             local q = t.queries[index]
             local ver = q.senderKey and Sync:GetSenderVersion(q.senderKey) or (q.dir == "TX" and tostring(ownVer) or "?")
-            tinsert(lines, format("- %s %s %s by %s(%s): %s", q.clock, q.dir, q.sub, q.sender, ver, q.payload))
+            local dirLabel = q.dir == "TX" and "SENT" or "RECV"
+            tinsert(lines, format("- %s %s %s by %s(%s): %s", q.clock, dirLabel, q.sub, q.sender, ver, q.payload))
         end
     end
 
@@ -502,7 +511,7 @@ function SyncDebug:BuildReport()
         local parts = {}
         for index = 1, min(#subs, 10) do
             local sub = subs[index]
-            tinsert(parts, format("%s=%dtx/%drx(%s)", sub.key, sub.sent, sub.received, Sync:FormatBytes(sub.bytes)))
+            tinsert(parts, format("%s=%d sent/%d recv(%s)", sub.key, sub.sent, sub.received, Sync:FormatBytes(sub.bytes)))
         end
         tinsert(lines, table.concat(parts, ", "))
     end
