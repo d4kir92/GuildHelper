@@ -2170,11 +2170,7 @@ function RaidHistory:Pump()
 end
 
 function RaidHistory:IsModernSender(sender)
-    local key = Groups and Groups:Name(sender)
-    local ver = key and Sync and Sync.GetSenderVersion and Sync:GetSenderVersion(key)
-    local major = ver and tonumber(tostring(ver):match("^(%d+)%."))
-
-    return major ~= nil and major >= 1
+    return Sync and Sync.IsModernSender and Sync:IsModernSender(sender) or false
 end
 
 function RaidHistory:ToBase36(value)

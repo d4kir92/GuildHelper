@@ -2,6 +2,7 @@ local _, GuildHelper = ...
 local Sync = {}
 GuildHelper.Sync = Sync
 Sync.PREFIX = "GuildHelper"
+Sync.MIN_SYNC_MAJOR = 1
 Sync.SEND_THROTTLE = 15
 Sync.ANSWER_THROTTLE = 600
 Sync.lastSend = 0
@@ -30,6 +31,8 @@ Sync.traffic = {
     queries = {},
     bursts = {},
     activeBurst = nil,
+    legacyDropped = 0,
+    unknownQueryDropped = 0,
 }
 Sync.pump = CreateFrame("Frame")
 Sync.pumpTimer = false
@@ -632,7 +635,7 @@ function Sync:CanBundle()
         local name, _, _, _, _, _, _, _, online = GetGuildRosterInfo(index)
         if not GuildHelper:CanAccessValues(name, online) then return false end
         local entry = online and type(name) == "string" and store[self:GetKey(name)]
-        if entry and entry.version and not self:SupportsBundle(entry.version) then return false end
+        if entry and entry.version and self:IsSupportedVersion(entry.version) and not self:SupportsBundle(entry.version) then return false end
     end
 
     return true
@@ -669,10 +672,22 @@ function Sync:FlushBundle()
 end
 
 function Sync:OnBundle(message, channel, sender)
-    for part in strsub(message, 4):gmatch("[^%^]+") do
+    local payload = strsub(message, 4)
+    for part in payload:gmatch("[^%^]+") do
+        if strsub(part, 1, 2) == "V~" then
+            self:ApplyVersionMessage(sender, part)
+        end
+    end
+    if not self:IsOwnSender(sender) and self:IsLegacySender(sender) then
+        self.traffic.legacyDropped = (self.traffic.legacyDropped or 0) + 1
+
+        return
+    end
+    if channel == "GUILD" and GuildHelper.History then GuildHelper.History:Heard(sender) end
+    for part in payload:gmatch("[^%^]+") do
         if strsub(part, 1, 3) == "FB:" then
             if GuildHelper.Feedback then GuildHelper.Feedback:OnMessage(strsub(part, 4), channel, sender) end
-        elseif part ~= "QB" then
+        elseif part ~= "QB" and strsub(part, 1, 2) ~= "V~" and strsub(part, 1, 3) ~= "QB^" then
             self:OnMessage(part, channel, sender)
         end
     end
@@ -786,6 +801,8 @@ function Sync:ResetStats()
     wipe(t.queries)
     wipe(t.bursts)
     t.activeBurst = nil
+    t.legacyDropped = 0
+    t.unknownQueryDropped = 0
 end
 
 function Sync:GetSubType(category, prefix, message)
@@ -917,12 +934,94 @@ function Sync:GetDedupeKey(category, prefix, message)
 end
 
 function Sync:GetSenderVersion(senderKey)
-    if not senderKey then return "?" end
+    if type(senderKey) ~= "string" or senderKey == "" then return "?" end
     local store = self:GetStore()
-    local entry = store and store[senderKey]
+    if not store then return "?" end
+    local entry = store[senderKey] or store[self:GetKey(senderKey)]
     if entry and type(entry.version) == "string" and entry.version ~= "" then return entry.version end
 
     return "?"
+end
+
+function Sync:GetVersionMajor(version)
+    if type(version) ~= "string" or version == "" then return nil end
+
+    return tonumber(version:match("^(%d+)%."))
+end
+
+function Sync:IsSupportedVersion(version)
+    local major = self:GetVersionMajor(version)
+
+    return major ~= nil and major >= self.MIN_SYNC_MAJOR
+end
+
+function Sync:GetSenderSupport(sender)
+    if type(sender) ~= "string" or sender == "" then return nil end
+    if self:IsOwnSender(sender) then return true end
+    local major = self:GetVersionMajor(self:GetSenderVersion(sender))
+    if major == nil then return nil end
+
+    return major >= self.MIN_SYNC_MAJOR
+end
+
+function Sync:IsLegacySender(sender)
+    return self:GetSenderSupport(sender) == false
+end
+
+function Sync:IsModernSender(sender)
+    return self:GetSenderSupport(sender) == true
+end
+
+function Sync:IsLegacyQuery(message, prefix)
+    if type(message) ~= "string" or message == "" then return false end
+    if GuildHelper.Feedback and prefix == GuildHelper.Feedback.PREFIX then
+        local head = strsub(message, 1, 2)
+
+        return head == "Q~" or head == "X~" or head == "G~"
+    end
+    if prefix ~= nil and prefix ~= self.PREFIX then return false end
+    if message == "Q" or message == "BK~Q" or message == "F~Q" or message == "P?" or message == "BR~Q" or message == "GR~Q" or message == "GS~Q" then
+        return true
+    end
+    local head2 = strsub(message, 1, 2)
+    if head2 == "O?" or head2 == "H?" then return true end
+    if strsub(message, 1, 3) == "P?~" then return true end
+    if message == "EV~Q" or strsub(message, 1, 5) == "EV~Q~" then return true end
+    if message == "RQ~Q" or strsub(message, 1, 5) == "RQ~Q~" then return true end
+    if message == "RH~Q" or strsub(message, 1, 5) == "RH~Q~" then return true end
+
+    return false
+end
+
+function Sync:ShouldIgnoreSenderMessage(sender, message, prefix)
+    if type(sender) ~= "string" or sender == "" or self:IsOwnSender(sender) then return false end
+    local support = self:GetSenderSupport(sender)
+    if support == false then
+        self.traffic.legacyDropped = (self.traffic.legacyDropped or 0) + 1
+
+        return true
+    end
+    if support == nil and self:IsLegacyQuery(message, prefix) then
+        self.traffic.unknownQueryDropped = (self.traffic.unknownQueryDropped or 0) + 1
+
+        return true
+    end
+
+    return false
+end
+
+function Sync:ApplyVersionMessage(sender, message)
+    if type(sender) ~= "string" or type(message) ~= "string" or self:IsOwnSender(sender) then return false end
+    local version = message:match("^V~([%w%.%-]+)$")
+    if not version or #version > 24 then return false end
+    local shortName = strsplit("-", sender)
+    local entry = self:GetEntry(shortName)
+    if entry and entry.version ~= version then
+        entry.version = version
+        self:Notify()
+    end
+
+    return true
 end
 
 function Sync:FormatBytes(bytes)
@@ -1236,6 +1335,20 @@ function Sync:OnMessage(message, channel, sender)
 
         return
     end
+    if channel == "GUILD" then
+        if strsub(message, 1, 2) == "V~" then
+            self:ApplyVersionMessage(sender, message)
+            if GuildHelper.History and not self:IsLegacySender(sender) then GuildHelper.History:Heard(sender) end
+
+            return
+        end
+        if strsub(message, 1, 3) == "QB^" then
+            self:OnBundle(message, channel, sender)
+
+            return
+        end
+    end
+    if self:ShouldIgnoreSenderMessage(sender, message, self.PREFIX) then return end
     if channel == "RAID" then
         if strsub(message, 1, 5) == "RH~R~" and GuildHelper.RaidHistory then
             GuildHelper.RaidHistory:OnMessage(message, sender, channel)
@@ -1249,11 +1362,6 @@ function Sync:OnMessage(message, channel, sender)
         return
     end
     if channel ~= "GUILD" then return end
-    if strsub(message, 1, 3) == "QB^" then
-        self:OnBundle(message, channel, sender)
-
-        return
-    end
     if strsub(message, 1, 3) == "EV~" and GuildHelper.Events then
         GuildHelper.Events:OnMessage(message, sender)
 
@@ -1384,13 +1492,6 @@ function Sync:OnMessage(message, channel, sender)
             entry.portraitGender = gender
             self:Notify()
         end
-    elseif kind == "V" then
-        local version = message:match("^V~([%w%.%-]+)$")
-        local entry = version and #version <= 24 and self:GetEntry(shortName)
-        if entry and entry.version ~= version then
-            entry.version = version
-            self:Notify()
-        end
     elseif kind == "L" and GuildHelper.Layer then
         GuildHelper.Layer:OnMessage(shortName, message)
     elseif kind == "H" and GuildHelper.History then
@@ -1406,12 +1507,15 @@ end
 
 Sync.EMPTYWINDOW = 1.5
 function Sync:IsOwnSender(sender)
+    if type(sender) ~= "string" or sender == "" then return false end
     if self.ownKey == nil then
         local name = self:GetOwnName()
         self.ownKey = name and self:GetKey(name) or nil
     end
+    if self.ownKey ~= nil and self:GetKey(sender) == self.ownKey then return true end
+    if GuildHelper.Groups and GuildHelper.Groups.IsSelfName and GuildHelper.Groups:IsSelfName(sender) then return true end
 
-    return self.ownKey ~= nil and self:GetKey(sender) == self.ownKey
+    return false
 end
 
 function Sync:ShouldYieldReplay(sender)
@@ -1534,6 +1638,7 @@ function Sync:Init()
                 if newGuild == prevGuild then return end
                 Sync.lastGuildKey = newGuild
                 Sync.ownNameCache = nil
+                Sync.ownKey = nil
                 Sync.lastAccount = nil
                 wipe(Sync.sent)
             end

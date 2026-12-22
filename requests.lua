@@ -168,11 +168,7 @@ function Requests:SameAuthor(first, second)
 end
 
 function Requests:IsModernSender(sender)
-    local key = Groups and Groups:Name(sender)
-    local ver = key and Sync and Sync.GetSenderVersion and Sync:GetSenderVersion(key)
-    local major = ver and tonumber(tostring(ver):match("^(%d+)%."))
-
-    return major ~= nil and major >= 1
+    return Sync and Sync.IsModernSender and Sync:IsModernSender(sender) or false
 end
 
 function Requests:ToBase36(value)

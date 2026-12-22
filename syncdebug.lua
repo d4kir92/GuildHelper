@@ -365,6 +365,12 @@ function SyncDebug:BuildReport()
         ghSent, Sync:FormatBytes(ghTxB), ghRecv, Sync:FormatBytes(ghRxB), ghDupes, ghDupePct,
         ghTotal / elapsed, t.ghPeak or 0, t.ghPeakCat or "-", t.ghPeakClock or "-", ghEmpty
     ))
+    if (t.legacyDropped or 0) > 0 or (t.unknownQueryDropped or 0) > 0 then
+        tinsert(lines, format(
+            "Filtered: legacy(<%d.0.0)=%d, unverified-queries=%d",
+            Sync.MIN_SYNC_MAJOR or 1, t.legacyDropped or 0, t.unknownQueryDropped or 0
+        ))
+    end
     tinsert(lines, format("Online guildies (%d): %s", onlineTotal, onlineVers))
     tinsert(lines, format("Known GH versions (%d): %s", knownTotal, knownVers))
 

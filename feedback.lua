@@ -741,6 +741,7 @@ end
 function Feedback:OnMessage(message, channel, sender)
     if channel ~= "GUILD" or type(message) ~= "string" or type(sender) ~= "string" then return end
     if not GuildHelper:CanAccessValues(message, sender) or not self:CheckGuild() then return end
+    if GuildHelper.Sync and GuildHelper.Sync:ShouldIgnoreSenderMessage(sender, message, self.PREFIX) then return end
     local senderKey = GuildHelper.Groups:Name(sender)
     if not senderKey then return end
     local own = GuildHelper.Groups:IsSelfName(sender)
