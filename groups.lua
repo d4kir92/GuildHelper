@@ -31,8 +31,10 @@ Groups.WATCHTTL = 3600
 Groups.WATCHOFFLINEGRACE = 600
 Groups.WATCHNOTELIMIT = 60
 Groups.WATCHMAX = 15
-Groups.WATCHQUERYCOOLDOWN = 120
+Groups.WATCHQUERYCOOLDOWN = 300
 Groups.WATCHANSWERCOOLDOWN = 300
+Groups.WATCHEDITCOOLDOWN = 5
+Groups.WATCHDEBOUNCE = 3.5
 Groups.pageModes = {groups = "L", raids = "R"}
 Groups.draft = {
     R = {note = ""},
@@ -194,6 +196,7 @@ function Groups:CheckGuild()
         self.watchBuffers = {}
         self.lastWatchRequest = nil
         self.lastWatchSend = nil
+        self.lastWatchEditSend = nil
         self.lastWatchSig = nil
         self.watchSentNonEmpty = nil
         self.watchNeedsClear = nil
@@ -360,14 +363,17 @@ function Groups:CheckOwnWatchExpiry()
     local now = time()
     local seen = GHTABPC and GHTABPC.GROUPWATCHSEEN
     if type(seen) == "number" and seen > 0 and now - seen > self.WATCHOFFLINEGRACE then
+        local elapsed = now - seen
         wipe(map)
         wipe(self:GetWatchNotes())
         GHTABPC.GROUPWATCHSEEN = nil
-        C_Timer.After(6, function()
-            if next(Groups:GetWatchMap()) == nil and Groups:CheckGuild() then
-                GuildHelper.Sync:Send("GW~0", "GW~0")
-            end
-        end)
+        if elapsed <= self.WATCHOFFLINEGRACE + 180 then
+            C_Timer.After(6, function()
+                if next(Groups:GetWatchMap()) == nil and Groups:CheckGuild() then
+                    GuildHelper.Sync:Send("GW~0", "GW~0")
+                end
+            end)
+        end
 
         return true
     end
@@ -555,12 +561,27 @@ end
 function Groups:ScheduleWatchBroadcast()
     self.watchDebounceId = (self.watchDebounceId or 0) + 1
     local id = self.watchDebounceId
-    C_Timer.After(1.5, function()
-        if Groups.watchDebounceId == id then Groups:BroadcastWatches(true) end
+    local now = GetTime()
+    local minWait = self.lastWatchEditSend and max(0, self.WATCHEDITCOOLDOWN - (now - self.lastWatchEditSend)) or 0
+    local delay = max(self.WATCHDEBOUNCE, minWait)
+    C_Timer.After(delay, function()
+        if Groups.watchDebounceId == id then Groups:BroadcastWatches(false) end
     end)
 end
 
-function Groups:BroadcastWatches(force)
+function Groups:ScheduleWatchRefresh()
+    if self.watchRefreshPending then return end
+    if not self.content or not self.content:IsVisible() or self:IsHistoryMode() or self:IsLootMode() or self:IsOutdoor(self.mode) then return end
+    self.watchRefreshPending = true
+    C_Timer.After(0.4, function()
+        Groups.watchRefreshPending = nil
+        if Groups.content and Groups.content:IsVisible() and not Groups:IsHistoryMode() and not Groups:IsLootMode() and not Groups:IsOutdoor(Groups.mode) then
+            Groups:Refresh()
+        end
+    end)
+end
+
+function Groups:BroadcastWatches(isQueryAnswer)
     if not self:CheckGuild() then return end
     local now = GetTime()
     local records, sig, roleCodes = self:BuildWatchRecords()
@@ -570,12 +591,17 @@ function Groups:BroadcastWatches(force)
             self.watchNeedsClear = nil
             self.lastWatchSig = ""
             self.lastWatchSend = now
+            self.lastWatchEditSend = now
             GuildHelper.Sync:Send("GW~0", "GW~0")
         end
 
         return
     end
-    if not force and self.lastWatchSend and now - self.lastWatchSend < self.WATCHANSWERCOOLDOWN and sig == self.lastWatchSig then return end
+    if isQueryAnswer then
+        if self.lastWatchSend and now - self.lastWatchSend < self.WATCHANSWERCOOLDOWN then return end
+    elseif sig == self.lastWatchSig then
+        return
+    end
     self.watchSerial = (self.watchSerial or 0) + 1
     local chunks, payload = {}, roleCodes ~= "" and ("~R=" .. roleCodes) or ""
     for _, rec in ipairs(records) do
@@ -595,6 +621,7 @@ function Groups:BroadcastWatches(force)
     end
     self.lastWatchSig = sig
     self.lastWatchSend = now
+    if not isQueryAnswer then self.lastWatchEditSend = now end
     self.watchSentNonEmpty = true
     self.watchNeedsClear = nil
 end
@@ -627,19 +654,18 @@ function Groups:ApplyWatchPayload(key, sender, tokens)
     end
     if count == 0 then return end
     self.watchedBy[key] = {name = sender, keys = keys, notes = notes, roles = roles, time = GetTime()}
-    if self.content and self.content:IsVisible() and not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(self.mode) then
-        self:Refresh()
-    end
+    self:ScheduleWatchRefresh()
 end
 
 function Groups:OnWatchMessage(message, sender)
     if not self:CheckGuild() or type(message) ~= "string" or #message > 255 or self:IsSelfName(sender) then return end
     if message == "GW~Q" then
-        if next(self:GetWatchMap()) == nil then return end
         local now = GetTime()
+        if not self.lastWatchRequest or now > self.lastWatchRequest then self.lastWatchRequest = now end
+        if next(self:GetWatchMap()) == nil then return end
         if self.watchAnswerPending or (self.lastWatchSend and now - self.lastWatchSend < self.WATCHANSWERCOOLDOWN) then return end
         self.watchAnswerPending = true
-        C_Timer.After(random(2, 12), function()
+        C_Timer.After(2 + random() * 20, function()
             Groups.watchAnswerPending = nil
             Groups:BroadcastWatches(true)
         end)
@@ -652,9 +678,7 @@ function Groups:OnWatchMessage(message, sender)
         self.watchBuffers[key] = nil
         if self.watchedBy[key] then
             self.watchedBy[key] = nil
-            if self.content and self.content:IsVisible() and not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(self.mode) then
-                self:Refresh()
-            end
+            self:ScheduleWatchRefresh()
         end
 
         return
@@ -3579,6 +3603,7 @@ function Groups:SetMode(mode)
     if GuildHelper.Members.menu then GuildHelper.Members.menu:Hide() end
     self:HideWatchPanel()
     if mode == "H" and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Request() end
+    if not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(mode) then self:RequestWatches() end
     self:SyncNote()
     self:Refresh()
 end
@@ -4475,6 +4500,7 @@ function Groups:Build(content)
         Members:ScanIfNeeded()
         Members:RequestRoster()
         self:Request()
+        if not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(self.mode) then self:RequestWatches() end
         if self:GetPageForMode(self.mode) == "raids" and GuildHelper.RaidHistory then GuildHelper.RaidHistory:Request() end
         self:SyncNote()
         self:Refresh()
@@ -5567,7 +5593,6 @@ end
 function Groups:Refresh(fromTick)
     if self.content and self.content:IsVisible() and self.list then
         if not self:IsHistoryMode() and not self:IsLootMode() and not self:IsOutdoor(self.mode) then
-            self:RequestWatches()
             self:RefreshInterested()
         elseif self.interestCard then
             self.interestCard:Hide()
@@ -5670,8 +5695,6 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
             GuildHelper.Members:ScanIfNeeded()
             Groups:TickWatches(GetTime(), time(), true)
             Groups:Refresh()
-        else
-            Groups:TickWatches(GetTime(), time(), true)
         end
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" or event == "ROLE_CHANGED_INFORM" then
         Groups.dirty = true
