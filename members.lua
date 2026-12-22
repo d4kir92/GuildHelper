@@ -1524,6 +1524,19 @@ function Members:RenderMenu()
         end
         button.bg:SetShown(button.selected or button.card)
         button:Show()
+        if button:IsMouseOver() then
+            if button.tooltip then
+                GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+                if type(button.tooltip) == "function" then
+                    button.tooltip(GameTooltip)
+                else
+                    GameTooltip:SetText(button.tooltip, 1, 1, 1, 1, true)
+                end
+                GameTooltip:Show()
+            elseif GameTooltip.IsOwned and GameTooltip:IsOwned(button) then
+                GameTooltip:Hide()
+            end
+        end
     end
 
     for i = menu.visible + 1, #menu.buttons do

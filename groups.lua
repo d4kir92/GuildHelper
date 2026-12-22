@@ -196,6 +196,7 @@ function Groups:CheckGuild()
         self.lastWatchSend = nil
         self.lastWatchSig = nil
         self.watchSentNonEmpty = nil
+        self.watchNeedsClear = nil
         self.watchAnswerPending = nil
         self.viewedListings = nil
         self.announcements = {}
@@ -356,6 +357,22 @@ function Groups:CheckOwnWatchExpiry()
     return false
 end
 
+function Groups:GetLiveOnlineRoster()
+    if not GetNumGuildMembers or not GetGuildRosterInfo then return nil end
+    local total = GetNumGuildMembers() or 0
+    if total <= 0 then return nil end
+    local online = {}
+    for index = 1, total do
+        local name, _, _, _, _, _, _, _, isOnline = GetGuildRosterInfo(index)
+        if name and GuildHelper:CanAccessValues(name, isOnline) and isOnline then
+            local key = self:Name(name)
+            if key then online[key] = true end
+        end
+    end
+
+    return online
+end
+
 function Groups:TickWatches(now, stamp, rosterOnly)
     if not rosterOnly then
         if self.lastWatchTick and now - self.lastWatchTick < 30 then return end
@@ -365,15 +382,24 @@ function Groups:TickWatches(now, stamp, rosterOnly)
             self:TouchOwnWatch(stamp)
         end
     end
+    if next(self.watchedBy) == nil then return end
     local Members = GuildHelper.Members
+    local liveOnline = Members and Members.rosterDirty and self:GetLiveOnlineRoster() or nil
     for key, data in pairs(self.watchedBy) do
         if now - (data.time or 0) > self.WATCHTTL then
             self.watchedBy[key] = nil
-        elseif Members then
-            local member = Members:FindByName(data.name)
-            if member and member.online then
+        else
+            local isOnline
+            if liveOnline then
+                local lookupKey = self:Name(data.name) or key
+                isOnline = liveOnline[lookupKey] == true
+            elseif Members then
+                local member = Members:FindByName(data.name)
+                if member then isOnline = member.online == true end
+            end
+            if isOnline == true then
                 data.offlineSince = nil
-            elseif member and not member.online then
+            elseif isOnline == false then
                 data.offlineSince = data.offlineSince or now
                 if now - data.offlineSince > self.WATCHOFFLINEGRACE then
                     self.watchedBy[key] = nil
@@ -401,6 +427,7 @@ function Groups:ToggleWatch(key)
     if map[key] then
         map[key] = nil
         notes[key] = nil
+        self.watchNeedsClear = true
         self:TouchOwnWatch()
         self:ScheduleWatchBroadcast()
 
@@ -433,6 +460,7 @@ function Groups:ClearWatched(raid)
         end
     end
     if changed then
+        self.watchNeedsClear = true
         self:TouchOwnWatch()
         self:ScheduleWatchBroadcast()
     end
@@ -515,8 +543,9 @@ function Groups:BroadcastWatches(force)
     local now = GetTime()
     local records, sig = self:BuildWatchRecords()
     if #records == 0 then
-        if self.watchSentNonEmpty then
+        if self.watchSentNonEmpty or self.watchNeedsClear then
             self.watchSentNonEmpty = nil
+            self.watchNeedsClear = nil
             self.lastWatchSig = ""
             self.lastWatchSend = now
             GuildHelper.Sync:Send("GW~0", "GW~0")
@@ -545,6 +574,7 @@ function Groups:BroadcastWatches(force)
     self.lastWatchSig = sig
     self.lastWatchSend = now
     self.watchSentNonEmpty = true
+    self.watchNeedsClear = nil
 end
 
 function Groups:RequestWatches()
@@ -661,13 +691,15 @@ function Groups:GetOwnWatchEntry()
         local ownName = (GuildHelper.Sync and GuildHelper.Sync:GetOwnName()) or (UnitName and UnitName("player"))
         if not ownName or ownName == "" then return nil end
         local _, classFile = UnitClass and UnitClass("player")
+        local ownZone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or ""
+        if not GuildHelper:CanAccessValue(ownZone) then ownZone = "" end
         member = {
             name = ownName,
             short = Ambiguate and Ambiguate(ownName, "guild") or ownName,
             level = UnitLevel and UnitLevel("player") or 0,
             online = true,
             class = classFile,
-            zone = (GetRealZoneText and GetRealZoneText()) or (GetZoneText and GetZoneText()) or ""
+            zone = ownZone
         }
     end
     local ownSpecs = GuildHelper.Specs and GuildHelper.Specs:GetOwn()
@@ -4378,6 +4410,9 @@ function Groups:Build(content)
     self.sharedEmpty = self:Text(self.sharedCard, "LID_GROUPSHAREDNONE", 14, -38)
     self.sharedRows = {}
     self.interestCard = Dashboard:CreateList(Dashboard:CreateCard(body, "LID_GROUPINTERESTED"))
+    self.interestCard.title:SetPoint("RIGHT", self.interestCard, "RIGHT", -14, 0)
+    self.interestCard.title:SetJustifyH("LEFT")
+    self.interestCard.title:SetWordWrap(false)
     self.interestCard.scrollPage = function(delta) self:ScrollPage(delta) end
     GuildHelper.Feedback:AddThumb(self.interestCard.scroll, -4)
     self.interestCard:Hide()
@@ -5063,7 +5098,9 @@ function Groups:RefreshDetail()
     end
     if not columns then self.requests:SetPoint("TOPLEFT", self.detail, "TOPLEFT", 6, -requestsTop) end
     self.requests:SetPoint("BOTTOMRIGHT", self.detail, "BOTTOMRIGHT", -6, 6)
-    self.pageMinHeight = max(columns and 560 or 700, requestsTop + (columns and 240 or 106) + GuildHelper.Members.BOTTOM)
+    local interestMin = (not self:IsDetailFull() and self.interestCard and self.interestCard:IsShown())
+        and ((self.form and self.form:GetHeight() or 280) + self.interestCard:GetHeight() + 180 + GuildHelper.Members.BOTTOM) or 0
+    self.pageMinHeight = max(columns and 560 or 700, requestsTop + (columns and 240 or 106) + GuildHelper.Members.BOTTOM, interestMin)
     self.pageScroll:GetScrollChild():SetHeight(max(self.pageMinHeight, self.pageScroll:GetHeight()))
     self.rolePill:SetShown(foreign and not self:IsOutdoor(self:GetListingMode(entry)))
     local answering = foreign and self:GetOwnInvite(entry) ~= nil
@@ -5288,6 +5325,7 @@ function Groups:RefreshWatchPanel()
         local text = item.info ~= "" and (item.label .. "  |cff999999(" .. item.info .. ")|r") or item.label
         row.label:SetText(text)
         row.remove:SetScript("OnClick", function()
+            if Members.menu and Members.menu.anchor == panel.choose then Members.menu:Hide() end
             self:ToggleWatch(item.key)
             self:RefreshWatchPanel()
             self:RefreshForm()
@@ -5304,6 +5342,10 @@ function Groups:RefreshWatchPanel()
     panel.body:SetHeight(max(1, #list * rowHeight))
     local visibleRows = min(#list, 5)
     panel:SetHeight(118 + (visibleRows == 0 and 42 or (visibleRows * rowHeight + 6)))
+end
+
+function Groups:UpperTitle(text)
+    return strupper(text or ""):gsub("ä", "Ä"):gsub("ö", "Ö"):gsub("ü", "Ü")
 end
 
 function Groups:RefreshInterested()
@@ -5326,9 +5368,9 @@ function Groups:RefreshInterested()
     local baseTitle = GuildHelper:Trans("LID_GROUPINTERESTED")
     if filterKeys then
         local actLabel = self:GetDraftActivityLabel(self.mode) or ""
-        self.interestCard.title:SetText(strupper(format("%s: %s (%d)", baseTitle, actLabel, #matches)))
+        self.interestCard.title:SetText(self:UpperTitle(format("%s: %s (%d)", baseTitle, actLabel, #matches)))
     else
-        self.interestCard.title:SetText(strupper(format("%s (%d)", baseTitle, #matches)))
+        self.interestCard.title:SetText(self:UpperTitle(format("%s (%d)", baseTitle, #matches)))
     end
     local rowHeight = 26
     for index, m in ipairs(matches) do
@@ -5396,7 +5438,7 @@ function Groups:RefreshInterested()
         local noteParts = {}
         for _, act in ipairs(m.activities) do
             tinsert(parts, act.label)
-            if act.note then tinsert(noteParts, (#m.activities > 1 and not filterKeys) and (act.label .. ": " .. act.note) or act.note) end
+            if act.note then tinsert(noteParts, #m.activities > 1 and (act.label .. ": " .. act.note) or act.note) end
         end
         local detail = ""
         if not filterKeys or #m.activities > 1 then
@@ -5530,10 +5572,12 @@ Groups.events:SetScript("OnEvent", function(_, event, arg1, reloadingUI)
         Groups.questActivities = nil
         Groups:CheckQuestListing(arg1)
     elseif event == "GUILD_ROSTER_UPDATE" then
-        Groups:TickWatches(GetTime(), time(), true)
         if Groups.content and Groups.content:IsVisible() then
             GuildHelper.Members:ScanIfNeeded()
+            Groups:TickWatches(GetTime(), time(), true)
             Groups:Refresh()
+        else
+            Groups:TickWatches(GetTime(), time(), true)
         end
     elseif event == "GROUP_ROSTER_UPDATE" or event == "PLAYER_ROLES_ASSIGNED" or event == "ROLE_CHANGED_INFORM" then
         Groups.dirty = true
