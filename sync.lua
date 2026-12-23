@@ -1348,7 +1348,7 @@ function Sync:ShouldIgnoreSenderMessage(sender, message, prefix)
     local support = self:GetSenderSupport(sender)
     if support == false then
         self.traffic.legacyDropped = (self.traffic.legacyDropped or 0) + 1
-        if GuildHelper.NotifyOutdatedPeer then GuildHelper:NotifyOutdatedPeer("GUILD") end
+        if not self.disabled and GuildHelper.NotifyOutdatedPeer then GuildHelper:NotifyOutdatedPeer("GUILD") end
 
         return true
     end

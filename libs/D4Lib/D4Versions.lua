@@ -400,7 +400,7 @@ local function ScheduleOutdatedNotice(entry, channel)
     local delay = GetOutdatedJitter(targetChannel)
     local function SendScheduled()
         reg.outdatedPending[noticeKey] = nil
-        if entry.minVersion ~= minVer or not CanSendOnChannel(targetChannel) then return end
+        if entry.minVersion ~= minVer or NormalizeOutdatedReason(entry.minReason) ~= reason or not CanSendOnChannel(targetChannel) then return end
         local ts = GetTime and GetTime() or 0
         if CountRecentOutdatedHeard(noticeKey, ts) >= OUTDATED_CANCEL_COUNT then return end
         reg.outdatedSent[noticeKey] = ts
@@ -453,6 +453,11 @@ local function HandleIncomingOutdated(channel, msg, sender)
         local cmpNotified = CompareVersions(entry.outdatedNotifiedMin, minVer)
         if cmpNotified ~= nil and cmpNotified >= 0 then return end
     end
+    if byDev then
+        PrintOutdatedNotice(entry, minVer, reason, true, false)
+
+        return
+    end
     local voteKey = key .. ":" .. minVer .. ":" .. reason
     local votes = reg.outdatedVotes[voteKey]
     if not votes then
@@ -465,8 +470,8 @@ local function HandleIncomingOutdated(channel, msg, sender)
     votes[senderKey] = true
     local count = 0
     for _ in pairs(votes) do count = count + 1 end
-    if byDev or count >= OUTDATED_QUORUM then
-        PrintOutdatedNotice(entry, minVer, reason, byDev, false)
+    if count >= OUTDATED_QUORUM then
+        PrintOutdatedNotice(entry, minVer, reason, false, false)
     end
 end
 
@@ -569,6 +574,7 @@ D4:RegisterEvent(f, "PLAYER_ENTERING_WORLD")
 D4:RegisterEvent(f, "PLAYER_REGEN_ENABLED")
 D4:RegisterEvent(f, "PLAYER_REGEN_DISABLED")
 pcall(D4.RegisterEvent, D4, f, "ADDON_RESTRICTION_STATE_CHANGED")
+if reg.broadcastStarted and not (InCombatLockdown and InCombatLockdown()) then SetChatListening(true) end
 D4:OnEvent(f, function(_, event, ...)
     if event == "PLAYER_REGEN_ENABLED" then
         if reg.broadcastStarted then SetChatListening(true) end
@@ -652,14 +658,20 @@ if D4.AddSlash then
 
             return
         end
-        local addonName, minVer, reasonArg, targetArg = parts[1], parts[2], parts[3], parts[4]
-        local entry = reg.byLower[string.lower(addonName)]
+        local addonName, minVer = parts[1], parts[2]
+        local entry = addonName and reg.byLower[string.lower(addonName)] or nil
         if not entry or not IsPlainVersion(minVer) then
             D4:WARN("Unknown addon or invalid version: " .. tostring(addonName) .. " " .. tostring(minVer))
 
             return
         end
-        local reason = NormalizeOutdatedReason(reasonArg)
+        local reason = "OUTDATED"
+        local targetStart = 3
+        if parts[3] and OUTDATED_REASONS[string.upper(parts[3])] then
+            reason = string.upper(parts[3])
+            targetStart = 4
+        end
+        local targetArg = #parts >= targetStart and table.concat(parts, " ", targetStart) or nil
         local channel = GetBroadcastChannel()
         local target = nil
         if targetArg and targetArg ~= "" then
