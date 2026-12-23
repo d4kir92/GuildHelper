@@ -450,8 +450,42 @@ function SyncDebug:ToggleSort(key)
     self:Update()
 end
 
+local sortCurKey = nil
+local sortCurAsc = false
+
+local function CompareSortLines(a, b)
+    local va = SyncDebug:GetSortValue(a, sortCurKey)
+    local vb = SyncDebug:GetSortValue(b, sortCurKey)
+    if va ~= vb then
+        if sortCurAsc then return va < vb end
+
+        return va > vb
+    end
+
+    return (a.defaultIndex or 0) < (b.defaultIndex or 0)
+end
+
 function SyncDebug:SortRows()
     if not self.lines or not self.scrollBody then return end
+    local body = self.scrollBody
+    local key = self.sortKey
+    if not key then
+        for index, line in ipairs(self.lines) do
+            if line.displayIndex ~= index then
+                line.displayIndex = index
+                local y = -(index - 1) * self.ROWHEIGHT
+                line.frame:ClearAllPoints()
+                line.frame:SetPoint("TOPLEFT", body, "TOPLEFT", 0, y)
+                line.frame:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, y)
+            end
+        end
+        local ordered = self.sortedLines or {}
+        self.sortedLines = ordered
+        for i, line in ipairs(self.lines) do ordered[i] = line end
+        for i = #self.lines + 1, #ordered do ordered[i] = nil end
+
+        return
+    end
     local ordered = self.sortedLines or {}
     self.sortedLines = ordered
     for i, line in ipairs(self.lines) do
@@ -460,26 +494,9 @@ function SyncDebug:SortRows()
     for i = #self.lines + 1, #ordered do
         ordered[i] = nil
     end
-    local key = self.sortKey
-    local asc = self.sortAsc
-    if key then
-        table.sort(ordered, function(a, b)
-            local va = SyncDebug:GetSortValue(a, key)
-            local vb = SyncDebug:GetSortValue(b, key)
-            if va ~= vb then
-                if asc then return va < vb end
-
-                return va > vb
-            end
-
-            return (a.defaultIndex or 0) < (b.defaultIndex or 0)
-        end)
-    else
-        table.sort(ordered, function(a, b)
-            return (a.defaultIndex or 0) < (b.defaultIndex or 0)
-        end)
-    end
-    local body = self.scrollBody
+    sortCurKey = key
+    sortCurAsc = self.sortAsc
+    table.sort(ordered, CompareSortLines)
     for index, line in ipairs(ordered) do
         if line.displayIndex ~= index then
             line.displayIndex = index
@@ -1861,14 +1878,24 @@ function SyncDebug:CreateSplitter(frame, graphCard)
         if not scale or scale <= 0 then return end
         local _, startY = GetCursorPosition()
         local startH = graphCard:GetHeight() or 230
+        local moved = false
+        local dragElapsed = 0.025
         sel.dragging = true
         styleHandle(sel)
         if GameTooltip then GameTooltip:Hide() end
-        sel:SetScript("OnUpdate", function(btn)
+        sel:SetScript("OnUpdate", function(btn, delta)
             if IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then return stop(btn) end
             local _, curY = GetCursorPosition()
+            local dy = (startY - curY) / scale
+            if not moved then
+                if abs(dy) < 3 then return end
+                moved = true
+            end
+            dragElapsed = dragElapsed + (delta or 0)
+            if dragElapsed < 0.025 then return end
+            dragElapsed = 0
             local maxH = SyncDebug:GetMaxGraphHeight()
-            local newH = floor(min(maxH, max(SyncDebug.MIN_GRAPH_HEIGHT, startH + (startY - curY) / scale)) + 0.5)
+            local newH = floor(min(maxH, max(SyncDebug.MIN_GRAPH_HEIGHT, startH + dy)) + 0.5)
             if abs((graphCard:GetHeight() or 0) - newH) >= 1 then
                 SyncDebug.graphHeight = newH
                 graphCard:SetHeight(newH)
@@ -1881,13 +1908,15 @@ function SyncDebug:CreateSplitter(frame, graphCard)
     splitter:SetScript("OnMouseUp", function(sel, button)
         if button == "LeftButton" then stop(sel) end
     end)
-    splitter:SetScript("OnClick", function(_, button)
+    splitter:SetScript("OnClick", function(sel, button)
         if button == "RightButton" then
+            stop(sel)
             SyncDebug.graphHeight = nil
             SyncDebug:LayoutFrame()
         end
     end)
-    splitter:SetScript("OnDoubleClick", function()
+    splitter:SetScript("OnDoubleClick", function(sel)
+        stop(sel)
         SyncDebug.graphHeight = nil
         SyncDebug:LayoutFrame()
     end)
@@ -2125,7 +2154,10 @@ function SyncDebug:Create()
             if GameTooltip then
                 GameTooltip:SetOwner(sel, "ANCHOR_TOP")
                 GameTooltip:SetText("Sort by " .. label, 1, 0.82, 0)
-                GameTooltip:AddLine("Click to cycle sort order (default / asc / desc)", 0.7, 0.7, 0.7)
+                GameTooltip:AddLine(
+                    key == "name" and "Click to sort (asc -> desc -> default)" or "Click to sort (desc -> asc -> default)",
+                    0.7, 0.7, 0.7
+                )
                 GameTooltip:Show()
             end
         end)
