@@ -20,7 +20,7 @@ local GRAPH_LEFT = 54
 local GRAPH_BOTTOM = 16
 local GRAPH_TOP = 8
 local GRAPH_RIGHT = 8
-local LEGEND_WIDTH = 154
+local LEGEND_WIDTH = 194
 local LEGEND_LINE = 15
 local LEGEND_SWATCH = 8
 local GRIDLINES = 4
@@ -79,7 +79,8 @@ SyncDebug.COLUMNS = {
 
 SyncDebug.ROWS = {
     {"bundle", "Login bundle (QB)"},
-    {"map", "Guild map position"},
+    {"map", "Guild map position (GuildHelper)"},
+    {"mapmu", "Guild map position (MapUtils)", true},
     {"info", "Info: item level, professions (I)"},
     {"specs", "Specs, main, Twitch (S/T/M)"},
     {"account", "Account characters (A)"},
@@ -317,7 +318,7 @@ function SyncDebug:RecordSample(now)
         local dRxB = curRxB >= p.rxB and (curRxB - p.rxB) or curRxB
         p.sent, p.recv, p.txB, p.rxB = curSent, curRecv, curTxB, curRxB
 
-        if key ~= "addons" and key ~= "none" then
+        if key ~= "addons" and key ~= "none" and key ~= "mapmu" then
             totSent = totSent + dSent
             totRecv = totRecv + dRecv
             totTxB = totTxB + dTxB
@@ -606,7 +607,7 @@ function SyncDebug:BuildReport()
             if total > 0 or (s.empty or 0) > 0 then
                 tinsert(catList, {key = key, label = row[2], stats = s, total = total})
             end
-            if key ~= "addons" and key ~= "none" then
+            if key ~= "addons" and key ~= "none" and key ~= "mapmu" then
                 ghSent = ghSent + (s.sent or 0)
                 ghRecv = ghRecv + (s.received or 0)
                 ghDupes = ghDupes + (s.dupes or 0)
@@ -694,7 +695,7 @@ function SyncDebug:BuildReport()
     tinsert(lines, "=== Sub-types (GuildHelper) ===")
     local shownSubs = 0
     for _, item in ipairs(catList) do
-        if item.key ~= "addons" and item.key ~= "none" and item.total > 0 then
+        if item.key ~= "addons" and item.key ~= "none" and item.key ~= "mapmu" and item.total > 0 then
             local subs = self:SortedSubs(item.stats)
             if #subs > 0 then
                 local parts = {}
@@ -715,7 +716,7 @@ function SyncDebug:BuildReport()
     local shownSenders = 0
     for _, item in ipairs(catList) do
         if shownSenders >= 3 then break end
-        if item.key ~= "addons" and item.key ~= "none" and (item.stats.received or 0) > 0 then
+        if item.key ~= "addons" and item.key ~= "none" and item.key ~= "mapmu" and (item.stats.received or 0) > 0 then
             local senders = self:SortedSenders(item.stats.senders)
             if #senders > 0 then
                 local parts = {}

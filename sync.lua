@@ -756,9 +756,18 @@ end
 
 Sync.CATEGORYHEADS = {QB = "bundle", BK = "bank", EV = "events", RQ = "requests", GL = "guildlog", RH = "raidhistory", RL = "raidloot", HC = "hardcore", PL = "polls", SQ = "groups", GW = "groups", BR = "bridge", GR = "bridge", GS = "bridge", GSL = "bridge", GSC = "bridge", F = "groups", VD = "version"}
 Sync.CATEGORYKINDS = {I = "info", S = "specs", T = "specs", M = "specs", A = "account", R = "avatar", V = "version", L = "layer", H = "history", P = "recipes", Q = "query", O = "orders"}
-function Sync:GetCategory(prefix, message)
+function Sync:GetCategory(prefix, message, channel)
     local map = GuildHelper.GuildMap
-    if map and prefix == map.prefix then return "map" end
+    if map and prefix == map.prefix then
+        if type(message) ~= "string" then return nil end
+        local tag = map.tag or "G"
+        if strsub(message, 1, #tag) ~= tag then return nil end
+        if channel ~= nil and channel ~= "GUILD" then return nil end
+        local _, _, _, _, _, source = strsplit(":", strsub(message, #tag + 1))
+        if source == "GuildHelper" then return "map" end
+
+        return "mapmu"
+    end
     if (GuildHelper.Feedback and prefix == GuildHelper.Feedback.PREFIX) or (GuildHelper.FeedbackShare and prefix == GuildHelper.FeedbackShare.PREFIX) then return "feedback" end
     if GuildHelper.Bridge and prefix == GuildHelper.Bridge.PREFIX then return "bridge" end
     if prefix ~= self.PREFIX then return nil end
@@ -824,7 +833,8 @@ end
 
 function Sync:GetSubType(category, prefix, message)
     if category == "addons" then return tostring(prefix or "?"), false end
-    if category == "map" then return "MAP", false end
+    if category == "map" then return "MAP:GH", false end
+    if category == "mapmu" then return "MAP:MU", false end
     if category == "feedback" then
         local head = type(message) == "string" and (message:match("^([^~]+)") or "?") or "?"
         local tag = prefix == (GuildHelper.FeedbackShare and GuildHelper.FeedbackShare.PREFIX) and "FBShare" or "FB"
@@ -1514,7 +1524,7 @@ function Sync:RecordMessage(category, field, prefix, message, channel, sender)
         end
     end
 
-    if field == "received" and type(message) == "string" and category ~= "addons" and category ~= "map" then
+    if field == "received" and type(message) == "string" and category ~= "addons" and category ~= "map" and category ~= "mapmu" then
         local t = self.traffic
         if now - t.recentSwapAt >= 60 or t.recentCount >= 2000 then
             t.recentPrev = t.recentCur
@@ -1533,7 +1543,7 @@ function Sync:RecordMessage(category, field, prefix, message, channel, sender)
         end
     end
 
-    if category ~= "addons" and category ~= "none" then
+    if category ~= "addons" and category ~= "none" and category ~= "mapmu" then
         if isQuery then
             local q = {
                 t = now,
@@ -1556,7 +1566,7 @@ function Sync:Transmit(message, prefix, target)
     if self.disabled then return true end
     local ok, result = false, nil
     local channel = type(target) == "string" and "WHISPER" or (target and "CHANNEL" or "GUILD")
-    local category = self:GetCategory(prefix or self.PREFIX, message)
+    local category = self:GetCategory(prefix or self.PREFIX, message, channel)
     if channel == "GUILD" and category and self.muted[category] then
         if self.debug then print("MUTED", prefix or self.PREFIX, channel) end
 
@@ -1908,7 +1918,7 @@ function Sync:WatchChat()
     if C_ChatInfo and C_ChatInfo.SendAddonMessage then
         hooksecurefunc(C_ChatInfo, "SendAddonMessage", function(prefix, message, channel, target)
             if not GuildHelper:CanAccessValues(prefix, message, channel) or type(message) ~= "string" then return end
-            local category = Sync:GetCategory(prefix, message) or "addons"
+            local category = Sync:GetCategory(prefix, message, channel) or "addons"
             Sync:RecordMessage(category, "sent", prefix, message, channel)
             Sync.lastAddonSend = {tostring(prefix), tostring(channel), GetTime(), strsub(message, 1, 16), category}
             if Sync.debug then print("SEND", prefix, channel, target, strsub(message, 1, 16)) end
@@ -1922,7 +1932,7 @@ function Sync:WatchChat()
         if event == "CHAT_MSG_ADDON" then
             if not GuildHelper:CanAccessValues(first, message, sender) or type(sender) ~= "string" or Sync:IsOwnSender(sender) then return end
             local ch = GuildHelper:CanAccessValue(channel) and channel or "?"
-            Sync:RecordMessage(Sync:GetCategory(first, message) or "addons", "received", first, message, ch, sender)
+            Sync:RecordMessage(Sync:GetCategory(first, message, ch) or "addons", "received", first, message, ch, sender)
 
             return
         end
