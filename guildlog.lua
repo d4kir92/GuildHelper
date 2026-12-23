@@ -16,6 +16,8 @@ local Log = {
     LEGACYFLAG = 134217728,
     PROFESSIONCAPS = {CLASSIC = 300, TBC = 375, WRATH = 450, CATA = 525, MISTS = 600},
     CLEARWINDOW = 900,
+    CLEARNOTIFYWINDOW = 60,
+    CLEARNOTIFYDELAY = 2,
     FINALNPCS = {
         CATA = {
             [645] = {39705},
@@ -125,6 +127,20 @@ function Log:Add(kind, name, value, stamp, exact, extra)
     exact = exact and true or nil
     local key = self:Key(kind, name, value, extra.run)
     local entry = store.entries[key]
+    if not entry and definition.group then
+        for _, existing in pairs(store.entries) do
+            if existing.kind == kind and existing.name == name and existing.value == value and abs(existing.time - stamp) <= self.CLEARWINDOW then
+                if existing.exact or not exact then
+                    if extra.instanceName and not existing.instanceName then existing.instanceName = extra.instanceName end
+                    if extra.class and not existing.class then existing.class = extra.class end
+
+                    return false
+                end
+                entry = existing
+                break
+            end
+        end
+    end
     if entry then
         if entry.exact and not exact then return false end
         if entry.exact == exact and entry.time <= stamp then return false end
@@ -170,6 +186,53 @@ function Log:GetChatOptions()
     return list
 end
 
+function Log:NotifyGroupClear(entry, setting, chatSetting, popupOn, chatOn)
+    local Notifications = GuildHelper.Notifications
+    local guild = Sync:GetGuildKey() or ""
+    local groupKey = guild .. ":" .. entry.kind .. ":" .. tostring(entry.value)
+    self.clearPending = self.clearPending or {}
+    self.clearNotified = self.clearNotified or {}
+    if self.clearPending[groupKey] then return end
+    local recent = self.clearNotified[groupKey]
+    if recent then
+        if recent.time and abs(entry.time - recent.time) <= self.CLEARNOTIFYWINDOW then return end
+        if recent.members and recent.members[entry.name] and abs(entry.time - recent.members[entry.name]) <= self.CLEARWINDOW then return end
+    end
+    self.clearPending[groupKey] = true
+    C_Timer.After(self.CLEARNOTIFYDELAY, function()
+        self.clearPending[groupKey] = nil
+        if (Sync:GetGuildKey() or "") ~= guild then return end
+        local store, list = self:GetStore(), {}
+        local latest = self.clearNotified[groupKey]
+        local hasSelf = false
+        for _, other in pairs(store and store.entries or {}) do
+            local notifiedAt = latest and latest.members and latest.members[other.name]
+            local alreadyNotified = notifiedAt and abs(other.time - notifiedAt) <= self.CLEARWINDOW
+            if not alreadyNotified and other.kind == entry.kind and other.value == entry.value and abs(other.time - entry.time) <= self.CLEARNOTIFYWINDOW then
+                if Groups:IsSelfName(other.name) then hasSelf = true end
+                tinsert(list, other)
+            end
+        end
+        if #list == 0 then return end
+        table.sort(list, function(a, b) return a.time > b.time end)
+        local view = self:MergeClears(list)[1] or entry
+        local members = {}
+        if latest and latest.members then
+            for memberName, stamp in pairs(latest.members) do
+                if abs(view.time - stamp) <= self.CLEARWINDOW then members[memberName] = stamp end
+            end
+        end
+        for _, member in ipairs(view.members or {view}) do
+            members[member.name] = view.time
+        end
+        self.clearNotified[groupKey] = {time = view.time, members = members}
+        if hasSelf then return end
+        local text = self:FormatEntry(view)
+        if chatOn then Notifications:PrintChat(chatSetting, text) end
+        if popupOn then Notifications:LogEntry(text, setting, self:CongratsText(view)) end
+    end)
+end
+
 function Log:Notify(entry)
     local definition = self.types[entry.kind]
     local Notifications = GuildHelper.Notifications
@@ -181,26 +244,19 @@ function Log:Notify(entry)
     local popupOn = Notifications:IsEnabled(setting)
     local chatOn = not isMaxLevel and Notifications:IsChatEnabled(chatSetting)
     if not popupOn and not chatOn then return end
-    if not definition.group and Groups:IsSelfName(entry.name) then return end
-    local seenKey = "log:" .. entry.kind .. ":" .. tostring(entry.value) .. ":" .. (definition.group and tostring(entry.run or entry.time) or entry.name)
+    if definition.group then
+        self:NotifyGroupClear(entry, setting, chatSetting, popupOn, chatOn)
+
+        return
+    end
+    if Groups:IsSelfName(entry.name) then return end
+    local seenKey = "log:" .. entry.kind .. ":" .. tostring(entry.value) .. ":" .. entry.name
     if Notifications.seen[seenKey] then return end
     Notifications.seen[seenKey] = true
     C_Timer.After(1, function()
-        local view = entry
-        if definition.group then
-            local store, list = self:GetStore(), {}
-            for _, other in pairs(store and store.entries or {}) do
-                if other.kind == entry.kind and other.value == entry.value and abs(other.time - entry.time) <= self.CLEARWINDOW then
-                    if Groups:IsSelfName(other.name) then return end
-                    tinsert(list, other)
-                end
-            end
-            table.sort(list, function(a, b) return a.time > b.time end)
-            view = self:MergeClears(list)[1] or entry
-        end
-        local text = self:FormatEntry(view)
+        local text = self:FormatEntry(entry)
         if chatOn then Notifications:PrintChat(chatSetting, text) end
-        if popupOn then Notifications:LogEntry(text, setting, self:CongratsText(view)) end
+        if popupOn then Notifications:LogEntry(text, setting, self:CongratsText(entry)) end
     end)
 end
 
