@@ -9,6 +9,9 @@ SyncDebug.WIDTH = 900
 SyncDebug.HEIGHT = 680
 SyncDebug.MINWIDTH = 760
 SyncDebug.MINHEIGHT = 540
+SyncDebug.MIN_GRAPH_HEIGHT = 120
+SyncDebug.MIN_TABLE_HEIGHT = 140
+SyncDebug.SPLITTER_HEIGHT = 12
 SyncDebug.ROWHEIGHT = 24
 SyncDebug.REFRESH = 0.5
 SyncDebug.SAMPLE_INTERVAL = 1.0
@@ -75,12 +78,12 @@ SyncDebug.TIMEWINDOWS = {
 }
 
 SyncDebug.COLUMNS = {
-    {"sent", "Sent", -284},
-    {"received", "Recv", -224},
-    {"dupes", "Dupes", -168},
-    {"peak", "Peak/s", -108},
-    {"bytes", "KB", -56},
-    {"empty", "Empty", -8},
+    {"sent", "Sent", -284, 56},
+    {"received", "Recv", -224, 56},
+    {"dupes", "Dupes", -168, 52},
+    {"peak", "Peak/s", -108, 56},
+    {"bytes", "KB", -56, 48},
+    {"empty", "Empty", -8, 46},
 }
 
 SyncDebug.ROWS = {
@@ -125,6 +128,9 @@ SyncDebug.showTotal = true
 SyncDebug.paused = false
 SyncDebug.graphed = {}
 SyncDebug.colorCursor = 0
+SyncDebug.sortKey = nil
+SyncDebug.sortAsc = false
+SyncDebug.graphHeight = nil
 
 local function SetSolidColor(texture, r, g, b, a)
     if texture.SetColorTexture then
@@ -393,6 +399,96 @@ function SyncDebug:ClearGraphed()
     self:UpdateControls()
     self:Update()
     self:RenderGraph()
+end
+
+function SyncDebug:GetSortValue(line, key)
+    if key == "name" then return strlower(self.ROWLABELS[line.key] or line.key) end
+    local s = Sync.stats[line.key]
+    if not s then return 0 end
+    if key == "sent" then return s.sent or 0 end
+    if key == "received" then return s.received or 0 end
+    if key == "dupes" then return s.dupes or 0 end
+    if key == "peak" then return s.peak or 0 end
+    if key == "bytes" then return (s.txBytes or 0) + (s.rxBytes or 0) end
+    if key == "empty" then return s.empty or 0 end
+
+    return 0
+end
+
+function SyncDebug:UpdateSortHeaders()
+    if not self.headerBtns then return end
+    for key, btn in pairs(self.headerBtns) do
+        local active = self.sortKey == key
+        local over = btn:IsMouseOver()
+        Theme:SetKey(btn.text, active and "accent" or (over and "text" or "muted"))
+        if active then
+            btn.arrow:SetTexture(Theme.MEDIA .. (self.sortAsc and "arrowup" or "arrowdown"))
+            Theme:SetKey(btn.arrow, "accent")
+            btn.arrow:Show()
+        else
+            btn.arrow:Hide()
+        end
+    end
+end
+
+function SyncDebug:ToggleSort(key)
+    local defaultAsc = key == "name"
+    if self.sortKey ~= key then
+        self.sortKey = key
+        self.sortAsc = defaultAsc
+    elseif self.sortAsc == defaultAsc then
+        self.sortAsc = not self.sortAsc
+    else
+        self.sortKey = nil
+        self.sortAsc = false
+    end
+    self:UpdateSortHeaders()
+    if self.scroll then
+        self.scroll:SetVerticalScroll(0)
+        if self.thumb then self:UpdateThumb(self.scroll, self.thumb) end
+    end
+    self:Update()
+end
+
+function SyncDebug:SortRows()
+    if not self.lines or not self.scrollBody then return end
+    local ordered = self.sortedLines or {}
+    self.sortedLines = ordered
+    for i, line in ipairs(self.lines) do
+        ordered[i] = line
+    end
+    for i = #self.lines + 1, #ordered do
+        ordered[i] = nil
+    end
+    local key = self.sortKey
+    local asc = self.sortAsc
+    if key then
+        table.sort(ordered, function(a, b)
+            local va = SyncDebug:GetSortValue(a, key)
+            local vb = SyncDebug:GetSortValue(b, key)
+            if va ~= vb then
+                if asc then return va < vb end
+
+                return va > vb
+            end
+
+            return (a.defaultIndex or 0) < (b.defaultIndex or 0)
+        end)
+    else
+        table.sort(ordered, function(a, b)
+            return (a.defaultIndex or 0) < (b.defaultIndex or 0)
+        end)
+    end
+    local body = self.scrollBody
+    for index, line in ipairs(ordered) do
+        if line.displayIndex ~= index then
+            line.displayIndex = index
+            local y = -(index - 1) * self.ROWHEIGHT
+            line.frame:ClearAllPoints()
+            line.frame:SetPoint("TOPLEFT", body, "TOPLEFT", 0, y)
+            line.frame:SetPoint("TOPRIGHT", body, "TOPRIGHT", 0, y)
+        end
+    end
 end
 
 function SyncDebug:SummarizeVersions(senderMap)
@@ -1712,6 +1808,94 @@ function SyncDebug:CreateResizeGrip(frame)
     return grip
 end
 
+function SyncDebug:GetMaxGraphHeight()
+    local h = self.frame and self.frame:GetHeight() or self.HEIGHT
+
+    return max(self.MIN_GRAPH_HEIGHT, floor(h - 56 - 46 - self.SPLITTER_HEIGHT - self.MIN_TABLE_HEIGHT))
+end
+
+function SyncDebug:CreateSplitter(frame, graphCard)
+    local splitter = CreateFrame("Button", nil, frame)
+    splitter:SetHeight(self.SPLITTER_HEIGHT)
+    splitter:SetPoint("TOPLEFT", graphCard, "BOTTOMLEFT", 0, 0)
+    splitter:SetPoint("TOPRIGHT", graphCard, "BOTTOMRIGHT", 0, 0)
+    splitter:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+
+    local handle = CreateFrame("Frame", nil, splitter)
+    handle:SetSize(48, 3)
+    handle:SetPoint("CENTER", splitter, "CENTER", 0, 0)
+    handle.shape = Theme:Round(handle, "border", 1)
+    splitter.handle = handle
+
+    local function styleHandle(sel)
+        local active = sel.dragging == true or sel:IsMouseOver()
+        Theme:SetKey(handle.shape, active and "accent" or "border")
+    end
+
+    local function stop(sel)
+        if not sel.dragging then return end
+        sel.dragging = nil
+        sel:SetScript("OnUpdate", nil)
+        styleHandle(sel)
+        if SyncDebug.scroll and SyncDebug.thumb then
+            SyncDebug:UpdateThumb(SyncDebug.scroll, SyncDebug.thumb)
+        end
+    end
+
+    splitter:SetScript("OnEnter", function(sel)
+        styleHandle(sel)
+        if GameTooltip then
+            GameTooltip:SetOwner(sel, "ANCHOR_CURSOR")
+            GameTooltip:SetText("Resize graph height", 1, 0.82, 0)
+            GameTooltip:AddLine("Drag up/down to adjust · Right-click or double-click to reset", 0.7, 0.7, 0.7)
+            GameTooltip:Show()
+        end
+    end)
+    splitter:SetScript("OnLeave", function(sel)
+        styleHandle(sel)
+        if GameTooltip then GameTooltip:Hide() end
+    end)
+    splitter:SetScript("OnMouseDown", function(sel, button)
+        if button ~= "LeftButton" then return end
+        local scale = frame:GetEffectiveScale()
+        if not scale or scale <= 0 then return end
+        local _, startY = GetCursorPosition()
+        local startH = graphCard:GetHeight() or 230
+        sel.dragging = true
+        styleHandle(sel)
+        if GameTooltip then GameTooltip:Hide() end
+        sel:SetScript("OnUpdate", function(btn)
+            if IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then return stop(btn) end
+            local _, curY = GetCursorPosition()
+            local maxH = SyncDebug:GetMaxGraphHeight()
+            local newH = floor(min(maxH, max(SyncDebug.MIN_GRAPH_HEIGHT, startH + (startY - curY) / scale)) + 0.5)
+            if abs((graphCard:GetHeight() or 0) - newH) >= 1 then
+                SyncDebug.graphHeight = newH
+                graphCard:SetHeight(newH)
+                if SyncDebug.scroll and SyncDebug.thumb then
+                    SyncDebug:UpdateThumb(SyncDebug.scroll, SyncDebug.thumb)
+                end
+            end
+        end)
+    end)
+    splitter:SetScript("OnMouseUp", function(sel, button)
+        if button == "LeftButton" then stop(sel) end
+    end)
+    splitter:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then
+            SyncDebug.graphHeight = nil
+            SyncDebug:LayoutFrame()
+        end
+    end)
+    splitter:SetScript("OnDoubleClick", function()
+        SyncDebug.graphHeight = nil
+        SyncDebug:LayoutFrame()
+    end)
+    splitter:SetScript("OnHide", stop)
+
+    return splitter
+end
+
 function SyncDebug:UpdateSplitHint()
     if not self.splitHint then return end
     if self.dir ~= "BOTH" then
@@ -1734,7 +1918,13 @@ end
 function SyncDebug:LayoutFrame()
     if not self.frame or not self.graphCard then return end
     local h = self.frame:GetHeight() or self.HEIGHT
-    local graphH = min(290, max(180, floor(h * 0.34)))
+    local maxH = self:GetMaxGraphHeight()
+    local graphH
+    if self.graphHeight ~= nil then
+        graphH = min(maxH, max(self.MIN_GRAPH_HEIGHT, self.graphHeight))
+    else
+        graphH = min(maxH, min(290, max(180, floor(h * 0.34))))
+    end
     if abs((self.graphCard:GetHeight() or 0) - graphH) > 1 then
         self.graphCard:SetHeight(graphH)
     end
@@ -1895,8 +2085,11 @@ function SyncDebug:Create()
     graph:SetPoint("BOTTOMRIGHT", graphCard, "BOTTOMRIGHT", -4, 4)
     self.graph = graph
 
+    local splitter = self:CreateSplitter(frame, graphCard)
+    self.splitter = splitter
+
     local tableCard = CreateFrame("Frame", nil, frame)
-    tableCard:SetPoint("TOPLEFT", graphCard, "BOTTOMLEFT", 0, -10)
+    tableCard:SetPoint("TOPLEFT", splitter, "BOTTOMLEFT", 0, 0)
     tableCard:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -16, 46)
     Theme:Panel(tableCard, "panel", "border", 9)
     self.tableCard = tableCard
@@ -1906,14 +2099,60 @@ function SyncDebug:Create()
     headerBar:SetPoint("TOPRIGHT", tableCard, "TOPRIGHT", -12, -2)
     headerBar:SetHeight(24)
 
-    local hint = Theme:Text(headerBar, 11, "muted")
-    hint:SetPoint("LEFT", headerBar, "LEFT", 10, 0)
-    hint:SetText("Checkbox = send to guild  ·  Click row = graph  ·  Hover = details")
-    for _, column in ipairs(self.COLUMNS) do
-        local header = Theme:Text(headerBar, 11, "muted")
-        header:SetPoint("RIGHT", headerBar, "RIGHT", column[3], 0)
-        header:SetText(column[2])
+    self.headerBtns = {}
+    local function makeHeaderBtn(key, label, rightAlign)
+        local btn = CreateFrame("Button", nil, headerBar)
+        btn:SetHeight(24)
+        local hl = btn:CreateTexture(nil, "HIGHLIGHT")
+        hl:SetAllPoints(btn)
+        Theme:Fill(hl, "rowHover")
+        btn.text = Theme:Text(btn, 11, "muted")
+        btn.arrow = Theme:Icon(btn, "arrowdown", 8, "accent")
+        btn.arrow:Hide()
+        if rightAlign then
+            btn.text:SetPoint("RIGHT", btn, "RIGHT", -2, 0)
+            btn.text:SetJustifyH("RIGHT")
+            btn.arrow:SetPoint("RIGHT", btn.text, "LEFT", -3, 0)
+        else
+            btn.text:SetPoint("LEFT", btn, "LEFT", 6, 0)
+            btn.text:SetJustifyH("LEFT")
+            btn.arrow:SetPoint("LEFT", btn.text, "RIGHT", 4, 0)
+        end
+        btn.text:SetText(label)
+        btn:SetScript("OnClick", function() SyncDebug:ToggleSort(key) end)
+        btn:SetScript("OnEnter", function(sel)
+            SyncDebug:UpdateSortHeaders()
+            if GameTooltip then
+                GameTooltip:SetOwner(sel, "ANCHOR_TOP")
+                GameTooltip:SetText("Sort by " .. label, 1, 0.82, 0)
+                GameTooltip:AddLine("Click to cycle sort order (default / asc / desc)", 0.7, 0.7, 0.7)
+                GameTooltip:Show()
+            end
+        end)
+        btn:SetScript("OnLeave", function()
+            SyncDebug:UpdateSortHeaders()
+            if GameTooltip then GameTooltip:Hide() end
+        end)
+        SyncDebug.headerBtns[key] = btn
+
+        return btn
     end
+
+    local nameHeader = makeHeaderBtn("name", "Category", false)
+    nameHeader:SetPoint("LEFT", headerBar, "LEFT", 26, 0)
+    nameHeader:SetWidth(80)
+
+    local hint = Theme:Text(headerBar, 10.5, "muted")
+    hint:SetPoint("LEFT", nameHeader, "RIGHT", 6, 0)
+    hint:SetPoint("RIGHT", headerBar, "RIGHT", -346, 0)
+    hint:SetText("Checkbox = send  ·  Click row = graph  ·  Hover = details")
+
+    for _, column in ipairs(self.COLUMNS) do
+        local colBtn = makeHeaderBtn(column[1], column[2], true)
+        colBtn:SetWidth(column[4] or 52)
+        colBtn:SetPoint("RIGHT", headerBar, "RIGHT", column[3] + 2, 0)
+    end
+    self:UpdateSortHeaders()
 
     local headDiv = Theme:Line(tableCard, "divider")
     headDiv:SetHeight(1)
@@ -1964,7 +2203,10 @@ function SyncDebug:Create()
 
     self.lines = {}
     for index, row in ipairs(self.ROWS) do
-        self.lines[index] = self:CreateRow(body, -(index - 1) * self.ROWHEIGHT, row, false)
+        local line = self:CreateRow(body, -(index - 1) * self.ROWHEIGHT, row, false)
+        line.defaultIndex = index
+        line.displayIndex = index
+        self.lines[index] = line
     end
 
     local allOn = self:CreatePill(frame, "All on", function() SyncDebug:SetAll(false) end, 68, 24)
@@ -2123,6 +2365,7 @@ function SyncDebug:Update()
     self.total.values.bytes:SetTextColor(tr, tg, tb, 1)
     self.total.values.empty:SetText(totals.empty)
     self.total.values.empty:SetTextColor(tr, tg, tb, 1)
+    self:SortRows()
 end
 
 function SyncDebug:Toggle()
@@ -2147,6 +2390,7 @@ if Theme and Theme.OnRefresh then
         if SyncDebug.graph then SyncDebug.graph:ApplyTheme() end
         if SyncDebug.frame then
             SyncDebug:UpdateControls()
+            SyncDebug:UpdateSortHeaders()
             SyncDebug:Update()
             SyncDebug:RenderGraph()
         end
@@ -2163,8 +2407,11 @@ if Window and Window.OnRebuild then
             SyncDebug.frame = nil
             SyncDebug.graph = nil
             SyncDebug.graphCard = nil
+            SyncDebug.splitter = nil
             SyncDebug.tableCard = nil
+            SyncDebug.headerBtns = nil
             SyncDebug.lines = nil
+            SyncDebug.sortedLines = nil
             SyncDebug.total = nil
             SyncDebug.dirBtns = nil
             SyncDebug.winBtns = nil
