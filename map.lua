@@ -7,6 +7,7 @@ GuildHelper.GuildMap = GuildHelper:CreateGuildMap({
 })
 if GuildHelper.GuildMap then
     GuildHelper.GuildMap.Send = function(message)
+        if GuildHelper.Sync == nil or GuildHelper.Sync.disabled then return false end
         GuildHelper.Sync:Send(message, "map-position", GuildHelper.GuildMap.prefix)
 
         return true
