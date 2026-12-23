@@ -763,7 +763,8 @@ function Sync:GetCategory(prefix, message, channel)
         local tag = map.tag or "G"
         if strsub(message, 1, #tag) ~= tag then return nil end
         if channel ~= nil and channel ~= "GUILD" then return nil end
-        local _, _, _, _, _, source = strsplit(":", strsub(message, #tag + 1))
+        local mapID, x, y, _, _, source = strsplit(":", strsub(message, #tag + 1))
+        if not tonumber(mapID) or not tonumber(x) or not tonumber(y) then return nil end
         if source == "GuildHelper" then return "map" end
 
         return "mapmu"

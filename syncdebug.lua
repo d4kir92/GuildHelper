@@ -15,6 +15,7 @@ SyncDebug.SAMPLE_INTERVAL = 1.0
 SyncDebug.HISTORY_SIZE = 360
 SyncDebug.TOTAL_KEY = "__TOTAL__"
 SyncDebug.TOTAL_COLOR = {1, 0.82, 0}
+SyncDebug.TOTAL_COLOR_LIGHT = {0.68, 0.52, 0}
 
 local GRAPH_LEFT = 54
 local GRAPH_BOTTOM = 16
@@ -53,6 +54,11 @@ SyncDebug.PALETTE = {
     {0.85, 0.82, 0.28},
     {0.96, 0.48, 0.42},
 }
+
+SyncDebug.PALETTE_LIGHT = {}
+for i, c in ipairs(SyncDebug.PALETTE) do
+    SyncDebug.PALETTE_LIGHT[i] = {c[1] * 0.68, c[2] * 0.68, c[3] * 0.68}
+end
 
 SyncDebug.DIRS = {
     {key = "ALL", label = "Combined"},
@@ -147,12 +153,6 @@ local function IsLightTheme()
     local r, g, b = Theme:GetColor("panel")
 
     return (0.299 * r + 0.587 * g + 0.114 * b) > 0.55
-end
-
-local function AdaptLineColor(base)
-    if not IsLightTheme() then return base end
-
-    return {base[1] * 0.68, base[2] * 0.68, base[3] * 0.68}
 end
 
 function SyncDebug:FormatDuration(seconds)
@@ -349,12 +349,12 @@ function SyncDebug:RecordSample(now)
 end
 
 function SyncDebug:GetSeriesColor(key)
-    if key == self.TOTAL_KEY then return AdaptLineColor(self.TOTAL_COLOR) end
+    local light = IsLightTheme()
+    if key == self.TOTAL_KEY then return light and self.TOTAL_COLOR_LIGHT or self.TOTAL_COLOR end
     local idx = self.graphed[key]
-    if not idx then return AdaptLineColor(self.PALETTE[1]) end
-    local base = self.PALETTE[((idx - 1) % #self.PALETTE) + 1]
+    local slot = idx and (((idx - 1) % #self.PALETTE) + 1) or 1
 
-    return AdaptLineColor(base)
+    return light and self.PALETTE_LIGHT[slot] or self.PALETTE[slot]
 end
 
 function SyncDebug:CountGraphed()
@@ -881,7 +881,7 @@ function SyncDebug:CreateCheck(parent, compact)
     end
 
     local size = compact and 16 or 18
-    local inset = compact and 4 or 4
+    local inset = 4
     local check = CreateFrame("Button", nil, parent)
     check:SetSize(size, size)
     check.fill, check.border = Theme:Panel(check, "control", "border", 4)
@@ -1712,6 +1712,25 @@ function SyncDebug:CreateResizeGrip(frame)
     return grip
 end
 
+function SyncDebug:UpdateSplitHint()
+    if not self.splitHint then return end
+    if self.dir ~= "BOTH" then
+        self.splitHint:Hide()
+
+        return
+    end
+    local leftBtn = self.unitBtn
+    local rightBtn = self.winBtns and self.winBtns[30]
+    local leftX = leftBtn and leftBtn.GetRight and leftBtn:GetRight()
+    local rightX = rightBtn and rightBtn.GetLeft and rightBtn:GetLeft()
+    if leftX and rightX and rightX > leftX then
+        local need = (self.splitHint:GetStringWidth() or 160) + 18
+        self.splitHint:SetShown((rightX - leftX) >= need)
+    else
+        self.splitHint:SetShown((self.frame and self.frame:GetWidth() or self.WIDTH) >= 880)
+    end
+end
+
 function SyncDebug:LayoutFrame()
     if not self.frame or not self.graphCard then return end
     local h = self.frame:GetHeight() or self.HEIGHT
@@ -1719,10 +1738,7 @@ function SyncDebug:LayoutFrame()
     if abs((self.graphCard:GetHeight() or 0) - graphH) > 1 then
         self.graphCard:SetHeight(graphH)
     end
-    if self.splitHint then
-        local showHint = self.dir == "BOTH" and (self.frame:GetWidth() or self.WIDTH) >= 830
-        self.splitHint:SetShown(showHint)
-    end
+    self:UpdateSplitHint()
     if self.scroll and self.thumb then
         self:UpdateThumb(self.scroll, self.thumb)
     end
@@ -1738,10 +1754,7 @@ function SyncDebug:UpdateControls()
         self:SetPillText(self.unitBtn, self.unit == "BYTES" and "B/s" or "msg/s", 52, 16)
         self:SetPillState(self.unitBtn, self.unit == "BYTES", false)
     end
-    if self.splitHint then
-        local showHint = self.dir == "BOTH" and (self.frame:GetWidth() or self.WIDTH) >= 830
-        self.splitHint:SetShown(showHint)
-    end
+    self:UpdateSplitHint()
     for _, entry in ipairs(self.TIMEWINDOWS) do
         local btn = self.winBtns and self.winBtns[entry.sec]
         self:SetPillState(btn, self.timeWindow == entry.sec, false)
@@ -1922,7 +1935,7 @@ function SyncDebug:Create()
     scroll:SetPoint("TOPLEFT", tableCard, "TOPLEFT", 2, -28)
     scroll:SetPoint("BOTTOMRIGHT", tableCard, "BOTTOMRIGHT", -12, self.ROWHEIGHT + 6)
     local body = CreateFrame("Frame", nil, scroll)
-    body:SetSize(1, #self.ROWS * self.ROWHEIGHT)
+    body:SetSize(max(1, (self.savedWidth or self.WIDTH) - 46), #self.ROWS * self.ROWHEIGHT)
     scroll:SetScrollChild(body)
 
     local thumb = CreateFrame("Button", nil, tableCard)
@@ -2091,9 +2104,11 @@ function SyncDebug:Update()
     if self.showTotal then
         local tc = self:GetSeriesColor(self.TOTAL_KEY)
         SetSolidColor(self.total.swatch, tc[1], tc[2], tc[3], 1)
+        Theme:SetKey(self.total.label, "accent")
         self.total.selBg:Show()
     else
         SetSolidColor(self.total.swatch, mr, mg, mb, 0.25)
+        Theme:SetKey(self.total.label, "text")
         self.total.selBg:Hide()
     end
     self.total.values.sent:SetText(totals.sent)
@@ -2154,7 +2169,16 @@ if Window and Window.OnRebuild then
             SyncDebug.dirBtns = nil
             SyncDebug.winBtns = nil
             SyncDebug.staticBtns = nil
+            SyncDebug.pauseBtn = nil
+            SyncDebug.unitBtn = nil
+            SyncDebug.clearBtn = nil
+            SyncDebug.totalBtn = nil
+            SyncDebug.splitHint = nil
+            SyncDebug.force = nil
+            SyncDebug.grip = nil
+            SyncDebug.summary = nil
             SyncDebug.scroll = nil
+            SyncDebug.scrollBody = nil
             SyncDebug.thumb = nil
         end
         if SyncDebug.reportFrame then
@@ -2167,7 +2191,7 @@ if Window and Window.OnRebuild then
         end
         if mainShown or reportShown then
             C_Timer.After(0, function()
-                if mainShown then
+                if mainShown and not SyncDebug.frame then
                     SyncDebug:Create()
                     SyncDebug:Update()
                     SyncDebug:RenderGraph()
