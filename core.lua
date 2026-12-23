@@ -157,6 +157,9 @@ loader:SetScript("OnEvent", function(self, event)
         GuildHelper.Notifications:MigrateDefaults()
     end
     GuildHelper:SetVersion()
+    if GuildHelper.SetMinVersion and GuildHelper.Sync and GuildHelper.Sync.MIN_SYNC_MAJOR then
+        GuildHelper:SetMinVersion(tostring(GuildHelper.Sync.MIN_SYNC_MAJOR) .. ".0.0", "SYNC")
+    end
     GuildHelper.Window:Create()
     GuildHelper.Sync:Init()
     GuildHelper.Members:Init()
