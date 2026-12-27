@@ -534,10 +534,12 @@ function Events:MergeDeletion(row)
     if previous and self:Pack(previous) == packet then return end
     if bucket then
         self.replay[row.id .. ":I"] = nil
+        self.replay[row.id .. ":M"] = nil
         for _, rows in ipairs({bucket.responses, bucket.comments}) do
             for _, entry in pairs(rows) do self.replay[self:RecordKey(entry)] = nil end
         end
     end
+    if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
     store[row.id] = {deleted = row, responses = {}, comments = {}}
     if self.selected == row.id then self.selected = nil end
     if self.draft and self.draft.event == row.id then self.draft = nil end
@@ -717,9 +719,9 @@ function Events:ScheduleReplay(store)
     if self.replayAt or (self.lastReplay and now - self.lastReplay < (self.ANSWERCOOLDOWN or 300)) then return end
     local records = self:Shareable(store)
     if next(records) == nil then return end
-    self.replayAt = now + random(25, 140) / 10
+    local delay = Sync.ScaleJitter and Sync:ScaleJitter(2.5, 14, 0.35, 90) or (random(25, 140) / 10)
+    self.replayAt = now + delay
     self.replay = records
-    self.lastReplay = now
 end
 
 function Events:NextReplay()
@@ -793,6 +795,7 @@ function Events:Tick()
     end
     self.replay[key] = nil
     if self.replayAt and next(self.replay) == nil then self.replayAt = nil end
+    self.lastReplay = now
     self:Send(row)
 end
 

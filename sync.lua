@@ -660,6 +660,14 @@ function Sync:FlushBundle()
     local parts = self.bundle
     self.bundle = nil
     if parts == nil or #parts == 0 then return end
+    local ordered = {}
+    for _, part in ipairs(parts) do
+        if part.prefix == self.PREFIX and strsub(part.message, 1, 2) == "V~" then tinsert(ordered, part) end
+    end
+    for _, part in ipairs(parts) do
+        if not (part.prefix == self.PREFIX and strsub(part.message, 1, 2) == "V~") then tinsert(ordered, part) end
+    end
+    parts = ordered
     if #parts < 2 or not self:CanBundle() then
         for _, part in ipairs(parts) do
             self:Send(part.message, part.key, part.prefix, part.guild)
@@ -1673,6 +1681,8 @@ function Sync:SendInfo(force)
     self.answerPending = nil
     local ownBundle = full and self.bundle == nil
     if ownBundle then self.bundle = {} end
+    local version = GuildHelper:GetVersion()
+    if type(version) == "string" and version ~= "" then self:SendChanged("V~" .. version, "V", full) end
     local message = self:BuildInfo()
     local name = self:GetOwnName()
     if name then self:Parse(name, message, true) end
@@ -1681,8 +1691,6 @@ function Sync:SendInfo(force)
     self:SendSpecs(full)
     self:SendAvatar(full)
     if GuildHelper.Layer then GuildHelper.Layer:Send(full) end
-    local version = GuildHelper:GetVersion()
-    if type(version) == "string" and version ~= "" then self:SendChanged("V~" .. version, "V", full) end
     if ownBundle then self:FlushBundle() end
     if GuildHelper.Bridge then GuildHelper.Bridge:SendMember() end
 end
