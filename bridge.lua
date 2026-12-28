@@ -7,10 +7,15 @@ Bridge.PREFIX = "GHBridge"
 Bridge.TIMEOUT = 6
 Bridge.HELLO = 300
 Bridge.KEEP = 30 * 86400
+Bridge.Q_COOLDOWN = 90
+Bridge.Q_GLOBAL_COOLDOWN = 15
 Bridge.OFFICERRANK = 1
 Bridge.status = "none"
 Bridge.guilds = {}
 Bridge.handlers = {}
+Bridge.sentMember = {}
+Bridge.lastQAnswer = {}
+Bridge.lastQAnswerAt = 0
 function Bridge:GetStore()
     local key = GuildHelper.Sync:GetGuildKey()
     if key == nil then return nil end
@@ -490,9 +495,12 @@ function Bridge:Finish(success, reason)
     end
 
     self:ResetRemote(pending.name)
+    wipe(self.sentMember)
+    self.sentMemberChannel = self.joined
+    self.sentMemberGuild = self:GetGuildName()
     self:SetStatus("joined")
     self:SendAddon("Q~" .. (self:GetGuildName() or ""), "Q")
-    self:SendHello()
+    self:SendHello(true)
 end
 
 function Bridge:SaveConfig(name, password)
@@ -606,6 +614,10 @@ function Bridge:ApplyConfig()
         if self.joined then self:LeaveChannel(self.joined) end
         self.joined = nil
         wipe(self.guilds)
+        wipe(self.sentMember)
+        wipe(self.lastQAnswer)
+        self.sentMemberChannel = nil
+        self.sentMemberGuild = nil
         self:ResetRemote(nil)
         self:SetStatus("none")
 
@@ -744,6 +756,7 @@ function Bridge:OnNotice(text, baseName, channelName)
 end
 
 function Bridge:SendAddon(message, key)
+    if GuildHelper.Sync and GuildHelper.Sync:IsDisabled() then return false end
     local id = self:GetChannelID()
     if id <= 0 then return false end
     GuildHelper.Sync:Send(message, key and ("BRIDGE-" .. key) or nil, self.PREFIX, nil, id)
@@ -751,11 +764,11 @@ function Bridge:SendAddon(message, key)
     return true
 end
 
-function Bridge:SendHello()
+function Bridge:SendHello(includeMember)
     local guild = self:GetGuildName()
     if guild == nil then return end
     self:SendAddon("H~" .. guild, "H")
-    self:SendMember()
+    if includeMember then self:SendMember(true) end
 end
 
 function Bridge:RegisterHandler(kind, callback)
@@ -768,7 +781,20 @@ function Bridge:OnAddon(message, sender)
     if kind == nil or guild == nil or guild == self:GetGuildName() then return end
     self:SeeGuild(guild)
     if kind == "Q" then
-        C_Timer.After(random(2, 10), function() Bridge:SendHello() end)
+        local now = GetTime()
+        if self.qAnswerPending then return end
+        if (self.lastQAnswer[guild] and now - self.lastQAnswer[guild] < self.Q_COOLDOWN) or (now - (self.lastQAnswerAt or 0) < self.Q_GLOBAL_COOLDOWN) then return end
+        self.qAnswerPending = true
+        local sync = GuildHelper.Sync
+        local delay = (sync and sync.ScaleJitter) and sync:ScaleJitter(3, 10, 0.35, 35) or random(3, 12)
+        C_Timer.After(delay, function()
+            Bridge.qAnswerPending = nil
+            if Bridge:GetChannelID() <= 0 then return end
+            local answeredAt = GetTime()
+            Bridge.lastQAnswer[guild] = answeredAt
+            Bridge.lastQAnswerAt = answeredAt
+            Bridge:SendHello(true)
+        end)
     elseif self.handlers[kind] then
         self.handlers[kind](payload, guild, sender)
     end
@@ -880,27 +906,39 @@ function Bridge:FitParts(parts)
     return #message <= 255 and message or nil
 end
 
-function Bridge:SendMember()
+function Bridge:SendMember(force)
     local guild = self:GetGuildName()
     if guild == nil or self:GetChannelID() <= 0 then return end
+    if self.sentMemberGuild ~= guild or self.sentMemberChannel ~= self.joined then
+        wipe(self.sentMember)
+        self.sentMemberGuild = guild
+        self.sentMemberChannel = self.joined
+    end
     local sync = GuildHelper.Sync
     local _, classFile = UnitClass("player")
     local _, race = UnitRace("player")
     local sex = UnitSex("player")
     if not GuildHelper:CanAccessValues(classFile, race, sex) then return end
     race = type(race) == "string" and race:match("^[A-Za-z]+$") and race:lower() or ""
-    self:SendAddon(format("MC~%s~%s;%d;%s;%s", guild, classFile or "", UnitLevel("player") or 0, race, tostring(sex or "")), "MC")
+    local mc = format("MC~%s~%s;%d;%s;%s", guild, classFile or "", UnitLevel("player") or 0, race, tostring(sex or ""))
+    if (force or self.sentMember.MC ~= mc) and self:SendAddon(mc, "MC") then
+        self.sentMember.MC = mc
+    end
     local info = {strsplit("~", sync:BuildInfo())}
     info[1] = guild
     tinsert(info, 1, "MI")
     local message = self:FitParts(info)
-    if message then self:SendAddon(message, "MI") end
+    if message and (force or self.sentMember.MI ~= message) and self:SendAddon(message, "MI") then
+        self.sentMember.MI = message
+    end
     local specs = {strsplit("~", sync:BuildSpecs())}
     specs[1] = guild
     tinsert(specs, 1, "MS")
     tinsert(specs, GuildHelper.Specs:GetTwitch() or "")
     message = table.concat(specs, "~")
-    if #message <= 255 then self:SendAddon(message, "MS") end
+    if #message <= 255 and (force or self.sentMember.MS ~= message) and self:SendAddon(message, "MS") then
+        self.sentMember.MS = message
+    end
 end
 
 function Bridge:OnMemberClass(payload, guild, sender)
@@ -1311,7 +1349,7 @@ function Bridge:Init()
     self:RegisterHandler("MS", function(payload, guild, sender) Bridge:OnMemberSpecs(payload, guild, sender) end)
     self:RegisterHandler("H", function(_, guild, sender) Bridge:GetRemoteEntry(guild, sender) end)
     C_Timer.After(10, function() Bridge:ApplyConfig() end)
-    C_Timer.NewTicker(self.HELLO, function() Bridge:SendHello() end)
+    C_Timer.NewTicker(self.HELLO, function() Bridge:SendHello(false) end)
 end
 
 Bridge.events = CreateFrame("Frame")
@@ -1339,18 +1377,24 @@ Bridge.events:SetScript("OnEvent", function(_, event, ...)
             Bridge.repeatGuild = guild
             if guild then
                 local joinedAt = GetTime()
-                C_Timer.After(11, function()
+                C_Timer.After(random(25, 45), function()
                     if sync:GetGuildKey() ~= guild then return end
-                    if (Bridge.liveRepeatHeardAt or 0) < joinedAt then sync:Send("GR~Q", "GR~Q", nil, guild) end
-                    if (Bridge.settingsHeardAt or 0) < joinedAt then sync:Send("GS~Q", "GS~Q", nil, guild) end
-                    if (Bridge.linksHeardAt or 0) < joinedAt then sync:Send("GSL~Q", "GSL~Q", nil, guild) end
-                    if (Bridge.communityHeardAt or 0) < joinedAt then sync:Send("GSC~Q", "GSC~Q", nil, guild) end
+                    local needed = {}
+                    if (Bridge.liveRepeatHeardAt or 0) < joinedAt then tinsert(needed, {message = "GR~Q", key = "GR~Q"}) end
+                    if (Bridge.settingsHeardAt or 0) < joinedAt then tinsert(needed, {message = "GS~Q", key = "GS~Q"}) end
+                    if (Bridge.linksHeardAt or 0) < joinedAt then tinsert(needed, {message = "GSL~Q", key = "GSL~Q"}) end
+                    if (Bridge.communityHeardAt or 0) < joinedAt then tinsert(needed, {message = "GSC~Q", key = "GSC~Q"}) end
+                    if #needed > 0 then sync:SendBatch(needed, guild) end
                 end)
             end
         end
         if not IsInGuild() and Bridge.joined then
             Bridge:LeaveChannel(Bridge.joined)
             Bridge.joined = nil
+            wipe(Bridge.sentMember)
+            wipe(Bridge.lastQAnswer)
+            Bridge.sentMemberChannel = nil
+            Bridge.sentMemberGuild = nil
             Bridge:SetStatus("none")
         end
         Bridge:UpdateVisible()

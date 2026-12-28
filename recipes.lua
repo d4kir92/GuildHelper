@@ -180,13 +180,36 @@ function Recipes:Prune(entry, professions, own)
     return changed
 end
 
-function Recipes:SendRemoval(key, token)
-    local guild = Sync:GetGuildKey()
-    if guild then Sync:Send(format("P!~%s~%s", key, token), nil, nil, guild) end
+Recipes.REMOVAL_KEEP = 30 * 86400
+Recipes.REMOVAL_REPLAY_COOLDOWN = 1800
+
+function Recipes:PruneRemovals(entry)
+    local removals = entry and entry.recipeRemovals
+    if not removals then return end
+    local cutoff = time() - self.REMOVAL_KEEP
+    for key, token in pairs(removals) do
+        local stamp = type(token) == "string" and tonumber(token:match("^(%d+)%."))
+        if not stamp or stamp < cutoff then removals[key] = nil end
+    end
+    if next(removals) == nil then entry.recipeRemovals = nil end
 end
 
-function Recipes:ReplayRemovals(entry)
-    for key, token in pairs(entry and entry.recipeRemovals or {}) do
+function Recipes:SendRemoval(key, token)
+    local guild = Sync:GetGuildKey()
+    if guild then Sync:Send(format("P!~%s~%s", key, token), "P!~" .. tostring(key), nil, guild) end
+end
+
+function Recipes:ReplayRemovals(entry, force)
+    self:PruneRemovals(entry)
+    local removals = entry and entry.recipeRemovals
+    if not removals or next(removals) == nil then return end
+    local guild = Sync:GetGuildKey()
+    if not guild then return end
+    local now = GetTime()
+    if not force and self.lastRemovalReplayGuild == guild and self.lastRemovalReplayAt and now - self.lastRemovalReplayAt < self.REMOVAL_REPLAY_COOLDOWN then return end
+    self.lastRemovalReplayGuild = guild
+    self.lastRemovalReplayAt = now
+    for key, token in pairs(removals) do
         self:SendRemoval(key, token)
     end
 end
@@ -473,6 +496,7 @@ function Recipes:RespondToPlayer(sender, target, id, channel, fullSender)
     self.playerAnswers[key] = now
     local guild = Sync:GetGuildKey()
     local data = Sync:GetData(own)
+    self:PruneRemovals(data)
     local packets = {}
     for skill, token in pairs(data and data.recipeRemovals or {}) do
         tinsert(packets, format("P!~%s~%s", skill, token))

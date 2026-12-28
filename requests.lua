@@ -4,6 +4,7 @@ local Requests = {pending = {}, replay = {}, heardAt = {}, incomingM = {}, query
 Requests.RETENTION = 14 * 86400
 Requests.ARCHIVED_RETENTION = 3 * 86400
 Requests.ANSWERCOOLDOWN = 300
+Requests.SAMEDIGESTCOOLDOWN = 180
 Requests.MTIMEOUT = 30
 Requests.MAXMBUFFERS = 24
 Requests.MAXMTOKENS = 64
@@ -641,7 +642,7 @@ function Requests:ScheduleCatchupRequest(targetId, targetRem)
                 if not rem.archived and state.archived then return end
             end
         end
-        Requests:Request()
+        Requests:Request(true)
     end)
 end
 
@@ -761,11 +762,12 @@ function Requests:OnManifestMessage(store, message, sender)
     self.lastReplay = now
 end
 
-function Requests:Request()
+function Requests:Request(force)
     local store = self:GetStore()
     if not store then return end
     local now = GetTime()
     if self.lastRequest and now - self.lastRequest < 60 then return end
+    if not force and self.heardSameDigestAt and now - self.heardSameDigestAt < self.SAMEDIGESTCOOLDOWN then return end
     self.lastRequest = now
     self:Prune(store)
     local manifest = self:BuildManifest(store)

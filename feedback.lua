@@ -11,6 +11,9 @@ Feedback.MAXMESSAGE = 240
 Feedback.KEEPDELETED = 120 * 86400
 Feedback.ANSWERWINDOW = 120
 Feedback.REQUESTAGAIN = 300
+Feedback.WHISPER_MIN_VERSION = "1.0.13"
+Feedback.GUILD_GET_COOLDOWN = 60
+Feedback.WHISPER_GET_COOLDOWN = 30
 Feedback.BURST = 6
 Feedback.ROW = 60
 Feedback.DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -249,16 +252,24 @@ function Feedback:GetSum()
     return self:Base36(self:Hash(table.concat(items, ","))), #items
 end
 
-function Feedback:Queue(message, target)
+function Feedback:SupportsWhisperSync(name)
+    local sync = GuildHelper.Sync
+    if not name or not sync or not sync.IsVersionAtLeast then return false end
+    local ver = sync:GetSenderVersion(name)
+
+    return sync:IsVersionAtLeast(ver, self.WHISPER_MIN_VERSION)
+end
+
+function Feedback:Queue(message, target, prefix)
     if not self.guild then return end
     if GuildHelper.Sync and GuildHelper.Sync:IsDisabled() then return end
-    GuildHelper.Sync:Send(message, nil, target and GuildHelper.FeedbackShare.PREFIX or self.PREFIX, nil, target)
+    GuildHelper.Sync:Send(message, nil, prefix or (target and GuildHelper.FeedbackShare.PREFIX or self.PREFIX), nil, target)
 end
 
 function Feedback:Pump(elapsed)
 end
 
-function Feedback:SendVotes(id, target)
+function Feedback:SendVotes(id, target, prefix)
     local store = self:GetStore()
     local votes = store and store.votes[id]
     if not votes then return end
@@ -268,7 +279,7 @@ function Feedback:SendVotes(id, target)
     for voter, vote in pairs(votes) do
         local item = voter .. "," .. vote[1] .. "," .. vote[2]
         if #parts > 0 and size + #item + 1 > self.MAXMESSAGE then
-            self:Queue(head .. table.concat(parts, ";"), target)
+            self:Queue(head .. table.concat(parts, ";"), target, prefix)
             parts = {}
             size = #head
         end
@@ -277,15 +288,15 @@ function Feedback:SendVotes(id, target)
         size = size + #item + 1
     end
 
-    if #parts > 0 then self:Queue(head .. table.concat(parts, ";"), target) end
+    if #parts > 0 then self:Queue(head .. table.concat(parts, ";"), target, prefix) end
 end
 
-function Feedback:SendEntry(id, target, headerOnly)
+function Feedback:SendEntry(id, target, headerOnly, prefix)
     local store = self:GetStore()
     local entry = store and store.entries[id]
     if not entry then return end
     if entry.deleted then
-        self:Queue(table.concat({"D", id, tostring(entry.deleted), entry.owner or ""}, "~"), target)
+        self:Queue(table.concat({"D", id, tostring(entry.deleted), entry.owner or ""}, "~"), target, prefix)
 
         return
     end
@@ -295,53 +306,53 @@ function Feedback:SendEntry(id, target, headerOnly)
     if entry.edited then tinsert(fields, tostring(entry.edited)) end
     tinsert(fields, "")
     local header = table.concat(fields, "~")
-    self:Queue(header .. self:Cut(entry.title, 254 - #header), target)
+    self:Queue(header .. self:Cut(entry.title, 254 - #header), target, prefix)
     if headerOnly then return end
-    self:SendBody(id, target)
-    self:SendExtras(id, target)
+    self:SendBody(id, target, prefix)
+    self:SendExtras(id, target, prefix)
 end
 
-function Feedback:SendBody(id, target)
+function Feedback:SendBody(id, target, prefix)
     local store = self:GetStore()
     local entry = store and store.entries[id]
     if not entry or entry.deleted then return end
     for index, chunk in ipairs(self:Chunks(entry.text or "")) do
-        self:Queue("T~" .. id .. "~" .. index .. "~" .. self:Encode(chunk), target)
+        self:Queue("T~" .. id .. "~" .. index .. "~" .. self:Encode(chunk), target, prefix)
     end
 end
 
-function Feedback:SendComment(id, cid, target)
+function Feedback:SendComment(id, cid, target, prefix)
     local store = self:GetStore()
     local comment = store and store.comments[id] and store.comments[id][cid]
     if not comment then return end
     if comment.deleted then
-        self:Queue(table.concat({"K", id, cid, tostring(comment.deleted), comment.owner or ""}, "~"), target)
+        self:Queue(table.concat({"K", id, cid, tostring(comment.deleted), comment.owner or ""}, "~"), target, prefix)
 
         return
     end
 
     local header = table.concat({"C", id, cid, tostring(comment.created), comment.owner, comment.author or "", ""}, "~")
-    self:Queue(header .. self:Cut(comment.text, 254 - #header), target)
+    self:Queue(header .. self:Cut(comment.text, 254 - #header), target, prefix)
 end
 
-function Feedback:SendComments(id, target)
+function Feedback:SendComments(id, target, prefix)
     local store = self:GetStore()
     for cid in pairs(store and store.comments[id] or {}) do
-        self:SendComment(id, cid, target)
+        self:SendComment(id, cid, target, prefix)
     end
 end
 
-function Feedback:SendStatus(id, target)
+function Feedback:SendStatus(id, target, prefix)
     local store = self:GetStore()
     local entry = store and store.entries[id]
     if not entry or entry.deleted or not entry.statusAt then return end
-    self:Queue(table.concat({"S", id, entry.status or "-", tostring(entry.statusAt)}, "~"), target)
+    self:Queue(table.concat({"S", id, entry.status or "-", tostring(entry.statusAt)}, "~"), target, prefix)
 end
 
-function Feedback:SendExtras(id, target)
-    self:SendVotes(id, target)
-    self:SendComments(id, target)
-    self:SendStatus(id, target)
+function Feedback:SendExtras(id, target, prefix)
+    self:SendVotes(id, target, prefix)
+    self:SendComments(id, target, prefix)
+    self:SendStatus(id, target, prefix)
 end
 
 function Feedback:Request(force)
@@ -393,13 +404,12 @@ function Feedback:OnRequest(senderKey, sum)
         if self.answerTo[senderKey] ~= token then return end
         self.answerTo[senderKey] = nil
         if self:CheckGuild() then
-            self:ResendOwn()
             self:SendIndex(senderKey)
         end
     end)
 end
 
-function Feedback:OnIndex(senderKey, requester, index, total, chunk)
+function Feedback:OnIndex(senderKey, requester, index, total, chunk, fullSender)
     if not GuildHelper.Groups:IsSelfName(requester) then
         self.answerTo[requester] = nil
 
@@ -435,10 +445,10 @@ function Feedback:OnIndex(senderKey, requester, index, total, chunk)
         end
     end
 
-    self:Compare(senderKey, theirs)
+    self:Compare(senderKey, theirs, fullSender)
 end
 
-function Feedback:Compare(senderKey, theirs)
+function Feedback:Compare(senderKey, theirs, fullSender)
     local store = self:GetStore()
     if not store then return end
     local wanted = {}
@@ -464,12 +474,14 @@ function Feedback:Compare(senderKey, theirs)
         if theirs[id] == nil then self:SendEntry(id) end
     end
 
+    local target = fullSender and self:SupportsWhisperSync(fullSender) and fullSender or nil
+    local targetPrefix = target and self.PREFIX or nil
     local head = "G~" .. senderKey .. "~"
     local parts = {}
     local size = #head
     for _, id in ipairs(wanted) do
         if #parts > 0 and size + #id + 1 > self.MAXMESSAGE then
-            self:Queue(head .. table.concat(parts, ","))
+            self:Queue(head .. table.concat(parts, ","), target, targetPrefix)
             parts = {}
             size = #head
         end
@@ -478,18 +490,25 @@ function Feedback:Compare(senderKey, theirs)
         size = size + #id + 1
     end
 
-    if #parts > 0 then self:Queue(head .. table.concat(parts, ",")) end
+    if #parts > 0 then self:Queue(head .. table.concat(parts, ","), target, targetPrefix) end
 end
 
-function Feedback:OnGet(senderKey, indexer, list)
+function Feedback:OnGet(senderKey, indexer, list, fullSender)
     if not GuildHelper.Groups:IsSelfName(indexer) then return end
     if not self.answered[senderKey] or time() - self.answered[senderKey] > self.ANSWERWINDOW then return end
     self.getSentAt = self.getSentAt or {}
     local now = GetTime()
+    local whisperTarget = fullSender and self:SupportsWhisperSync(fullSender) and fullSender or nil
+    local cooldown = whisperTarget and self.WHISPER_GET_COOLDOWN or self.GUILD_GET_COOLDOWN
     for id in string.gmatch(list or "", "[^,]+") do
-        if not self.getSentAt[id] or now - self.getSentAt[id] >= 15 then
-            self.getSentAt[id] = now
-            self:SendEntry(id)
+        local dedupKey = whisperTarget and (senderKey .. ":" .. id) or id
+        if not self.getSentAt[dedupKey] or now - self.getSentAt[dedupKey] >= cooldown then
+            self.getSentAt[dedupKey] = now
+            if whisperTarget then
+                self:SendEntry(id, whisperTarget, nil, self.PREFIX)
+            else
+                self:SendEntry(id)
+            end
         end
     end
 end
@@ -751,8 +770,12 @@ end
 
 function Feedback:OnMessage(message, channel, sender)
     if GuildHelper.Sync and GuildHelper.Sync:IsDisabled() then return end
-    if channel ~= "GUILD" or type(message) ~= "string" or type(sender) ~= "string" then return end
+    if (channel ~= "GUILD" and channel ~= "WHISPER") or type(message) ~= "string" or type(sender) ~= "string" then return end
     if not GuildHelper:CanAccessValues(message, sender) or not self:CheckGuild() then return end
+    if channel == "WHISPER" then
+        local members = GuildHelper.Members
+        if members and members.HasCompleteRoster and members:HasCompleteRoster() and not members:IsInGuildByName(sender) then return end
+    end
     if GuildHelper.Sync and GuildHelper.Sync:ShouldIgnoreSenderMessage(sender, message, self.PREFIX) then return end
     local senderKey = GuildHelper.Groups:Name(sender)
     if not senderKey then return end
@@ -766,11 +789,11 @@ function Feedback:OnMessage(message, channel, sender)
 
     local parts = {strsplit("~", message)}
     if kind == "Q~" then
-        if not own then self:OnRequest(senderKey, parts[2]) end
+        if channel == "GUILD" and not own then self:OnRequest(senderKey, parts[2]) end
     elseif kind == "X~" then
-        if not own then self:OnIndex(senderKey, parts[2] or "", tonumber(parts[3]) or 0, tonumber(parts[4]) or 0, parts[5] or "") end
+        if channel == "GUILD" and not own then self:OnIndex(senderKey, parts[2] or "", tonumber(parts[3]) or 0, tonumber(parts[4]) or 0, parts[5] or "", sender) end
     elseif kind == "G~" then
-        if not own then self:OnGet(senderKey, parts[2] or "", parts[3]) end
+        if not own then self:OnGet(senderKey, parts[2] or "", parts[3], sender) end
     elseif kind == "E~" then
         if not own then self:ReadHeader(parts) end
     elseif kind == "U~" then

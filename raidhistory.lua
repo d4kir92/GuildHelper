@@ -29,6 +29,7 @@ local RaidHistory = {
     REPLAYDAYS = 30,
     REPLAYMAXRUNS = 25,
     REQUESTCOOLDOWN = 120,
+    SAMEDIGESTCOOLDOWN = 180,
     ANSWERCOOLDOWN = 300,
     PRUNECOOLDOWN = 30,
     ROSTERCOOLDOWN = 1,
@@ -2768,7 +2769,7 @@ function RaidHistory:ScheduleCatchupRequest(targetRunId, targetRem)
                 if rem and not rem.frozen and not state.frozen and state.hash == rem.hash then return end
             end
         end
-        RaidHistory:Request()
+        RaidHistory:Request(true)
     end)
 end
 
@@ -3079,11 +3080,12 @@ function RaidHistory:Digest(store)
     return digest, records, legacyDigest
 end
 
-function RaidHistory:Request()
+function RaidHistory:Request(force)
     local store = self:GetStore()
     if not store then return end
     local now = GetTime()
     if self.lastRequest and now - self.lastRequest < self.REQUESTCOOLDOWN then return end
+    if not force and self.heardSameDigestAt and now - self.heardSameDigestAt < self.SAMEDIGESTCOOLDOWN then return end
     self.lastRequest = now
     self:Prune(store)
     local manifest = self:BuildManifest(store)

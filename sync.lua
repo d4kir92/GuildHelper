@@ -694,6 +694,36 @@ function Sync:FlushBundle()
     if current ~= "QB" then self:Send(current) end
 end
 
+function Sync:SendBatch(items, guild)
+    if self.disabled or type(items) ~= "table" or #items == 0 then return end
+    if #items < 2 or self.bundle ~= nil or not self:CanBundle() then
+        for _, item in ipairs(items) do
+            local msg = type(item) == "table" and item.message or item
+            local key = type(item) == "table" and item.key or nil
+            if type(msg) == "string" and msg ~= "" then self:Send(msg, key, nil, guild) end
+        end
+
+        return
+    end
+
+    local current = "QB"
+    for _, item in ipairs(items) do
+        local msg = type(item) == "table" and item.message or item
+        if type(msg) == "string" and msg ~= "" then
+            local category = self:GetCategory(self.PREFIX, msg)
+            if not (category and self.muted[category]) then
+                if #current + 1 + #msg > 255 then
+                    if current ~= "QB" then self:Send(current, nil, nil, guild) end
+                    current = "QB"
+                end
+                if #current + 1 + #msg <= 255 then current = current .. "^" .. msg end
+            end
+        end
+    end
+
+    if current ~= "QB" then self:Send(current, nil, nil, guild) end
+end
+
 function Sync:OnBundle(message, channel, sender)
     local payload = strsub(message, 4)
     for part in payload:gmatch("[^%^]+") do
@@ -1349,7 +1379,7 @@ function Sync:IsLegacyQuery(message, prefix)
         return head == "Q~" or head == "X~" or head == "G~"
     end
     if prefix ~= nil and prefix ~= self.PREFIX then return false end
-    if message == "Q" or message == "BK~Q" or message == "F~Q" or message == "P?" or message == "BR~Q" or message == "GR~Q" or message == "GS~Q" then
+    if message == "Q" or message == "BK~Q" or message == "F~Q" or message == "P?" or message == "BR~Q" or message == "GR~Q" or message == "GS~Q" or message == "GSL~Q" or message == "GSC~Q" then
         return true
     end
     local head2 = strsub(message, 1, 2)
@@ -1687,12 +1717,12 @@ function Sync:SendInfo(force)
     local name = self:GetOwnName()
     if name then self:Parse(name, message, true) end
     self:SendChanged(message, "I", full)
-    if name and GuildHelper.Recipes then GuildHelper.Recipes:ReplayRemovals(self:GetData(name)) end
+    if full and name and GuildHelper.Recipes then GuildHelper.Recipes:ReplayRemovals(self:GetData(name)) end
     self:SendSpecs(full)
     self:SendAvatar(full)
     if GuildHelper.Layer then GuildHelper.Layer:Send(full) end
     if ownBundle then self:FlushBundle() end
-    if GuildHelper.Bridge then GuildHelper.Bridge:SendMember() end
+    if GuildHelper.Bridge then GuildHelper.Bridge:SendMember(false) end
 end
 
 function Sync:ScheduleInfo(delay)
