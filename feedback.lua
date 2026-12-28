@@ -125,6 +125,7 @@ function Feedback:CheckGuild()
         self.editing = nil
         self.lastRequest = nil
         self.handledIndex = nil
+        self.getSentAt = {}
         if guild then self:Prune() end
     end
 
@@ -498,6 +499,10 @@ function Feedback:OnGet(senderKey, indexer, list, fullSender)
     if not self.answered[senderKey] or time() - self.answered[senderKey] > self.ANSWERWINDOW then return end
     self.getSentAt = self.getSentAt or {}
     local now = GetTime()
+    local maxCooldown = max(self.GUILD_GET_COOLDOWN, self.WHISPER_GET_COOLDOWN)
+    for k, ts in pairs(self.getSentAt) do
+        if now - ts >= maxCooldown then self.getSentAt[k] = nil end
+    end
     local whisperTarget = fullSender and self:SupportsWhisperSync(fullSender) and fullSender or nil
     local cooldown = whisperTarget and self.WHISPER_GET_COOLDOWN or self.GUILD_GET_COOLDOWN
     for id in string.gmatch(list or "", "[^,]+") do
@@ -772,13 +777,20 @@ function Feedback:OnMessage(message, channel, sender)
     if GuildHelper.Sync and GuildHelper.Sync:IsDisabled() then return end
     if (channel ~= "GUILD" and channel ~= "WHISPER") or type(message) ~= "string" or type(sender) ~= "string" then return end
     if not GuildHelper:CanAccessValues(message, sender) or not self:CheckGuild() then return end
-    if channel == "WHISPER" then
-        local members = GuildHelper.Members
-        if members and members.HasCompleteRoster and members:HasCompleteRoster() and not members:IsInGuildByName(sender) then return end
-    end
-    if GuildHelper.Sync and GuildHelper.Sync:ShouldIgnoreSenderMessage(sender, message, self.PREFIX) then return end
     local senderKey = GuildHelper.Groups:Name(sender)
     if not senderKey then return end
+    if channel == "WHISPER" then
+        local members = GuildHelper.Members
+        local allowed = false
+        if members and members.HasCompleteRoster and members:HasCompleteRoster() then
+            allowed = members:IsInGuildByName(sender)
+        else
+            local sync = GuildHelper.Sync
+            allowed = (sync and sync.GetData and sync:GetData(sender) ~= nil) or self.answered[senderKey] ~= nil or self.handledIndex == senderKey
+        end
+        if not allowed then return end
+    end
+    if GuildHelper.Sync and GuildHelper.Sync:ShouldIgnoreSenderMessage(sender, message, self.PREFIX) then return end
     local own = GuildHelper.Groups:IsSelfName(sender)
     local kind = strsub(message, 1, 2)
     if kind == "T~" then

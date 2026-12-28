@@ -6,6 +6,7 @@ local Window = GuildHelper.Window
 Bridge.PREFIX = "GHBridge"
 Bridge.TIMEOUT = 6
 Bridge.HELLO = 300
+Bridge.MEMBER_REFRESH = 1800
 Bridge.KEEP = 30 * 86400
 Bridge.Q_COOLDOWN = 90
 Bridge.Q_GLOBAL_COOLDOWN = 15
@@ -16,6 +17,7 @@ Bridge.handlers = {}
 Bridge.sentMember = {}
 Bridge.lastQAnswer = {}
 Bridge.lastQAnswerAt = 0
+Bridge.lastMemberFullAt = nil
 function Bridge:GetStore()
     local key = GuildHelper.Sync:GetGuildKey()
     if key == nil then return nil end
@@ -498,6 +500,7 @@ function Bridge:Finish(success, reason)
     wipe(self.sentMember)
     self.sentMemberChannel = self.joined
     self.sentMemberGuild = self:GetGuildName()
+    self.lastMemberFullAt = nil
     self:SetStatus("joined")
     self:SendAddon("Q~" .. (self:GetGuildName() or ""), "Q")
     self:SendHello(true)
@@ -618,6 +621,7 @@ function Bridge:ApplyConfig()
         wipe(self.lastQAnswer)
         self.sentMemberChannel = nil
         self.sentMemberGuild = nil
+        self.lastMemberFullAt = nil
         self:ResetRemote(nil)
         self:SetStatus("none")
 
@@ -768,7 +772,10 @@ function Bridge:SendHello(includeMember)
     local guild = self:GetGuildName()
     if guild == nil then return end
     self:SendAddon("H~" .. guild, "H")
-    if includeMember then self:SendMember(true) end
+    local now = GetTime()
+    if includeMember or not self.lastMemberFullAt or now - self.lastMemberFullAt >= self.MEMBER_REFRESH then
+        self:SendMember(true)
+    end
 end
 
 function Bridge:RegisterHandler(kind, callback)
@@ -789,7 +796,7 @@ function Bridge:OnAddon(message, sender)
         local delay = (sync and sync.ScaleJitter) and sync:ScaleJitter(3, 10, 0.35, 35) or random(3, 12)
         C_Timer.After(delay, function()
             Bridge.qAnswerPending = nil
-            if Bridge:GetChannelID() <= 0 then return end
+            if Bridge:GetChannelID() <= 0 or (GuildHelper.Sync and GuildHelper.Sync:IsDisabled()) then return end
             local answeredAt = GetTime()
             Bridge.lastQAnswer[guild] = answeredAt
             Bridge.lastQAnswerAt = answeredAt
@@ -913,6 +920,7 @@ function Bridge:SendMember(force)
         wipe(self.sentMember)
         self.sentMemberGuild = guild
         self.sentMemberChannel = self.joined
+        self.lastMemberFullAt = nil
     end
     local sync = GuildHelper.Sync
     local _, classFile = UnitClass("player")
@@ -920,9 +928,11 @@ function Bridge:SendMember(force)
     local sex = UnitSex("player")
     if not GuildHelper:CanAccessValues(classFile, race, sex) then return end
     race = type(race) == "string" and race:match("^[A-Za-z]+$") and race:lower() or ""
+    local sentAny = false
     local mc = format("MC~%s~%s;%d;%s;%s", guild, classFile or "", UnitLevel("player") or 0, race, tostring(sex or ""))
     if (force or self.sentMember.MC ~= mc) and self:SendAddon(mc, "MC") then
         self.sentMember.MC = mc
+        sentAny = true
     end
     local info = {strsplit("~", sync:BuildInfo())}
     info[1] = guild
@@ -930,6 +940,7 @@ function Bridge:SendMember(force)
     local message = self:FitParts(info)
     if message and (force or self.sentMember.MI ~= message) and self:SendAddon(message, "MI") then
         self.sentMember.MI = message
+        sentAny = true
     end
     local specs = {strsplit("~", sync:BuildSpecs())}
     specs[1] = guild
@@ -938,7 +949,9 @@ function Bridge:SendMember(force)
     message = table.concat(specs, "~")
     if #message <= 255 and (force or self.sentMember.MS ~= message) and self:SendAddon(message, "MS") then
         self.sentMember.MS = message
+        sentAny = true
     end
+    if force and sentAny then self.lastMemberFullAt = GetTime() end
 end
 
 function Bridge:OnMemberClass(payload, guild, sender)
@@ -1395,6 +1408,7 @@ Bridge.events:SetScript("OnEvent", function(_, event, ...)
             wipe(Bridge.lastQAnswer)
             Bridge.sentMemberChannel = nil
             Bridge.sentMemberGuild = nil
+            Bridge.lastMemberFullAt = nil
             Bridge:SetStatus("none")
         end
         Bridge:UpdateVisible()
