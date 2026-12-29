@@ -14,7 +14,7 @@ function Settings:GetLanguageOptions()
         }
     }
 
-    for _, lang in ipairs(GuildHelper.LANGUAGES) do
+    for _, lang in ipairs(GuildHelper.LANGUAGECODES) do
         tinsert(options, {
             value = lang,
             label = GuildHelper:Trans("LID_LANG" .. strupper(lang))

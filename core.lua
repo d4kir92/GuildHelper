@@ -11,7 +11,7 @@ function GuildHelper:SetConfig(key, value)
     GHTABPC[key] = value
 end
 
-GuildHelper.LANGUAGES = {"enUS", "deDE", "esES", "esMX", "frFR", "itIT", "koKR", "ptBR", "ruRU", "zhCN", "zhTW"}
+GuildHelper.LANGUAGECODES = {"enUS", "deDE", "esES", "esMX", "frFR", "itIT", "koKR", "ptBR", "ruRU", "zhCN", "zhTW"}
 function GuildHelper:GetLanguage()
     local lang = GHTABPC and GHTABPC.LANGUAGE
     if lang and lang ~= "auto" then return lang end
@@ -23,6 +23,9 @@ function GuildHelper:SetLanguage(value)
     GuildHelper:SetConfig("LANGUAGE", value)
     GuildHelper.Theme:RefreshTexts()
     GuildHelper.Theme:Refresh()
+    if GuildHelper.Settings and GuildHelper.Settings.whatsNew and GuildHelper.Settings.whatsNew.RefreshLanguage then
+        GuildHelper.Settings.whatsNew:RefreshLanguage()
+    end
 end
 
 local baseTrans = GuildHelper.Trans

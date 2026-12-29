@@ -344,7 +344,7 @@ end
 
 function Groups:GetChatLanguages()
     local options = {}
-    for _, lang in ipairs(GuildHelper.LANGUAGES) do
+    for _, lang in ipairs(GuildHelper.LANGUAGECODES) do
         tinsert(options, {value = lang, label = GuildHelper:Trans("LID_LANG" .. strupper(lang))})
     end
     return options
@@ -422,7 +422,7 @@ end
 function Groups:FormatChatRoles(message)
     if not GuildHelper:CanAccessValues(message) or type(message) ~= "string" or not message:find("[GuildHelper]", 1, true) then return message end
     local icons = {}
-    for _, lang in ipairs(GuildHelper.LANGUAGES) do
+    for _, lang in ipairs(GuildHelper.LANGUAGECODES) do
         for _, role in ipairs(GuildHelper.Specs.ROLES) do
             icons[GuildHelper:Trans(role.label, lang)] = GuildHelper.Specs:GetIconString(GuildHelper.Specs.ROLEICONS, role.coords)
         end

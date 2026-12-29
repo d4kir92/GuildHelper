@@ -14,7 +14,7 @@ GuildHelper:SetupProfiler({
         if window ~= nil and window.frame ~= nil and window.frame:IsShown() then tinsert(flags, 1, "GH:" .. tostring(window.current or "?")) end
         if IsInGuild ~= nil and not IsInGuild() then tinsert(flags, "noguild") end
     end,
-    skipTables = {"RecipeSkills", "LANGUAGES"},
+    skipTables = {"RecipeSkills", "LANGUAGES", "LANGUAGECODES"},
 })
 
 GuildHelper:AddSlash("ghprofile", function(args) GuildHelper:ProfilerCommand(args) end)
