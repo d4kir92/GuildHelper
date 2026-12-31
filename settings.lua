@@ -347,14 +347,16 @@ Settings.MAPOPTIONS = {
         label = "LID_GUILDMEMBERZONES",
         desc = "LID_GUILDMEMBERZONESDESC",
         requires = "GUILDMEMBERPINS"
-    },
-    {
-        key = "GUILDMEMBERSHARE",
-        default = true,
-        label = "LID_GUILDMEMBERSHARE",
-        desc = "LID_GUILDMEMBERSHAREDESC"
     }
 }
+
+function Settings:GetPositionShareOptions()
+    return {
+        {value = "OFF", label = GuildHelper:Trans("LID_SHAREMODE_OFF")},
+        {value = "SAFE", label = GuildHelper:Trans("LID_SHAREMODE_SAFE")},
+        {value = "ALWAYS", label = GuildHelper:Trans("LID_SHAREMODE_ALWAYS")}
+    }
+end
 
 if GuildHelper.ApplyInstanceGroupPos then
     tinsert(Settings.MAPOPTIONS, {
@@ -509,7 +511,8 @@ function Settings:CreateMapPanel(content, anchor)
     if GuildHelper.GuildMap == nil then return end
     local panel = CreateFrame("Frame", nil, content)
     panel:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 16, 0)
-    panel:SetSize(self.MAPWIDTH, 48 + #self.MAPOPTIONS * self.MAPROW)
+    self.mapBaseHeight = 48 + #self.MAPOPTIONS * self.MAPROW + 58
+    panel:SetSize(self.MAPWIDTH, self.mapBaseHeight)
     Theme:Panel(panel, "panel", "border", 9)
     local header = Theme:Text(panel, 11, "muted")
     header:SetPoint("TOPLEFT", panel, "TOPLEFT", 18, -16)
@@ -519,6 +522,124 @@ function Settings:CreateMapPanel(content, anchor)
     for index, option in ipairs(self.MAPOPTIONS) do
         self.mapRows[index] = self:CreateMapRow(panel, index, option)
     end
+
+    local shareY = -36 - #self.MAPOPTIONS * self.MAPROW
+    local shareRow = CreateFrame("Frame", nil, panel)
+    shareRow:SetPoint("TOPLEFT", panel, "TOPLEFT", 10, shareY)
+    shareRow:SetPoint("RIGHT", panel, "RIGHT", -10, 0)
+    shareRow:SetHeight(50)
+    shareRow:EnableMouse(true)
+    shareRow:SetScript("OnEnter", function(sel)
+        Settings:ShowMapTooltip(sel, {label = "LID_GUILDMEMBERSHARE", desc = "LID_GUILDMEMBERSHAREDESC"})
+    end)
+    shareRow:SetScript("OnLeave", function() if GameTooltip:IsOwned(shareRow) then GameTooltip:Hide() end end)
+
+    local shareTitle = Theme:Text(shareRow, 13, "text")
+    shareTitle:SetPoint("TOPLEFT", shareRow, "TOPLEFT", 8, -2)
+    shareTitle:SetPoint("TOPRIGHT", shareRow, "TOPRIGHT", -8, -2)
+    shareTitle:SetJustifyH("LEFT")
+    Theme:SetTrans(shareTitle, "LID_GUILDMEMBERSHARE")
+
+    local sharePill = Members:CreateSelect(shareRow, "")
+    sharePill:SetPoint("TOPLEFT", shareRow, "TOPLEFT", 8, -22)
+    sharePill:SetScript("OnClick", function(sel)
+        Members:OpenMenu(sel, Settings:GetPositionShareOptions(), GuildHelper:GetPositionShareMode(), function(value)
+            GuildHelper:SetPositionShareMode(value)
+        end)
+    end)
+    self.mapSharePill = sharePill
+
+    local pwdBox = CreateFrame("Frame", nil, panel)
+    pwdBox:SetPoint("TOPLEFT", shareRow, "BOTTOMLEFT", 0, -6)
+    pwdBox:SetPoint("TOPRIGHT", shareRow, "BOTTOMRIGHT", 0, -6)
+    pwdBox:SetHeight(124)
+    pwdBox:Hide()
+    self.guildPwdBox = pwdBox
+
+    local pwdDivider = Theme:Line(pwdBox, "divider")
+    pwdDivider:SetPoint("TOPLEFT", pwdBox, "TOPLEFT", 6, 0)
+    pwdDivider:SetPoint("TOPRIGHT", pwdBox, "TOPRIGHT", -6, 0)
+
+    local pwdTitle = Theme:Text(pwdBox, 13, "text")
+    pwdTitle:SetPoint("TOPLEFT", pwdBox, "TOPLEFT", 8, -10)
+    pwdTitle:SetPoint("TOPRIGHT", pwdBox, "TOPRIGHT", -8, -10)
+    pwdTitle:SetJustifyH("LEFT")
+    self.guildPwdTitle = pwdTitle
+
+    local pwdStatus = Theme:Text(pwdBox, 11, "muted")
+    pwdStatus:SetPoint("TOPLEFT", pwdTitle, "BOTTOMLEFT", 0, -3)
+    pwdStatus:SetPoint("TOPRIGHT", pwdBox, "TOPRIGHT", -8, -26)
+    pwdStatus:SetJustifyH("LEFT")
+    pwdStatus:SetWordWrap(true)
+    self.guildPwdStatus = pwdStatus
+
+    local clearBtn = Members:CreateButton(pwdBox, "LID_GUILDPASSWORDCLEAR", false)
+    clearBtn:SetHeight(24)
+    clearBtn:SetPoint("TOPRIGHT", pwdBox, "TOPRIGHT", -8, -46)
+    self.guildPwdClear = clearBtn
+
+    local saveBtn = Members:CreateButton(pwdBox, "LID_GUILDPASSWORDSAVE", true)
+    saveBtn:SetHeight(24)
+    saveBtn:SetPoint("RIGHT", clearBtn, "LEFT", -4, 0)
+    self.guildPwdSave = saveBtn
+
+    local edit = CreateFrame("EditBox", nil, pwdBox, Theme:IsNative() and "InputBoxTemplate" or nil)
+    edit:SetPoint("TOPLEFT", pwdBox, "TOPLEFT", 8, -46)
+    edit:SetPoint("RIGHT", saveBtn, "LEFT", -6, 0)
+    edit:SetHeight(24)
+    if not Theme:IsNative() then
+        edit:SetTextInsets(8, 8, 0, 0)
+        edit.fill, edit.border = Theme:Panel(edit, "control", "border", 6)
+        Theme:Track(edit, "text", "text", 12)
+    end
+
+    edit:SetAutoFocus(false)
+    edit:SetMaxLetters(32)
+    edit:SetScript("OnEnterPressed", function(sel)
+        sel:ClearFocus()
+        GuildHelper:SaveGuildPassword(sel:GetText(), GuildHelper:IsPlayerGuildMaster())
+    end)
+    edit:SetScript("OnEscapePressed", function(sel)
+        sel:ClearFocus()
+        Settings:UpdateMap()
+    end)
+    self.guildPwdEdit = edit
+
+    saveBtn:SetScript("OnClick", function()
+        edit:ClearFocus()
+        GuildHelper:SaveGuildPassword(edit:GetText(), GuildHelper:IsPlayerGuildMaster())
+    end)
+    clearBtn:SetScript("OnClick", function()
+        edit:ClearFocus()
+        GuildHelper:SaveGuildPassword("", GuildHelper:IsPlayerGuildMaster())
+    end)
+
+    local useRow = CreateFrame("Button", nil, pwdBox)
+    useRow:SetPoint("TOPLEFT", pwdBox, "TOPLEFT", 0, -78)
+    useRow:SetPoint("TOPRIGHT", pwdBox, "TOPRIGHT", 0, -78)
+    useRow:SetHeight(34)
+    local useCheck = self:CreateCheck(useRow)
+    useCheck:SetPoint("LEFT", useRow, "LEFT", 6, 0)
+    local useLabel = Theme:Text(useRow, 12.5, "text")
+    useLabel:SetPoint("LEFT", useRow, "LEFT", 36, 0)
+    useLabel:SetPoint("RIGHT", useRow, "RIGHT", -8, 0)
+    useLabel:SetJustifyH("LEFT")
+    useLabel:SetWordWrap(true)
+    Theme:SetTrans(useLabel, "LID_GUILDPASSWORDUSE")
+    for _, frame in ipairs({useRow, useCheck}) do
+        frame:SetScript("OnClick", function()
+            if not Settings.guildPwdUseEnabled then return end
+            local _, usePwd = GuildHelper:GetGuildPasswordState()
+            GuildHelper:SetUseGuildPassword(not usePwd)
+        end)
+        frame:SetScript("OnEnter", function(sel)
+            Settings:ShowMapTooltip(sel, {label = "LID_GUILDPASSWORDUSE", desc = "LID_GUILDPASSWORDUSEDESC"})
+        end)
+        frame:SetScript("OnLeave", function() if GameTooltip:IsOwned(useRow) or GameTooltip:IsOwned(useCheck) then GameTooltip:Hide() end end)
+    end
+
+    self.guildPwdUseRow = useRow
+    self.guildPwdUseCheck = useCheck
 end
 
 function Settings:CreateInvitePanel(content, anchor)
@@ -928,6 +1049,59 @@ function Settings:UpdateMap()
             if entry.option then
                 entry.row:SetAlpha(self:IsMapOptionEnabled(entry.option) and 1 or 0.45)
             end
+        end
+    end
+
+    if self.mapSharePill and GuildHelper.GetPositionShareMode then
+        self:SetPill(self.mapSharePill, Members:GetOptionLabel(self:GetPositionShareOptions(), GuildHelper:GetPositionShareMode()), 210)
+    end
+
+    if self.guildPwdBox and GuildHelper.GetGuildPasswordState then
+        local pwd, usePwd, activeTag, isGM, guildKey = GuildHelper:GetGuildPasswordState()
+        local hasActive = type(activeTag) == "string" and activeTag ~= ""
+        local showGM = guildKey ~= nil and isGM
+        local showMember = guildKey ~= nil and not isGM and hasActive
+        local showBox = showGM or showMember
+        self.guildPwdBox:SetShown(showBox)
+        if showBox then
+            Theme:SetTrans(self.guildPwdTitle, showGM and "LID_GUILDPASSWORDSETUP" or "LID_GUILDPASSWORDENTER")
+            if self.guildPwdEdit and not self.guildPwdEdit:HasFocus() then self.guildPwdEdit:SetText(pwd) end
+            local matches = false
+            if pwd ~= "" and guildKey ~= nil then
+                if isGM or not hasActive then
+                    matches = true
+                else
+                    matches = GuildHelper:ComputeGuildPasswordTag(guildKey, pwd) == activeTag
+                end
+            end
+
+            if showGM then
+                if pwd ~= "" then
+                    self.guildPwdStatus:SetText("|cff40ff60" .. GuildHelper:Trans("LID_GUILDPASSWORDSTATUS_GMACTIVE") .. "|r")
+                else
+                    self.guildPwdStatus:SetText("|cffaaaaaa" .. GuildHelper:Trans("LID_GUILDPASSWORDSTATUS_GMOFF") .. "|r")
+                end
+            else
+                if pwd == "" then
+                    self.guildPwdStatus:SetText("|cffaaaaaa" .. GuildHelper:Trans("LID_GUILDPASSWORDSTATUS_OPTIONAL") .. "|r")
+                elseif matches then
+                    self.guildPwdStatus:SetText("|cff40ff60" .. GuildHelper:Trans("LID_GUILDPASSWORDSTATUS_MATCH") .. "|r")
+                else
+                    self.guildPwdStatus:SetText("|cffff5555" .. GuildHelper:Trans("LID_GUILDPASSWORDSTATUS_MISMATCH") .. "|r")
+                end
+            end
+
+            local showUse = (showGM and pwd ~= "") or showMember
+            self.guildPwdUseEnabled = matches
+            if self.guildPwdUseRow then
+                self.guildPwdUseRow:SetShown(showUse)
+                self.guildPwdUseRow:SetAlpha(matches and 1 or 0.45)
+            end
+            if self.guildPwdUseCheck then self.guildPwdUseCheck:SetChecked(usePwd and matches) end
+            self.guildPwdBox:SetHeight(showUse and 120 or 82)
+            if self.mapPanel then self.mapPanel:SetHeight((self.mapBaseHeight or 260) + (showUse and 128 or 90)) end
+        elseif self.mapPanel then
+            self.mapPanel:SetHeight(self.mapBaseHeight or 260)
         end
     end
 
@@ -1534,6 +1708,15 @@ Window:OnRebuild(function()
     Settings.mainCheck = nil
     Settings.langPill = nil
     Settings.mapPanel = nil
+    Settings.mapSharePill = nil
+    Settings.guildPwdBox = nil
+    Settings.guildPwdTitle = nil
+    Settings.guildPwdStatus = nil
+    Settings.guildPwdEdit = nil
+    Settings.guildPwdSave = nil
+    Settings.guildPwdClear = nil
+    Settings.guildPwdUseRow = nil
+    Settings.guildPwdUseCheck = nil
     Settings.tabsPanel = nil
     Settings.tabRows = nil
     Settings.congratsPanel = nil
@@ -1547,9 +1730,15 @@ Window:SetPageBuilder("settings", function(content) Settings:Build(content) end)
 Settings.events = CreateFrame("Frame")
 Settings.events:RegisterEvent("PLAYER_LOGIN")
 Settings.events:RegisterEvent("PLAYER_ENTERING_WORLD")
+Settings.events:RegisterEvent("PLAYER_GUILD_UPDATE")
+Settings.events:RegisterEvent("GUILD_ROSTER_UPDATE")
 Settings.events:SetScript("OnEvent", function(sel, event)
     if event == "PLAYER_LOGIN" then
         Settings:InitWhatsNew()
+        return
+    end
+    if event == "PLAYER_GUILD_UPDATE" or event == "GUILD_ROSTER_UPDATE" then
+        Settings:UpdateMap()
         return
     end
     sel:UnregisterEvent("PLAYER_ENTERING_WORLD")
