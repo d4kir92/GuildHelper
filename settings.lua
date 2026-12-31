@@ -1103,6 +1103,8 @@ function Settings:UpdateMap()
         elseif self.mapPanel then
             self.mapPanel:SetHeight(self.mapBaseHeight or 260)
         end
+
+        if self.UpdateBodyHeight then self:UpdateBodyHeight() end
     end
 
     if self.inviteWord and not self.inviteWord:HasFocus() then
