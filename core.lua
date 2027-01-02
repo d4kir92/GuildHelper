@@ -11,7 +11,7 @@ function GuildHelper:SetConfig(key, value)
     GHTABPC[key] = value
 end
 
-GuildHelper.LANGUAGECODES = {"enUS", "deDE", "esES", "esMX", "frFR", "itIT", "koKR", "ptBR", "ruRU", "zhCN", "zhTW"}
+GuildHelper.LANGUAGECODES = {"enUS", "deDE", "esES", "esMX", "frFR", "itIT", "koKR", "plPL", "ptBR", "ruRU", "trTR", "ukUA", "zhCN", "zhTW"}
 function GuildHelper:GetLanguage()
     local lang = GHTABPC and GHTABPC.LANGUAGE
     if lang and lang ~= "auto" then return lang end
